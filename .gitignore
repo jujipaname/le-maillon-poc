@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Données locales et mesures
+var/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Workspaces de planification et worktrees
+.superpowers/
+.worktrees/
+
+# Secrets et configuration locale
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# OS
+.DS_Store
