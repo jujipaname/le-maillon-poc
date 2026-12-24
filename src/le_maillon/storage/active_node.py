@@ -724,6 +724,15 @@ class ActiveNodeStorage:
                 conn.execute("ROLLBACK")
                 return False
             block = decode_block(_as_bytes(row[0]))
+            if (
+                checkpoint.height != height
+                or block.proposal.header.height != height
+            ):
+                raise ValueError("Checkpoint, bloc et hauteur incohérents")
+            if checkpoint.block_hash != compute_block_hash(block.proposal):
+                raise ValueError("block_hash du checkpoint incorrect")
+            if checkpoint.state_root != block.proposal.header.state_root:
+                raise ValueError("state_root du checkpoint incorrect")
             existing_row = conn.execute(
                 "SELECT payload FROM checkpoints WHERE height = ?", (height,)
             ).fetchone()
@@ -737,10 +746,6 @@ class ActiveNodeStorage:
                 return True
             if block.checkpoint is not None:
                 raise ValueError("full BLOB et table checkpoints incohérents")
-            if checkpoint.block_hash != compute_block_hash(block.proposal):
-                raise ValueError("block_hash du checkpoint incorrect")
-            if checkpoint.state_root != block.proposal.header.state_root:
-                raise ValueError("state_root du checkpoint incorrect")
             target = compute_checkpoint_target_hash(
                 height, checkpoint.block_hash, checkpoint.state_root
             )

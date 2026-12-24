@@ -816,12 +816,141 @@ def test_checkpoint_attach_is_atomic_idempotent_and_rolls_back_consensus(
         assert engine.propose_checkpoint(checkpoint) == checkpoint_target
         assert engine.drain_events() == []
         assert storage.read_block(height) == attached
+        conflicting = replace(
+            checkpoint, votes=tuple(reversed(checkpoint.votes))
+        )
         with pytest.raises(ValueError, match="différent|conflit|another|déjà"):
-            storage.attach_checkpoint(
-                height,
-                replace(checkpoint, state_root=b"\x88" * 32),
-            )
+            storage.attach_checkpoint(height, conflicting)
         assert storage.read_block(height) == attached
+
+
+def checkpoint_attach_snapshot(storage: ActiveNodeStorage, height: int) -> dict:
+    conn = storage._require_conn()
+    tables = (
+        "meta",
+        "headers",
+        "transactions",
+        "votes",
+        "checkpoints",
+        "accounts",
+        "tranches",
+        "treasury_entries",
+        "prune_log",
+        "committees",
+    )
+    return {
+        "rows": {
+            table: conn.execute(
+                f"SELECT * FROM {table} ORDER BY rowid"
+            ).fetchall()
+            for table in tables
+        },
+        "full_blob": conn.execute(
+            "SELECT value FROM meta WHERE key = ?", (f"block:{height}",)
+        ).fetchone(),
+    }
+
+
+def test_checkpoint_attach_rejects_inconsistent_legacy_idempotent_without_mutation(
+    tmp_path, environments
+):
+    fixture = environments["fallback"]
+    height = 1
+    source = fixture.blocks[height]
+    committee = fixture.committees[height]
+    block_hash = compute_block_hash(source.proposal)
+    state_root = b"\x88" * 32
+    assert state_root != source.proposal.header.state_root
+    target = compute_checkpoint_target_hash(height, block_hash, state_root)
+    votes = tuple(
+        sign_vote(
+            fixture.backend,
+            fixture.validator_keypairs[voter],
+            height,
+            "checkpoint",
+            target,
+            voter,
+        )
+        for voter in committee.member_ids[: committee.quorum]
+    )
+    checkpoint = Checkpoint(
+        height=height,
+        block_hash=block_hash,
+        state_root=state_root,
+        votes=votes,
+    )
+
+    with ActiveNodeStorage(tmp_path / "legacy.db") as storage:
+        storage.append_block(source)
+        conn = storage._require_conn()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE meta SET value = ? WHERE key = ?",
+            (
+                encode_block(replace(source, checkpoint=checkpoint)),
+                f"block:{height}",
+            ),
+        )
+        storage._insert_checkpoint(conn, height, checkpoint)
+        conn.execute("COMMIT")
+
+        assert storage.read_block(height).checkpoint == checkpoint
+        assert storage.read_checkpoint(height) == checkpoint
+        assert conn.execute(
+            "SELECT voter_id, target_hash, payload FROM votes "
+            "WHERE block_height = ? AND round = 'checkpoint' ORDER BY id",
+            (height,),
+        ).fetchall() == [
+            (vote.voter_id, vote.target_hash, encode_vote(vote)) for vote in votes
+        ]
+        before = checkpoint_attach_snapshot(storage, height)
+
+        with pytest.raises(ValueError, match="state_root du checkpoint incorrect"):
+            storage.attach_checkpoint(height, checkpoint)
+
+        assert checkpoint_attach_snapshot(storage, height) == before
+
+
+def test_checkpoint_attach_preserves_idempotent_conflict_and_absent(
+    tmp_path, environments
+):
+    fixture = environments["fallback"]
+    height = 5
+    attached = fixture.blocks[height]
+    checkpoint = attached.checkpoint
+    assert checkpoint is not None
+
+    with ActiveNodeStorage(tmp_path / "controls.db") as storage:
+        storage.append_block(attached)
+        conn = storage._require_conn()
+
+        before = checkpoint_attach_snapshot(storage, height)
+        changes_before = conn.total_changes
+        assert storage.attach_checkpoint(height, checkpoint) is True
+        assert checkpoint_attach_snapshot(storage, height) == before
+        assert conn.total_changes == changes_before
+
+        conflicting = replace(
+            checkpoint, votes=tuple(reversed(checkpoint.votes))
+        )
+        assert conflicting != checkpoint
+        assert conflicting.block_hash == compute_block_hash(attached.proposal)
+        assert conflicting.state_root == attached.proposal.header.state_root
+        before = checkpoint_attach_snapshot(storage, height)
+        with pytest.raises(ValueError, match="différent|conflit|another|déjà"):
+            storage.attach_checkpoint(height, conflicting)
+        assert checkpoint_attach_snapshot(storage, height) == before
+
+        absent_height = height + 1
+        absent = replace(
+            checkpoint,
+            height=absent_height,
+            block_hash=b"\x99" * 32,
+            state_root=b"\x88" * 32,
+        )
+        before = checkpoint_attach_snapshot(storage, absent_height)
+        assert storage.attach_checkpoint(absent_height, absent) is False
+        assert checkpoint_attach_snapshot(storage, absent_height) == before
 
 
 def test_compaction_failure_reports_committed_deletion_and_log_id(
