@@ -20,7 +20,7 @@ from le_maillon.domain.serialization import (
     encode_str,
     encode_u32,
 )
-from le_maillon.network.committee import select_committee
+from le_maillon.network.committee import required_quorum, select_committee
 from le_maillon.network.consensus import (
     ConsensusEngine,
     VoteResult,
@@ -103,6 +103,21 @@ def make_vote(env, voter_id: str, height: int, round_name: str, target_hash: byt
     )
 
 
+def make_member_keys(env, node_ids=COMMITTEE_NODE_IDS):
+    _, keypairs = env
+    return {node_id: keypairs[node_id].public_key for node_id in node_ids}
+
+
+def make_attacker_keypair(env):
+    backend, _ = env
+    if backend.info.mode == "real":
+        return backend.generate_keypair()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        attacker_backend = SimulatedMLDSA65Backend(seed=424242)
+    return attacker_backend.generate_keypair()
+
+
 def drain_after(engine: ConsensusEngine):
     return engine.drain_events()
 
@@ -180,7 +195,12 @@ def test_quorum_two_rounds_finalization_and_storage(crypto_env, tmp_path):
     db_path = tmp_path / "node.db"
 
     with ActiveNodeStorage(db_path) as storage:
-        engine = ConsensusEngine(committee, backend, storage)
+        engine = ConsensusEngine(
+            committee,
+            backend,
+            storage,
+            member_keys=make_member_keys(crypto_env),
+        )
 
         # Seul le proposeur du comité peut proposer, à la hauteur courante.
         with pytest.raises(ValueError):
@@ -260,7 +280,9 @@ def test_invalid_votes_are_rejected_without_mutation(crypto_env):
     committee = make_committee()
     proposal = make_proposal(height=0)
     block_hash = compute_block_hash(proposal)
-    engine = ConsensusEngine(committee, backend)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
     engine.propose(committee.proposer_id, proposal)
     voter = committee.member_ids[0]
 
@@ -311,7 +333,9 @@ def test_propose_refuses_concurrent_duplicate_height_without_mutation(crypto_env
     committee = make_committee()
     first = make_proposal(height=0, timestamp=100)
     second = make_proposal(height=0, timestamp=200)
-    engine = ConsensusEngine(committee, backend)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
     first_hash = engine.propose(committee.proposer_id, first)
     assert engine.propose(committee.proposer_id, first) == first_hash
     with pytest.raises(ValueError):
@@ -340,6 +364,7 @@ def test_double_vote_equivocation_fraud_and_exclusion_only_next_committee(
             backend,
             storage,
             node_ids=ALL_NODE_IDS,
+            member_keys=make_member_keys(crypto_env, ALL_NODE_IDS),
         )
         engine.propose(committee.proposer_id, proposal_a)
 
@@ -436,7 +461,12 @@ def test_concurrent_hashes_never_both_finalized(crypto_env, tmp_path):
     hash_b = compute_block_hash(proposal_b)
 
     with ActiveNodeStorage(tmp_path / "node.db") as storage:
-        engine = ConsensusEngine(committee, backend, storage)
+        engine = ConsensusEngine(
+            committee,
+            backend,
+            storage,
+            member_keys=make_member_keys(crypto_env),
+        )
         engine.propose(committee.proposer_id, proposal_a)
         members = list(committee.member_ids)
 
@@ -497,7 +527,12 @@ def test_storage_failure_on_final_commit_rolls_back_vote_and_state(crypto_env):
             self.appended.append(block)
 
     flaky = FlakyStorage()
-    engine = ConsensusEngine(committee, backend, flaky)
+    engine = ConsensusEngine(
+        committee,
+        backend,
+        flaky,
+        member_keys=make_member_keys(crypto_env),
+    )
     engine.propose(committee.proposer_id, proposal)
     for voter in members[:3]:
         assert engine.submit_vote(
@@ -549,7 +584,9 @@ def test_prepare_for_other_hash_refused_after_prepare_quorum(crypto_env):
     proposal_b = make_proposal(height=0, timestamp=2)
     hash_a = compute_block_hash(proposal_a)
     hash_b = compute_block_hash(proposal_b)
-    engine = ConsensusEngine(committee, backend)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
     engine.propose(committee.proposer_id, proposal_a)
     members = list(committee.member_ids)
     for voter in members[:3]:
@@ -597,7 +634,9 @@ def test_checkpoint_correct_target_quorum_and_wrong_target(crypto_env):
         block_hash,
         proposal.header.state_root,
     )
-    engine = ConsensusEngine(committee, backend)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
     engine.propose(committee.proposer_id, proposal)
     assert engine.propose_checkpoint(checkpoint) == target
 
@@ -643,7 +682,9 @@ def test_checkpoint_correct_target_quorum_and_wrong_target(crypto_env):
 def test_propose_checkpoint_rejects_wrong_height(crypto_env):
     backend, _ = crypto_env
     committee = make_committee()
-    engine = ConsensusEngine(committee, backend)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
     bad_checkpoint = Checkpoint(
         height=1,
         block_hash=b"\x01" * 32,
@@ -664,7 +705,9 @@ def test_partition_without_quorum_then_same_round_resumes_and_rotation(
     committee = make_committee()
     proposal = make_proposal(height=0)
     block_hash = compute_block_hash(proposal)
-    engine = ConsensusEngine(committee, backend)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
     engine.propose(committee.proposer_id, proposal)
     members = list(committee.member_ids)
 
@@ -722,3 +765,536 @@ def test_partition_without_quorum_then_same_round_resumes_and_rotation(
     # Pas de rotation automatique au-delà d'une hauteur non finalisée.
     with pytest.raises(ValueError):
         engine.advance_height()
+
+
+# --- Identité, invariants, portée d'exclusion et gardes ---------------------
+
+
+def test_identity_spoofing_with_foreign_key_rejected_without_fraud_or_quorum(
+    crypto_env,
+):
+    backend, keypairs = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    block_hash = compute_block_hash(proposal)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    engine.propose(committee.proposer_id, proposal)
+    attacker = make_attacker_keypair(crypto_env)
+    honest_keys = {keypairs[node_id].public_key for node_id in committee.member_ids}
+    assert attacker.public_key not in honest_keys
+
+    for round_name in ("prepare", "commit"):
+        for voter_id in committee.member_ids:
+            forged = sign_vote(
+                backend,
+                attacker,
+                0,
+                round_name,
+                block_hash,
+                voter_id,
+            )
+            result = engine.submit_vote(forged)
+            assert result.accepted is False
+            assert result.counted is False
+            assert result.event is None
+            assert result.state.equivocators == ()
+            assert engine.state(0, round_name, block_hash).valid_votes == 0
+            assert engine.drain_events() == []
+
+    # Les membres honnêtes restent libres : aucun lock ni accusation parasite.
+    for voter_id in committee.member_ids[:3]:
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "prepare", block_hash)
+        )
+        assert result.accepted and result.counted
+    state = engine.state(0, "prepare", block_hash)
+    assert state.valid_votes == 3
+    assert state.equivocators == ()
+
+
+def test_engine_rejects_malformed_committee_and_registry(crypto_env):
+    backend, _ = crypto_env
+    base = make_committee()
+    keys = make_member_keys(crypto_env)
+
+    with pytest.raises((TypeError, ValueError)):
+        ConsensusEngine(base, backend)
+
+    def assert_invalid(committee=base, member_keys=keys, **kwargs):
+        with pytest.raises((ValueError, TypeError)):
+            ConsensusEngine(
+                committee,
+                backend,
+                member_keys=member_keys,
+                **kwargs,
+            )
+
+    assert_invalid(member_keys=None)
+    assert_invalid(member_keys={})
+    incomplete = {
+        node_id: key
+        for node_id, key in keys.items()
+        if node_id != base.member_ids[0]
+    }
+    assert_invalid(member_keys=incomplete)
+    bad_length = dict(keys)
+    bad_length[base.member_ids[0]] = b"\x01" * 1951
+    assert_invalid(member_keys=bad_length)
+    duplicate_key = dict(keys)
+    duplicate_key[base.member_ids[1]] = duplicate_key[base.member_ids[0]]
+    assert_invalid(member_keys=duplicate_key)
+
+    ids = base.member_ids
+    assert_invalid(
+        replace(base, member_ids=ids[:3], quorum=required_quorum(3))
+    )
+    many_ids = tuple(f"n-{index:02d}" for index in range(51))
+    assert_invalid(
+        replace(base, member_ids=many_ids, quorum=required_quorum(51)),
+        member_keys=keys,
+    )
+    assert_invalid(
+        replace(
+            base,
+            member_ids=(ids[0], ids[0], ids[1], ids[2]),
+            proposer_id=ids[0],
+        )
+    )
+    assert_invalid(
+        replace(
+            base,
+            member_ids=(ids[0], ids[1], ids[2], ""),
+            proposer_id=ids[0],
+        )
+    )
+    assert_invalid(replace(base, proposer_id="absent"))
+    assert_invalid(replace(base, quorum=2))
+    assert_invalid(replace(base, quorum=4))
+    assert_invalid(replace(base, height=-1))
+    assert_invalid(replace(base, height=True))
+    assert_invalid(replace(base, height=2**32))
+    assert_invalid(replace(base, seed="x"))
+    assert_invalid(replace(base, seed=True))
+
+    assert_invalid(node_ids="node-0")
+    assert_invalid(node_ids=ids[:3])
+    assert_invalid(node_ids=(ids[0], ids[0], ids[1], ids[2]))
+    assert_invalid(requested_size=0)
+    assert_invalid(requested_size=True)
+    assert_invalid(requested_size="4")
+    assert_invalid(requested_size=3)
+    assert_invalid(
+        node_ids=ALL_NODE_IDS,
+        member_keys=make_member_keys(crypto_env),
+    )
+
+
+def _find_reintegration_seed(nodes, size=4):
+    for seed in range(500):
+        committee_0 = select_committee(nodes, 0, seed, size)
+        equivocator = committee_0.member_ids[1]
+        committee_2 = select_committee(nodes, 2, seed, size)
+        if equivocator in committee_2.member_ids:
+            return seed, committee_0, equivocator, committee_2
+    raise AssertionError("aucune graine de réintégration trouvée")
+
+
+def test_equivocator_excluded_only_from_immediately_following_committee(
+    crypto_env,
+):
+    backend, _ = crypto_env
+    five_nodes = ALL_NODE_IDS[:5]
+    seed, committee_0, equivocator, expected_committee_2 = (
+        _find_reintegration_seed(five_nodes)
+    )
+    keys = make_member_keys(crypto_env, five_nodes)
+    proposal_a = make_proposal(height=0, timestamp=111)
+    proposal_b = make_proposal(height=0, timestamp=222)
+    hash_a = compute_block_hash(proposal_a)
+    hash_b = compute_block_hash(proposal_b)
+    engine = ConsensusEngine(
+        committee_0,
+        backend,
+        node_ids=five_nodes,
+        member_keys=keys,
+    )
+    engine.propose(committee_0.proposer_id, proposal_a)
+
+    assert engine.submit_vote(
+        make_vote(crypto_env, equivocator, 0, "prepare", hash_a)
+    ).counted
+    fraud = engine.submit_vote(
+        make_vote(crypto_env, equivocator, 0, "prepare", hash_b),
+        proposal=proposal_b,
+    )
+    assert fraud.event == "FRAUD_DETECTED"
+    assert engine.state(0, "prepare", hash_a).equivocators == (equivocator,)
+
+    other_members = [
+        node_id
+        for node_id in committee_0.member_ids
+        if node_id != equivocator
+    ]
+    for voter_id in other_members[:2]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "prepare", hash_a)
+        ).counted
+    for voter_id in committee_0.member_ids[:3]:
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "commit", hash_a)
+        )
+        assert result.accepted and result.counted
+    assert engine.state(0, "commit", hash_a).finalized is True
+
+    committee_1 = engine.advance_height()
+    assert committee_1.height == 1
+    assert equivocator not in committee_1.member_ids
+    assert committee_1.member_ids == select_committee(
+        five_nodes,
+        1,
+        seed,
+        4,
+        excluded=frozenset({equivocator}),
+    ).member_ids
+    assert engine.state(1, "prepare", hash_a).equivocators == ()
+    assert engine.state(0, "prepare", hash_a).equivocators == (equivocator,)
+
+    proposal_1 = make_proposal(height=1)
+    hash_1 = compute_block_hash(proposal_1)
+    engine.propose(committee_1.proposer_id, proposal_1)
+    for voter_id in committee_1.member_ids[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 1, "prepare", hash_1)
+        ).counted
+    for voter_id in committee_1.member_ids[:3]:
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter_id, 1, "commit", hash_1)
+        )
+        assert result.accepted and result.counted
+    assert engine.state(1, "commit", hash_1).finalized is True
+
+    committee_2 = engine.advance_height()
+    assert committee_2.height == 2
+    assert equivocator in committee_2.member_ids
+    assert committee_2.member_ids == expected_committee_2.member_ids
+    assert engine.state(2, "prepare", hash_1).equivocators == ()
+    assert engine.state(1, "prepare", hash_1).equivocators == ()
+    assert engine.state(0, "prepare", hash_a).equivocators == (equivocator,)
+
+
+def test_four_node_exclusion_blocks_rotation_without_mutating_current_committee(
+    crypto_env,
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal_a = make_proposal(height=0, timestamp=1)
+    proposal_b = make_proposal(height=0, timestamp=2)
+    hash_a = compute_block_hash(proposal_a)
+    hash_b = compute_block_hash(proposal_b)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    engine.propose(committee.proposer_id, proposal_a)
+    equivocator = committee.member_ids[0]
+
+    assert engine.submit_vote(
+        make_vote(crypto_env, equivocator, 0, "prepare", hash_a)
+    ).counted
+    assert engine.submit_vote(
+        make_vote(crypto_env, equivocator, 0, "prepare", hash_b),
+        proposal=proposal_b,
+    ).event == "FRAUD_DETECTED"
+    for voter_id in committee.member_ids[1:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "prepare", hash_a)
+        ).counted
+    for voter_id in committee.member_ids[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "commit", hash_a)
+        ).counted
+    assert engine.state(0, "commit", hash_a).finalized is True
+
+    with pytest.raises(ValueError):
+        engine.advance_height()
+    assert engine.committee == committee
+    assert engine.committee.height == 0
+    assert equivocator in engine.committee.member_ids
+    assert engine.state(0, "commit", hash_a).finalized is True
+    with pytest.raises(ValueError):
+        engine.state(1, "prepare", hash_a)
+
+
+def test_state_validates_round_and_checkpoint_target(crypto_env):
+    backend, _ = crypto_env
+    engine = ConsensusEngine(
+        make_committee(), backend, member_keys=make_member_keys(crypto_env)
+    )
+    with pytest.raises(ValueError):
+        engine.state(0, "checkpoint", None)
+    with pytest.raises(ValueError):
+        engine.state(0, "checkpoint", b"\x00" * 31)
+    with pytest.raises(ValueError):
+        engine.state(0, "checkpoint", b"\x00" * 33)
+    with pytest.raises(ValueError):
+        engine.state(0, "bogus", b"\x00" * 32)
+    with pytest.raises(ValueError):
+        engine.state(0, "prepare", bytearray(32))
+    state = engine.state(0, "checkpoint", b"\x00" * 32)
+    assert state.prepared is False
+    assert state.finalized is False
+
+
+def test_malformed_proposal_and_checkpoint_inputs_are_rejected(crypto_env):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    block_hash = compute_block_hash(proposal)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    engine.propose(committee.proposer_id, proposal)
+    voter_id = committee.member_ids[0]
+    malformed_proposal = replace(proposal, header=None)  # type: ignore[arg-type]
+    before_prepare = engine.state(0, "prepare", block_hash)
+    before_commit = engine.state(0, "commit", block_hash)
+
+    vote = make_vote(crypto_env, voter_id, 0, "prepare", block_hash)
+    result = engine.submit_vote(vote, proposal=malformed_proposal)
+    assert result.accepted is False
+    assert result.counted is False
+    assert result.event is None
+    assert engine.state(0, "prepare", block_hash) == before_prepare
+    assert engine.state(0, "commit", block_hash) == before_commit
+    assert engine.drain_events() == []
+
+    with pytest.raises(ValueError):
+        engine.propose(committee.proposer_id, malformed_proposal)
+
+    malformed_checkpoint = Checkpoint(
+        height=0,
+        block_hash=b"\x01" * 31,
+        state_root=b"\x02" * 32,
+        votes=(),
+    )
+    target = b"\x33" * 32
+    checkpoint_vote = make_vote(
+        crypto_env, voter_id, 0, "checkpoint", target
+    )
+    result = engine.submit_vote(
+        checkpoint_vote, checkpoint=malformed_checkpoint
+    )
+    assert result.accepted is False
+    assert result.counted is False
+    assert result.event is None
+    assert engine.state(0, "checkpoint", target).valid_votes == 0
+    assert engine.drain_events() == []
+
+
+def test_commit_and_checkpoint_equivocations_are_detected(crypto_env):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal_a = make_proposal(height=0, timestamp=11)
+    proposal_b = make_proposal(height=0, timestamp=22)
+    hash_a = compute_block_hash(proposal_a)
+    hash_b = compute_block_hash(proposal_b)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    engine.propose(committee.proposer_id, proposal_a)
+    for voter_id in members[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "prepare", hash_a)
+        ).counted
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[0], 0, "commit", hash_a)
+    ).counted
+    commit_fraud = engine.submit_vote(
+        make_vote(crypto_env, members[0], 0, "commit", hash_b),
+        proposal=proposal_b,
+    )
+    assert commit_fraud.accepted is False
+    assert commit_fraud.counted is False
+    assert commit_fraud.event == "FRAUD_DETECTED"
+    assert commit_fraud.state.equivocators == (members[0],)
+    assert engine.state(0, "commit", hash_a).valid_votes == 1
+    assert engine.state(0, "commit", hash_b).valid_votes == 0
+    assert engine.drain_events() == ["FRAUD_DETECTED"]
+
+    checkpoint_a = Checkpoint(
+        height=0,
+        block_hash=hash_a,
+        state_root=proposal_a.header.state_root,
+        votes=(),
+    )
+    checkpoint_b = Checkpoint(
+        height=0,
+        block_hash=hash_b,
+        state_root=proposal_b.header.state_root,
+        votes=(),
+    )
+    target_a = engine.propose_checkpoint(checkpoint_a)
+    target_b = engine.propose_checkpoint(checkpoint_b)
+    assert target_a != target_b
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[1], 0, "checkpoint", target_a)
+    ).counted
+    checkpoint_fraud = engine.submit_vote(
+        make_vote(crypto_env, members[1], 0, "checkpoint", target_b),
+        checkpoint=checkpoint_b,
+    )
+    assert checkpoint_fraud.accepted is False
+    assert checkpoint_fraud.counted is False
+    assert checkpoint_fraud.event == "FRAUD_DETECTED"
+    assert engine.state(0, "checkpoint", target_a).valid_votes == 1
+    assert engine.state(0, "checkpoint", target_b).valid_votes == 0
+    assert engine.drain_events() == ["FRAUD_DETECTED"]
+
+
+def test_concurrent_checkpoints_only_one_finalizes(crypto_env):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal_a = make_proposal(height=0, timestamp=1)
+    proposal_b = make_proposal(height=0, timestamp=2)
+    hash_a = compute_block_hash(proposal_a)
+    hash_b = compute_block_hash(proposal_b)
+    checkpoint_a = Checkpoint(
+        height=0,
+        block_hash=hash_a,
+        state_root=proposal_a.header.state_root,
+        votes=(),
+    )
+    checkpoint_b = Checkpoint(
+        height=0,
+        block_hash=hash_b,
+        state_root=proposal_b.header.state_root,
+        votes=(),
+    )
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    target_a = engine.propose_checkpoint(checkpoint_a)
+    target_b = engine.propose_checkpoint(checkpoint_b)
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[0], 0, "checkpoint", target_a)
+    ).counted
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[1], 0, "checkpoint", target_a)
+    ).counted
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[2], 0, "checkpoint", target_b)
+    ).counted
+    result = engine.submit_vote(
+        make_vote(crypto_env, members[3], 0, "checkpoint", target_a)
+    )
+    assert result.accepted and result.counted
+    assert result.event == "CHECKPOINT_FINALIZED"
+    state_a = engine.state(0, "checkpoint", target_a)
+    state_b = engine.state(0, "checkpoint", target_b)
+    assert state_a.finalized is True
+    assert state_b.finalized is False
+    assert state_b.valid_votes == 1
+    assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]
+    duplicate_b = engine.submit_vote(
+        make_vote(crypto_env, members[2], 0, "checkpoint", target_b)
+    )
+    assert duplicate_b.accepted is True
+    assert duplicate_b.counted is False
+    assert engine.state(0, "checkpoint", target_b).valid_votes == 1
+
+
+def test_storage_failure_preserves_queued_events_and_rolls_back_new_proposal(
+    crypto_env,
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal_a = make_proposal(height=0, timestamp=111)
+    proposal_b = make_proposal(height=0, timestamp=222)
+    hash_a = compute_block_hash(proposal_a)
+    hash_b = compute_block_hash(proposal_b)
+
+    class FailingStorage:
+        def append_block(self, block) -> None:
+            raise RuntimeError("panne SQLite simulée")
+
+    engine = ConsensusEngine(
+        committee,
+        backend,
+        FailingStorage(),
+        member_keys=make_member_keys(crypto_env),
+    )
+    engine.propose(committee.proposer_id, proposal_a)
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[0], 0, "prepare", hash_a)
+    ).counted
+    assert engine.submit_vote(
+        make_vote(crypto_env, members[0], 0, "prepare", hash_b),
+        proposal=proposal_b,
+    ).event == "FRAUD_DETECTED"
+    for voter_id in members[1:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "prepare", hash_a)
+        ).counted
+    for voter_id in members[:2]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter_id, 0, "commit", hash_a)
+        ).counted
+
+    # Le troisième commit fournit une proposal absente juste avant l'échec.
+    engine._view.proposals.pop(hash_a)
+    with pytest.raises(RuntimeError, match="panne SQLite"):
+        engine.submit_vote(
+            make_vote(crypto_env, members[2], 0, "commit", hash_a),
+            proposal=proposal_a,
+        )
+
+    assert engine.drain_events() == ["FRAUD_DETECTED"]
+    assert hash_a not in engine._view.proposals
+    state = engine.state(0, "commit", hash_a)
+    assert state.valid_votes == 2
+    assert state.finalized is False
+    assert engine._view.locks.get(("commit", members[2])) is None
+    assert engine.state(0, "prepare", hash_a).equivocators == (members[0],)
+
+
+def test_checkpoint_newly_provided_is_rolled_back_on_atomic_failure(
+    crypto_env, monkeypatch
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal = make_proposal(height=0)
+    block_hash = compute_block_hash(proposal)
+    checkpoint = Checkpoint(
+        height=0,
+        block_hash=block_hash,
+        state_root=proposal.header.state_root,
+        votes=(),
+    )
+    target = compute_checkpoint_target_hash(
+        0, block_hash, proposal.header.state_root
+    )
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    original_round_state = engine._round_state
+
+    def failing_round_state(view, round_name, target_hash):
+        if round_name == "checkpoint" and target_hash == target:
+            raise RuntimeError("panne après mutation")
+        return original_round_state(view, round_name, target_hash)
+
+    monkeypatch.setattr(engine, "_round_state", failing_round_state)
+    vote = make_vote(crypto_env, members[0], 0, "checkpoint", target)
+    with pytest.raises(RuntimeError, match="panne après mutation"):
+        engine.submit_vote(vote, checkpoint=checkpoint)
+    monkeypatch.setattr(engine, "_round_state", original_round_state)
+
+    assert target not in engine._view.checkpoints
+    assert engine.state(0, "checkpoint", target).valid_votes == 0
+    assert engine._view.locks.get(("checkpoint", members[0])) is None
+    assert engine.drain_events() == []

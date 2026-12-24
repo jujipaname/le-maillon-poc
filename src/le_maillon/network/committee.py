@@ -39,8 +39,7 @@ def select_committee(
     height_value = _require_int(height, "height")
     if not 0 <= height_value <= 2**32 - 1:
         raise ValueError("height hors plage u32")
-    if isinstance(seed, bool) or not isinstance(seed, (int, str)):
-        raise ValueError("seed doit être un entier ou une chaîne")
+    seed_value = _require_int(seed, "seed")
     size = _require_int(requested_size, "requested_size")
     if size < 1:
         raise ValueError("requested_size doit être strictement positif")
@@ -59,9 +58,21 @@ def select_committee(
             f"il faut entre {MIN_NODE_COUNT} et {MAX_NODE_COUNT} identifiants uniques"
         )
 
-    excluded_ids = frozenset(excluded)
-    if not all(isinstance(node_id, str) for node_id in excluded_ids):
-        raise ValueError("excluded doit contenir des chaînes")
+    if isinstance(excluded, (str, bytes)):
+        raise ValueError("excluded doit être une collection d'identifiants")
+    try:
+        raw_excluded = list(excluded)
+    except TypeError as exc:
+        raise ValueError(
+            "excluded doit être une collection d'identifiants"
+        ) from exc
+    if not all(
+        isinstance(node_id, str) and node_id for node_id in raw_excluded
+    ):
+        raise ValueError(
+            "excluded doit contenir des identifiants non vides"
+        )
+    excluded_ids = frozenset(raw_excluded)
     eligible = [node_id for node_id in unique_ids if node_id not in excluded_ids]
     if not eligible:
         raise ValueError("aucun nœud éligible pour le comité")
@@ -71,7 +82,7 @@ def select_committee(
             [
                 COMMITTEE_DOMAIN,
                 encode_u32(height_value),
-                encode_str(str(seed)),
+                encode_str(str(seed_value)),
                 encode_str(node_id),
             ]
         )
@@ -89,7 +100,7 @@ def select_committee(
         member_ids=members,
         proposer_id=members[0],
         quorum=required_quorum(effective),
-        seed=seed,
+        seed=seed_value,
     )
 
 

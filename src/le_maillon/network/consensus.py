@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable
 
 from le_maillon.crypto.base import KeyPair, SignatureBackend
 from le_maillon.crypto.hashing import HASH_BYTES
@@ -11,6 +12,7 @@ from le_maillon.domain.models import (
     PUBLIC_KEY_BYTES,
     SIGNATURE_BYTES,
     Block,
+    BlockHeader,
     BlockProposal,
     Checkpoint,
     Committee,
@@ -22,7 +24,12 @@ from le_maillon.domain.serialization import (
     encode_str,
     encode_u32,
 )
-from le_maillon.network.committee import select_committee
+from le_maillon.network.committee import (
+    MAX_NODE_COUNT,
+    MIN_NODE_COUNT,
+    required_quorum,
+    select_committee,
+)
 from le_maillon.storage.active_node import ActiveNodeStorage
 from le_maillon.util.ids import (
     compute_block_hash,
@@ -118,6 +125,41 @@ class _HeightState:
         self.checkpoint_finalized_target: bytes | None = None
 
 
+def _validate_committee(committee: Committee) -> None:
+    if not isinstance(committee, Committee):
+        raise ValueError("Committee attendu")
+    member_ids = committee.member_ids
+    if not isinstance(member_ids, tuple) or not all(
+        isinstance(member_id, str) and member_id for member_id in member_ids
+    ):
+        raise ValueError(
+            "member_ids doit être un tuple d'identifiants non vides"
+        )
+    if not MIN_NODE_COUNT <= len(member_ids) <= MAX_NODE_COUNT:
+        raise ValueError(
+            f"le comité doit contenir entre {MIN_NODE_COUNT} et "
+            f"{MAX_NODE_COUNT} membres"
+        )
+    if len(set(member_ids)) != len(member_ids):
+        raise ValueError("member_ids doit être unique")
+    if (
+        not isinstance(committee.proposer_id, str)
+        or committee.proposer_id not in member_ids
+    ):
+        raise ValueError("proposer_id doit être membre du comité")
+    height = committee.height
+    if (
+        isinstance(height, bool)
+        or not isinstance(height, int)
+        or not 0 <= height <= 2**32 - 1
+    ):
+        raise ValueError("height doit être un entier u32")
+    if isinstance(committee.seed, bool) or not isinstance(committee.seed, int):
+        raise ValueError("seed doit être un entier")
+    if committee.quorum != required_quorum(len(member_ids)):
+        raise ValueError("quorum invalide pour la taille du comité")
+
+
 class ConsensusEngine:
     """Machine à états consensus : verrouillage par voter, quorum et fraude."""
 
@@ -127,26 +169,81 @@ class ConsensusEngine:
         backend: SignatureBackend,
         storage: ActiveNodeStorage | None = None,
         *,
+        member_keys: Mapping[str, bytes],
         node_ids: Iterable[str] | None = None,
         requested_size: int | None = None,
     ) -> None:
-        if not isinstance(committee, Committee):
-            raise ValueError("Committee attendu")
+        _validate_committee(committee)
+        if not isinstance(member_keys, Mapping):
+            raise ValueError("member_keys doit être un mapping")
+        if node_ids is None:
+            resolved_node_ids = committee.member_ids
+        else:
+            if isinstance(node_ids, (str, bytes)):
+                raise ValueError(
+                    "node_ids doit être une collection d'identifiants"
+                )
+            try:
+                resolved_node_ids = tuple(node_ids)
+            except TypeError as exc:
+                raise ValueError("node_ids doit être itérable") from exc
+            if not all(
+                isinstance(node_id, str) and node_id
+                for node_id in resolved_node_ids
+            ):
+                raise ValueError(
+                    "chaque node_id doit être une chaîne non vide"
+                )
+            if len(set(resolved_node_ids)) != len(resolved_node_ids):
+                raise ValueError(
+                    "node_ids doit contenir des identifiants uniques"
+                )
+            if not MIN_NODE_COUNT <= len(resolved_node_ids) <= MAX_NODE_COUNT:
+                raise ValueError(
+                    f"il faut entre {MIN_NODE_COUNT} et {MAX_NODE_COUNT} "
+                    "identifiants uniques"
+                )
+            if not set(committee.member_ids).issubset(resolved_node_ids):
+                raise ValueError("le comité doit être inclus dans node_ids")
+        if requested_size is None:
+            resolved_requested_size = len(committee.member_ids)
+        else:
+            if isinstance(requested_size, bool) or not isinstance(
+                requested_size, int
+            ):
+                raise ValueError("requested_size doit être un entier")
+            if requested_size < MIN_NODE_COUNT:
+                raise ValueError(
+                    f"requested_size doit être au moins {MIN_NODE_COUNT}"
+                )
+            resolved_requested_size = requested_size
+        registry = dict(member_keys)
+        if set(registry) != set(resolved_node_ids):
+            raise ValueError(
+                "member_keys doit fournir exactement une clé par node_id"
+            )
+        for node_id, public_key in registry.items():
+            if (
+                type(public_key) is not bytes
+                or len(public_key) != PUBLIC_KEY_BYTES
+            ):
+                raise ValueError(
+                    f"clé publique invalide pour l'identité {node_id!r}"
+                )
+        if len(set(registry.values())) != len(registry):
+            raise ValueError(
+                "chaque identité doit avoir une clé publique distincte"
+            )
         self.committee = committee
         self._backend = backend
         self._storage = storage
-        self._node_ids = tuple(
-            committee.member_ids if node_ids is None else node_ids
-        )
-        self._requested_size = (
-            len(committee.member_ids)
-            if requested_size is None
-            else requested_size
-        )
+        self._member_keys = registry
+        self._node_ids = resolved_node_ids
+        self._requested_size = resolved_requested_size
         self._views: dict[int, _HeightState] = {
             committee.height: _HeightState(committee.height, committee.quorum)
         }
-        self._equivocators: set[str] = set()
+        self._equivocators_by_height: dict[int, set[str]] = {}
         self._events: list[str] = []
 
     @property
@@ -161,8 +258,14 @@ class ConsensusEngine:
     ) -> RoundState:
         votes = view.votes.get((round_name, target_hash), {})
         if round_name == "checkpoint":
-            prepared = view.checkpoint_finalized_target == target_hash
-            finalized = view.checkpoint_finalized_target == target_hash
+            prepared = (
+                view.checkpoint_finalized_target is not None
+                and view.checkpoint_finalized_target == target_hash
+            )
+            finalized = (
+                view.checkpoint_finalized_target is not None
+                and view.checkpoint_finalized_target == target_hash
+            )
         else:
             prepared = (
                 view.prepared_target is not None
@@ -180,12 +283,20 @@ class ConsensusEngine:
             quorum=view.quorum,
             prepared=prepared,
             finalized=finalized,
-            equivocators=tuple(sorted(self._equivocators)),
+            equivocators=tuple(
+                sorted(self._equivocators_by_height.get(view.height, ()))
+            ),
         )
 
     def state(self, height: int, round: str, target_hash: bytes) -> RoundState:
+        if isinstance(height, bool) or not isinstance(height, int):
+            raise ValueError("height doit être un entier")
         if height not in self._views:
             raise ValueError(f"hauteur inconnue: {height!r}")
+        if round not in VALID_ROUNDS:
+            raise ValueError("tour de vote invalide")
+        if type(target_hash) is not bytes or len(target_hash) != HASH_BYTES:
+            raise ValueError("cible de vote invalide")
         view = self._views[height]
         return self._round_state(view, round, target_hash)
 
@@ -199,6 +310,8 @@ class ConsensusEngine:
             raise ValueError("BlockProposal attendue")
         if proposer_id != self.committee.proposer_id:
             raise ValueError("seul le proposeur du comité peut proposer")
+        if not isinstance(proposal.header, BlockHeader):
+            raise ValueError("BlockHeader attendu")
         if proposal.header.height != self.committee.height:
             raise ValueError("hauteur de proposition incorrecte")
         view = self._view
@@ -275,6 +388,16 @@ class ConsensusEngine:
                 fallback_target,
                 "voter non membre du comité figé",
             )
+        expected_key = self._member_keys[vote.voter_id]
+        if type(vote.public_key) is not bytes or not hmac.compare_digest(
+            vote.public_key, expected_key
+        ):
+            return self._reject(
+                view,
+                round_name,
+                fallback_target,
+                "clé publique non enregistrée pour ce votant",
+            )
         if vote.height != self.committee.height:
             return self._reject(
                 view, round_name, fallback_target, "hauteur incorrecte"
@@ -297,6 +420,10 @@ class ConsensusEngine:
         if round_name in ("prepare", "commit"):
             if proposal is not None:
                 if not isinstance(proposal, BlockProposal):
+                    return self._reject(
+                        view, round_name, target, "proposal invalide"
+                    )
+                if not isinstance(proposal.header, BlockHeader):
                     return self._reject(
                         view, round_name, target, "proposal invalide"
                     )
@@ -334,12 +461,14 @@ class ConsensusEngine:
                     return self._reject(
                         view, round_name, target, "checkpoint invalide"
                     )
-                if checkpoint.height != vote.height:
+                if (
+                    type(checkpoint.block_hash) is not bytes
+                    or type(checkpoint.state_root) is not bytes
+                    or len(checkpoint.block_hash) != HASH_BYTES
+                    or len(checkpoint.state_root) != HASH_BYTES
+                ):
                     return self._reject(
-                        view,
-                        round_name,
-                        target,
-                        "hauteur de checkpoint incorrecte",
+                        view, round_name, target, "checkpoint invalide"
                     )
                 try:
                     checkpoint_hash = compute_checkpoint_target_hash(
@@ -350,6 +479,13 @@ class ConsensusEngine:
                 except (ValueError, TypeError):
                     return self._reject(
                         view, round_name, target, "checkpoint invalide"
+                    )
+                if checkpoint.height != vote.height:
+                    return self._reject(
+                        view,
+                        round_name,
+                        target,
+                        "hauteur de checkpoint incorrecte",
                     )
                 if checkpoint_hash != target:
                     return self._reject(
@@ -372,7 +508,9 @@ class ConsensusEngine:
         previous_target = view.locks.get(lock_key)
         if previous_target is not None:
             if previous_target != target:
-                self._equivocators.add(vote.voter_id)
+                self._equivocators_by_height.setdefault(
+                    view.height, set()
+                ).add(vote.voter_id)
                 self._events.append("FRAUD_DETECTED")
                 return VoteResult(
                     accepted=False,
@@ -521,12 +659,15 @@ class ConsensusEngine:
         if view.finalized_target is None:
             raise ValueError("aucun bloc finalisé à la hauteur courante")
         next_height = self.committee.height + 1
+        excluded = frozenset(
+            self._equivocators_by_height.get(view.height, ())
+        )
         next_committee = select_committee(
             self._node_ids,
             next_height,
             self.committee.seed,
             self._requested_size,
-            excluded=frozenset(self._equivocators),
+            excluded=excluded,
         )
         self.committee = next_committee
         self._views[next_height] = _HeightState(

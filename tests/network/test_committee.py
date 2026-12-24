@@ -153,3 +153,26 @@ def test_select_committee_rejects_invalid_requested_size(bad_size):
 def test_select_committee_rejects_invalid_height(bad_height):
     with pytest.raises((ValueError, TypeError)):
         select_committee(NODES, bad_height, 0, 4)
+
+
+@pytest.mark.parametrize("bad_seed", ["x", True, False, 1.5, None])
+def test_select_committee_rejects_non_integer_seed(bad_seed):
+    with pytest.raises((ValueError, TypeError)):
+        select_committee(NODES, 0, bad_seed, 4)
+
+
+@pytest.mark.parametrize(
+    "bad_excluded",
+    [
+        "node-0",
+        b"node-0",
+        ("",),
+        ("node-0", 3),
+        ("node-0", ""),
+        None,
+        7,
+    ],
+)
+def test_select_committee_rejects_malformed_excluded(bad_excluded):
+    with pytest.raises(ValueError):
+        select_committee(NODES, 0, 0, 4, excluded=bad_excluded)
