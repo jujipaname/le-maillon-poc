@@ -5,8 +5,6 @@ from __future__ import annotations
 import copy
 from typing import Literal
 
-import blake3
-
 from le_maillon.domain.models import (
     Account,
     LedgerEffect,
@@ -17,8 +15,8 @@ from le_maillon.domain.models import (
     TreasuryEntry,
 )
 from le_maillon.domain.money import INT64_MAX, mul_bps
-from le_maillon.domain.serialization import canonical_bytes
 from le_maillon.util.clock import Clock
+from le_maillon.util.ids import compute_state_root
 
 MONTH_MS = 30 * 24 * 60 * 60 * 1000
 _U32_MAX = 2**32 - 1
@@ -440,7 +438,7 @@ class Ledger:
 
     @staticmethod
     def _state_root_of(state: LedgerState) -> bytes:
-        return blake3.blake3(canonical_bytes(state)).digest()
+        return compute_state_root(state)
 
     def state_root(self) -> bytes:
         return self._state_root_of(self._state)

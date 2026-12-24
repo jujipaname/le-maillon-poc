@@ -25,6 +25,7 @@ from le_maillon.domain.serialization import (
     encode_u8,
 )
 from le_maillon.util.clock import SimulatedClock
+from le_maillon.util.ids import compute_state_root
 
 PUBLIC_KEY = b"\x11" * 1952
 SIGNATURE = b"\x22" * 3309
@@ -1063,6 +1064,24 @@ def test_state_root_is_deterministic_and_changes_after_register(clock):
     assert first.state_root() != root_before
     second.register_account("alice", "citizen")
     assert first.state_root() == second.state_root()
+
+
+def test_ledger_state_root_equals_real_merkle_state_root(clock):
+    ledger = Ledger(clock)
+    assert ledger.state_root() == compute_state_root(ledger.snapshot())
+
+    root_before = ledger.state_root()
+    ledger.register_account("alice", "citizen")
+    assert ledger.state_root() == compute_state_root(ledger.snapshot())
+    assert ledger.state_root() != root_before
+
+    root_before = ledger.state_root()
+    ledger.apply(
+        mint_tx(clock, tx_id="mint-merkle", recipient="alice", amount=100, nonce=1),
+        block_height=0,
+    )
+    assert ledger.state_root() == compute_state_root(ledger.snapshot())
+    assert ledger.state_root() != root_before
 
 
 def test_b2b_two_merchant_cycle_creates_no_net_eligible_revenue(clock):
