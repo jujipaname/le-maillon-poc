@@ -1298,3 +1298,276 @@ def test_checkpoint_newly_provided_is_rolled_back_on_atomic_failure(
     assert engine.state(0, "checkpoint", target).valid_votes == 0
     assert engine._view.locks.get(("checkpoint", members[0])) is None
     assert engine.drain_events() == []
+
+
+# --- Durcissement checkpoint et types de vote -------------------------------
+
+
+def make_checkpoint(proposal: BlockProposal, votes=()) -> Checkpoint:
+    return Checkpoint(
+        height=proposal.header.height,
+        block_hash=compute_block_hash(proposal),
+        state_root=proposal.header.state_root,
+        votes=votes,
+    )
+
+
+def checkpoint_target(checkpoint: Checkpoint) -> bytes:
+    return compute_checkpoint_target_hash(
+        checkpoint.height,
+        checkpoint.block_hash,
+        checkpoint.state_root,
+    )
+
+
+@pytest.mark.parametrize("entry", ["propose", "submit"])
+@pytest.mark.parametrize(
+    "bad_votes",
+    [None, [], ("not-a-vote",)],
+    ids=["none", "list", "non-vote"],
+)
+def test_checkpoint_rejects_invalid_votes_container_at_both_entries(
+    crypto_env, entry, bad_votes
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    checkpoint = make_checkpoint(proposal, votes=bad_votes)
+    target = checkpoint_target(checkpoint)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    if entry == "propose":
+        with pytest.raises(ValueError):
+            engine.propose_checkpoint(checkpoint)
+    else:
+        voter = committee.member_ids[0]
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target),
+            checkpoint=checkpoint,
+        )
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+
+    assert target not in engine._view.checkpoints
+    state = engine.state(0, "checkpoint", target)
+    assert state.valid_votes == 0
+    assert state.finalized is False
+    assert engine.drain_events() == []
+
+
+def test_checkpoint_votes_none_cannot_be_finalized_by_external_votes(
+    crypto_env,
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    checkpoint = make_checkpoint(proposal, votes=None)
+    target = checkpoint_target(checkpoint)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    for voter in committee.member_ids[:3]:
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target),
+            checkpoint=checkpoint,
+        )
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+
+    assert target not in engine._view.checkpoints
+    state = engine.state(0, "checkpoint", target)
+    assert state.valid_votes == 0
+    assert state.finalized is False
+    assert engine.drain_events() == []
+
+
+@pytest.mark.parametrize("entry", ["propose", "submit"])
+@pytest.mark.parametrize(
+    "case",
+    ["height", "round", "target", "foreign-key", "signature", "duplicate"],
+)
+def test_checkpoint_rejects_invalid_embedded_votes_at_both_entries(
+    crypto_env, entry, case
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal = make_proposal(height=0)
+    base = make_checkpoint(proposal)
+    target = checkpoint_target(base)
+    embedded_voter = members[1]
+    valid_embedded = make_vote(
+        crypto_env, embedded_voter, 0, "checkpoint", target
+    )
+
+    if case == "height":
+        votes = (
+            make_vote(crypto_env, embedded_voter, 1, "checkpoint", target),
+        )
+    elif case == "round":
+        votes = (
+            make_vote(crypto_env, embedded_voter, 0, "prepare", target),
+        )
+    elif case == "target":
+        votes = (
+            make_vote(
+                crypto_env, embedded_voter, 0, "checkpoint", b"\x99" * 32
+            ),
+        )
+    elif case == "foreign-key":
+        attacker = make_attacker_keypair(crypto_env)
+        votes = (
+            sign_vote(
+                backend,
+                attacker,
+                0,
+                "checkpoint",
+                target,
+                embedded_voter,
+            ),
+        )
+    elif case == "signature":
+        votes = (
+            replace(
+                valid_embedded,
+                signature=bytes([valid_embedded.signature[0] ^ 1])
+                + valid_embedded.signature[1:],
+            ),
+        )
+    else:
+        votes = (valid_embedded, valid_embedded)
+
+    checkpoint = make_checkpoint(proposal, votes=votes)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    if entry == "propose":
+        with pytest.raises(ValueError):
+            engine.propose_checkpoint(checkpoint)
+    else:
+        result = engine.submit_vote(
+            make_vote(crypto_env, members[0], 0, "checkpoint", target),
+            checkpoint=checkpoint,
+        )
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+
+    assert target not in engine._view.checkpoints
+    state = engine.state(0, "checkpoint", target)
+    assert state.valid_votes == 0
+    assert state.finalized is False
+    assert engine.drain_events() == []
+
+
+def test_checkpoint_with_valid_embedded_votes_is_accepted_and_finalizable(
+    crypto_env,
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal = make_proposal(height=0)
+    base = make_checkpoint(proposal)
+    target = checkpoint_target(base)
+    embedded = make_vote(crypto_env, members[0], 0, "checkpoint", target)
+    checkpoint = make_checkpoint(proposal, votes=(embedded,))
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    assert engine.propose_checkpoint(checkpoint) == target
+    for voter in members[1:]:
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target)
+        )
+        assert result.accepted and result.counted
+
+    state = engine.state(0, "checkpoint", target)
+    assert state.valid_votes == 3
+    assert state.finalized is True
+    assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]
+
+
+@pytest.mark.parametrize("bad_quorum", [3.0, True])
+def test_engine_rejects_non_integer_quorum_even_when_numerically_equal(
+    crypto_env, bad_quorum
+):
+    backend, _ = crypto_env
+    committee = replace(make_committee(), quorum=bad_quorum)
+    with pytest.raises((TypeError, ValueError)):
+        ConsensusEngine(
+            committee,
+            backend,
+            member_keys=make_member_keys(crypto_env),
+        )
+
+
+def test_submit_vote_unknown_round_rejection_state_is_prepare(crypto_env):
+    backend, keypairs = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    target = compute_block_hash(proposal)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    engine.propose(committee.proposer_id, proposal)
+    voter = committee.member_ids[0]
+    bogus = Vote(
+        height=0,
+        round="bogus",  # type: ignore[arg-type]
+        target_hash=target,
+        voter_id=voter,
+        public_key=keypairs[voter].public_key,
+        signature=b"\x00" * 3309,
+    )
+
+    result = engine.submit_vote(bogus)
+    assert result.accepted is False
+    assert result.counted is False
+    assert result.reason == "tour de vote invalide"
+    assert result.state.round == "prepare"
+    assert engine.state(0, "prepare", target).valid_votes == 0
+    assert engine.drain_events() == []
+    with pytest.raises(ValueError):
+        engine.state(0, "bogus", target)
+
+
+def test_checkpoint_foreign_key_is_simple_rejection_without_quorum_or_fraud(
+    crypto_env,
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    checkpoint = make_checkpoint(proposal)
+    target = checkpoint_target(checkpoint)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    assert engine.propose_checkpoint(checkpoint) == target
+    attacker = make_attacker_keypair(crypto_env)
+
+    for voter_id in committee.member_ids:
+        forged = sign_vote(
+            backend, attacker, 0, "checkpoint", target, voter_id
+        )
+        result = engine.submit_vote(forged)
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+        assert result.state.equivocators == ()
+        assert engine.state(0, "checkpoint", target).valid_votes == 0
+    assert engine.drain_events() == []
+
+    # Le checkpoint vide valide reste finalisable par des votes honnêtes.
+    for voter in committee.member_ids[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target)
+        ).counted
+    assert engine.state(0, "checkpoint", target).finalized is True
+    assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]

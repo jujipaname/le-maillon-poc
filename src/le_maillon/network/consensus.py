@@ -156,7 +156,9 @@ def _validate_committee(committee: Committee) -> None:
         raise ValueError("height doit être un entier u32")
     if isinstance(committee.seed, bool) or not isinstance(committee.seed, int):
         raise ValueError("seed doit être un entier")
-    if committee.quorum != required_quorum(len(member_ids)):
+    if type(committee.quorum) is not int or committee.quorum != required_quorum(
+        len(member_ids)
+    ):
         raise ValueError("quorum invalide pour la taille du comité")
 
 
@@ -323,16 +325,80 @@ class ConsensusEngine:
             view.proposal_order.append(target)
         return target
 
-    def propose_checkpoint(self, checkpoint: Checkpoint) -> bytes:
+    def _validate_checkpoint(self, checkpoint: Checkpoint) -> bytes:
+        """Valide la structure et les votes embarqués sans muter l'état."""
         if not isinstance(checkpoint, Checkpoint):
             raise ValueError("Checkpoint attendu")
-        if checkpoint.height != self.committee.height:
+        height = checkpoint.height
+        if type(height) is not int or not 0 <= height <= 2**32 - 1:
+            raise ValueError("hauteur de checkpoint invalide")
+        if height != self.committee.height:
             raise ValueError("hauteur de checkpoint incorrecte")
+        if (
+            type(checkpoint.block_hash) is not bytes
+            or len(checkpoint.block_hash) != HASH_BYTES
+            or type(checkpoint.state_root) is not bytes
+            or len(checkpoint.state_root) != HASH_BYTES
+        ):
+            raise ValueError("hashes de checkpoint invalides")
         target = compute_checkpoint_target_hash(
-            checkpoint.height,
+            height,
             checkpoint.block_hash,
             checkpoint.state_root,
         )
+        if type(checkpoint.votes) is not tuple:
+            raise ValueError("votes de checkpoint doit être un tuple")
+
+        seen_voters: set[str] = set()
+        for embedded in checkpoint.votes:
+            if not isinstance(embedded, Vote):
+                raise ValueError("vote embarqué de checkpoint invalide")
+            if type(embedded.height) is not int or embedded.height != height:
+                raise ValueError("hauteur de vote embarqué incorrecte")
+            if embedded.round != "checkpoint":
+                raise ValueError("round de vote embarqué incorrect")
+            if (
+                type(embedded.target_hash) is not bytes
+                or len(embedded.target_hash) != HASH_BYTES
+                or embedded.target_hash != target
+            ):
+                raise ValueError("cible de vote embarqué incorrecte")
+            voter_id = embedded.voter_id
+            if (
+                not isinstance(voter_id, str)
+                or voter_id not in self.committee.member_ids
+            ):
+                raise ValueError("votant embarqué non membre du comité")
+            if voter_id in seen_voters:
+                raise ValueError("votant dupliqué dans les votes embarqués")
+            seen_voters.add(voter_id)
+            expected_key = self._member_keys[voter_id]
+            if type(embedded.public_key) is not bytes or not hmac.compare_digest(
+                embedded.public_key, expected_key
+            ):
+                raise ValueError("clé publique de vote embarqué invalide")
+            if (
+                type(embedded.signature) is not bytes
+                or len(embedded.signature) != SIGNATURE_BYTES
+            ):
+                raise ValueError("signature de vote embarqué invalide")
+            try:
+                payload = vote_signing_payload(embedded)
+                signature_valid = self._backend.verify(
+                    embedded.public_key,
+                    payload,
+                    embedded.signature,
+                )
+            except Exception as exc:
+                raise ValueError(
+                    "signature de vote embarqué invalide"
+                ) from exc
+            if signature_valid is not True:
+                raise ValueError("signature de vote embarqué invalide")
+        return target
+
+    def propose_checkpoint(self, checkpoint: Checkpoint) -> bytes:
+        target = self._validate_checkpoint(checkpoint)
         view = self._view
         if target not in view.checkpoints:
             view.checkpoints[target] = checkpoint
@@ -376,10 +442,9 @@ class ConsensusEngine:
             and len(vote.target_hash) == HASH_BYTES
             else b"\x00" * HASH_BYTES
         )
-        state_round = round_name if isinstance(round_name, str) else "prepare"
         if round_name not in VALID_ROUNDS:
             return self._reject(
-                view, state_round, fallback_target, "tour de vote invalide"
+                view, "prepare", fallback_target, "tour de vote invalide"
             )
         if vote.voter_id not in self.committee.member_ids:
             return self._reject(
@@ -457,35 +522,11 @@ class ConsensusEngine:
                 )
         else:
             if checkpoint is not None:
-                if not isinstance(checkpoint, Checkpoint):
-                    return self._reject(
-                        view, round_name, target, "checkpoint invalide"
-                    )
-                if (
-                    type(checkpoint.block_hash) is not bytes
-                    or type(checkpoint.state_root) is not bytes
-                    or len(checkpoint.block_hash) != HASH_BYTES
-                    or len(checkpoint.state_root) != HASH_BYTES
-                ):
-                    return self._reject(
-                        view, round_name, target, "checkpoint invalide"
-                    )
                 try:
-                    checkpoint_hash = compute_checkpoint_target_hash(
-                        checkpoint.height,
-                        checkpoint.block_hash,
-                        checkpoint.state_root,
-                    )
+                    checkpoint_hash = self._validate_checkpoint(checkpoint)
                 except (ValueError, TypeError):
                     return self._reject(
                         view, round_name, target, "checkpoint invalide"
-                    )
-                if checkpoint.height != vote.height:
-                    return self._reject(
-                        view,
-                        round_name,
-                        target,
-                        "hauteur de checkpoint incorrecte",
                     )
                 if checkpoint_hash != target:
                     return self._reject(
