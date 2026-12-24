@@ -20,7 +20,12 @@ from le_maillon.domain.economy import (
     simulate_html_model,
 )
 from le_maillon.domain.ledger import Ledger
-from le_maillon.domain.models import LedgerState, Transaction
+from le_maillon.domain.models import (
+    LedgerState,
+    MonthlyUsage,
+    Transaction,
+    TreasuryEntry,
+)
 from le_maillon.domain.money import mul_bps
 from le_maillon.util.clock import SimulatedClock
 
@@ -523,6 +528,37 @@ def test_actual_economy_bonus_cap_month_by_month_both_directions() -> None:
     snapshot = actual_economy_snapshot(state, config)
     assert snapshot.b2b_bonus_eurc == expected_bonus
     assert snapshot.treasury_eurc == expected_treasury
+
+
+def test_actual_economy_accounts_recorded_b2b_bonuses() -> None:
+    state = LedgerState(
+        monthly_usage=(
+            MonthlyUsage(account_id="bob", month_index=0, b2b_volume=1000),
+        ),
+        treasury_entries=(
+            TreasuryEntry(
+                entry_id="fee-0",
+                block_height=1,
+                month_index=0,
+                kind="exit_fee",
+                amount=100,
+                related_tx_id="tx-fee",
+                created_at_ms=0,
+            ),
+            TreasuryEntry(
+                entry_id="bonus-0",
+                block_height=2,
+                month_index=0,
+                kind="b2b_bonus",
+                amount=40,
+                related_tx_id="tx-bonus",
+                created_at_ms=0,
+            ),
+        ),
+    )
+    config = EconomyConfig.model_construct(b2b_bonus_pct=5)
+    snapshot = actual_economy_snapshot(state, config)
+    assert (snapshot.b2b_bonus_eurc, snapshot.treasury_eurc) == (90, 10)
 
 
 def test_actual_economy_empty_state_ratios_are_zero() -> None:

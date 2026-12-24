@@ -107,6 +107,7 @@ def actual_economy_snapshot(
     bonus_bps = _bonus_basis_points(config)
     b2b_by_month: dict[int, int] = {}
     fee_income_by_month: dict[int, int] = {}
+    recorded_bonus_by_month: dict[int, int] = {}
     for usage in state.monthly_usage:
         b2b_by_month[usage.month_index] = (
             b2b_by_month.get(usage.month_index, 0) + usage.b2b_volume
@@ -116,12 +117,27 @@ def actual_economy_snapshot(
             fee_income_by_month[entry.month_index] = (
                 fee_income_by_month.get(entry.month_index, 0) + entry.amount
             )
+        elif entry.kind == "b2b_bonus":
+            recorded_bonus_by_month[entry.month_index] = (
+                recorded_bonus_by_month.get(entry.month_index, 0)
+                + entry.amount
+            )
 
+    months = (
+        set(b2b_by_month)
+        | set(fee_income_by_month)
+        | set(recorded_bonus_by_month)
+    )
     bonus_total = 0
-    for month_index, b2b_volume in b2b_by_month.items():
-        calculated_bonus = mul_bps(b2b_volume, bonus_bps)
+    for month_index in sorted(months):
+        b2b_volume = b2b_by_month.get(month_index, 0)
         fee_income = fee_income_by_month.get(month_index, 0)
-        bonus_total += min(calculated_bonus, fee_income)
+        recorded_bonus = recorded_bonus_by_month.get(month_index, 0)
+        calculated_bonus = mul_bps(b2b_volume, bonus_bps)
+        derived_bonus = min(
+            calculated_bonus, max(0, fee_income - recorded_bonus)
+        )
+        bonus_total += recorded_bonus + derived_bonus
     total_fee_income = sum(fee_income_by_month.values())
     treasury = total_fee_income - bonus_total
 
