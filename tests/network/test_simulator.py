@@ -27,10 +27,16 @@ from le_maillon.domain.models import (
     Transaction,
 )
 from le_maillon.network.committee import select_committee
+from le_maillon.network.consensus import sign_vote
 from le_maillon.network.simulator import NetworkSimulator
 from le_maillon.storage.metrics import StorageMetrics
 from le_maillon.util.clock import SimulatedClock
-from le_maillon.util.ids import compute_tx_id, compute_transactions_root, encode_block
+from le_maillon.util.ids import (
+    compute_block_hash,
+    compute_tx_id,
+    compute_transactions_root,
+    encode_block,
+)
 
 
 def make_config(**changes) -> SimulatorConfig:
@@ -99,6 +105,47 @@ def signed_tx(
     return replace(with_tx_id, signature=signature)
 
 
+def make_proposal(*, height: int = 0, timestamp: int = 1_700_000_000):
+    header = BlockHeader(
+        version=1,
+        height=height,
+        timestamp=timestamp,
+        previous_hash=b"\x00" * 32,
+        state_root=b"\x03" * 32,
+        transactions_root=compute_transactions_root(()),
+    )
+    return BlockProposal(
+        header=header,
+        transactions=(),
+        treasury_entries=(),
+        proof_manifest=None,
+    )
+
+
+def propose_to_all(simulator: NetworkSimulator, proposal) -> bytes:
+    target = compute_block_hash(proposal)
+    for node in simulator.nodes:
+        engine = simulator.consensus_for(node.node_id)
+        assert engine.propose(simulator.committee.proposer_id, proposal) == target
+    return target
+
+
+def make_node_vote(
+    simulator: NetworkSimulator,
+    voter_id: str,
+    round_name: str,
+    target: bytes,
+):
+    return sign_vote(
+        simulator.backend,
+        simulator.validator_keypairs[voter_id],
+        simulator.committee.height,
+        round_name,
+        target,
+        voter_id,
+    )
+
+
 def tree_hashes(root: Path) -> dict[str, str]:
     return {
         str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -134,7 +181,7 @@ async def test_exit_fee_pct_converts_to_exact_basis_points_before_run_creation(
         backend=simulated_backend(),
     )
     try:
-        assert simulator.ledger._exit_fee_bps == expected_bps
+        assert simulator.ledger_for("rpi-01")._exit_fee_bps == expected_bps
         assert simulator.run_id is not None
         assert uuid.UUID(simulator.run_id).version == 4
         assert simulator.run_id == simulator.run_id.lower()
@@ -233,7 +280,9 @@ async def test_default_config_has_four_healthy_nodes_and_real_pqcrypto_if_availa
             requested_size=70,
         )
         if backend.info.mode == "real":
-            acceptance = await simulator.submit_transaction(signed_tx(simulator))
+            acceptance = await simulator.submit_transaction(
+                signed_tx(simulator), node_id="rpi-01"
+            )
             assert acceptance.status == "accepted"
 
 
@@ -278,7 +327,7 @@ async def test_genesis_accounts_have_no_free_balance_and_keys_are_separate(tmp_p
     async with running_simulator(tmp_path) as simulator:
         accounts = {
             account.account_id: account
-            for account in simulator.ledger.snapshot().accounts
+            for account in simulator.ledger_for("rpi-01").snapshot().accounts
         }
         assert set(accounts) == {
             "association-demo",
@@ -291,6 +340,15 @@ async def test_genesis_accounts_have_no_free_balance_and_keys_are_separate(tmp_p
         assert accounts["merchant-demo"].role == "merchant"
         assert accounts["supplier-demo"].role == "merchant"
         assert all(account.balance == 0 for account in accounts.values())
+        ledgers = [
+            simulator.ledger_for(node.node_id) for node in simulator.nodes
+        ]
+        assert len({id(ledger) for ledger in ledgers}) == len(simulator.nodes)
+        assert all(
+            ledger.snapshot() == ledgers[0].snapshot() for ledger in ledgers[1:]
+        )
+        with pytest.raises(ValueError, match="node_id"):
+            simulator.ledger_for("rpi-99")
         assert set(simulator.account_public_keys) == set(accounts)
         assert set(simulator.validator_keypairs) == {
             node.node_id for node in simulator.nodes
@@ -329,7 +387,8 @@ async def test_genesis_accounts_have_no_free_balance_and_keys_are_separate(tmp_p
 @pytest.mark.asyncio
 async def test_valid_mint_then_b2c_use_real_ledger(tmp_path, monkeypatch):
     async with running_simulator(tmp_path) as simulator:
-        original_apply = simulator.ledger.apply
+        other_ledger_before = simulator.ledger_for("rpi-02").snapshot()
+        original_apply = simulator.ledger_for("rpi-01").apply
         calls = []
 
         def apply_spy(tx, *, block_height):
@@ -348,12 +407,15 @@ async def test_valid_mint_then_b2c_use_real_ledger(tmp_path, monkeypatch):
             return apply_spy(tx, block_height=block_height)
 
         monkeypatch.setattr(simulator.backend, "verify", verify_spy)
-        monkeypatch.setattr(simulator.ledger, "apply", ordered_apply_spy)
+        monkeypatch.setattr(simulator.ledger_for("rpi-01"), "apply", ordered_apply_spy)
         mint = signed_tx(simulator)
-        mint_acceptance = await simulator.submit_transaction(mint, block_height=0)
+        mint_acceptance = await simulator.submit_transaction(
+            mint, node_id="rpi-01", block_height=0
+        )
         assert mint_acceptance.status == "accepted"
         assert mint_acceptance.block_height == 0
-        assert simulator.ledger.balance("citizen-demo") == 100_000_000
+        assert simulator.ledger_for("rpi-01").balance("citizen-demo") == 100_000_000
+        assert simulator.ledger_for("rpi-02").snapshot() == other_ledger_before
 
         b2c = signed_tx(
             simulator,
@@ -362,11 +424,14 @@ async def test_valid_mint_then_b2c_use_real_ledger(tmp_path, monkeypatch):
             tx_type="B2C",
             amount=12_500_000,
         )
-        b2c_acceptance = await simulator.submit_transaction(b2c, block_height=1)
+        b2c_acceptance = await simulator.submit_transaction(
+            b2c, node_id="rpi-01", block_height=1
+        )
         assert b2c_acceptance.status == "accepted"
         assert b2c_acceptance.block_height == 1
-        assert simulator.ledger.balance("citizen-demo") == 87_500_000
-        assert simulator.ledger.balance("merchant-demo") == 12_500_000
+        assert simulator.ledger_for("rpi-01").balance("citizen-demo") == 87_500_000
+        assert simulator.ledger_for("rpi-01").balance("merchant-demo") == 12_500_000
+        assert simulator.ledger_for("rpi-02").snapshot() == other_ledger_before
         assert calls == [(mint.tx_id, 0), (b2c.tx_id, 1)]
         assert events == ["verify", "apply", "verify", "apply"]
 
@@ -405,7 +470,7 @@ async def test_foreign_key_altered_signature_bad_lengths_and_tx_id_never_reach_a
             replace(valid, signature=bytearray(valid.signature)),
             replace(valid, sender="unknown-demo"),
         ]
-        original_apply = simulator.ledger.apply
+        original_apply = simulator.ledger_for("rpi-01").apply
         apply_calls = []
 
         def apply_spy(tx, *, block_height):
@@ -419,14 +484,16 @@ async def test_foreign_key_altered_signature_bad_lengths_and_tx_id_never_reach_a
             verify_calls.append(message)
             return original_verify(public_key, message, signature)
 
-        monkeypatch.setattr(simulator.ledger, "apply", apply_spy)
+        monkeypatch.setattr(simulator.ledger_for("rpi-01"), "apply", apply_spy)
         monkeypatch.setattr(simulator.backend, "verify", verify_spy)
         for invalid in invalid_transactions:
-            before = simulator.ledger.snapshot()
-            acceptance = await simulator.submit_transaction(invalid)
+            before = simulator.ledger_for("rpi-01").snapshot()
+            acceptance = await simulator.submit_transaction(
+                invalid, node_id="rpi-01"
+            )
             assert acceptance.status == "rejected"
             assert acceptance.reason
-            assert simulator.ledger.snapshot() == before
+            assert simulator.ledger_for("rpi-01").snapshot() == before
         assert apply_calls == []
         assert verify_calls == [altered_signature.canonical_payload()]
 
@@ -443,11 +510,221 @@ async def test_valid_signature_with_ledger_rejection_leaves_snapshot_unchanged(
             tx_type="B2C",
             amount=1,
         )
-        before = simulator.ledger.snapshot()
-        acceptance = await simulator.submit_transaction(unfunded)
+        before = simulator.ledger_for("rpi-01").snapshot()
+        acceptance = await simulator.submit_transaction(
+            unfunded, node_id="rpi-01"
+        )
         assert acceptance.status == "rejected"
         assert "solde" in acceptance.reason
-        assert simulator.ledger.snapshot() == before
+        assert simulator.ledger_for("rpi-01").snapshot() == before
+
+
+# --- États par nœud, routage et partitions ----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_plus_two_partition_heals_with_idempotent_votes_and_own_blocks(
+    tmp_path,
+):
+    async with running_simulator(tmp_path) as simulator:
+        initial_committee = simulator.committee
+        assert initial_committee.quorum == 3
+        proposal = make_proposal()
+        target = propose_to_all(simulator, proposal)
+        engines = {
+            node.node_id: simulator.consensus_for(node.node_id)
+            for node in simulator.nodes
+        }
+        assert len({id(engine) for engine in engines.values()}) == 4
+        assert not hasattr(simulator, "ledger")
+        assert not hasattr(simulator, "consensus")
+        with pytest.raises(ValueError, match="node_id"):
+            simulator.consensus_for("rpi-99")
+        groups = (("rpi-01", "rpi-02"), ("rpi-03", "rpi-04"))
+        simulator.set_partition(groups)
+        with pytest.raises(ValueError, match="partition"):
+            simulator.broadcast_vote(
+                make_node_vote(simulator, "rpi-01", "prepare", target),
+                sender_node_id="rpi-01",
+                group=groups[1],
+                proposal=proposal,
+            )
+
+        for group in groups:
+            for voter_id in group:
+                results = simulator.broadcast_vote(
+                    make_node_vote(simulator, voter_id, "prepare", target),
+                    sender_node_id=voter_id,
+                    group=group,
+                    proposal=proposal,
+                )
+                assert set(results) == set(group)
+                assert all(
+                    result.accepted and result.counted
+                    for result in results.values()
+                )
+        for group in groups:
+            for voter_id in group:
+                results = simulator.broadcast_vote(
+                    make_node_vote(simulator, voter_id, "commit", target),
+                    sender_node_id=voter_id,
+                    group=group,
+                    proposal=proposal,
+                )
+                assert set(results) == set(group)
+                assert all(
+                    not result.accepted and not result.counted
+                    for result in results.values()
+                )
+        for engine in engines.values():
+            prepare = engine.state(0, "prepare", target)
+            commit = engine.state(0, "commit", target)
+            assert prepare.valid_votes == 2
+            assert not prepare.prepared
+            assert commit.valid_votes == 0
+            assert not commit.finalized
+            assert engine.drain_events() == []
+        assert list(simulator.archive_storage.iter_blocks()) == []
+
+        simulator.clear_partition()
+        first_replay = simulator.broadcast_vote(
+            make_node_vote(simulator, "rpi-01", "prepare", target),
+            sender_node_id="rpi-01",
+            proposal=proposal,
+        )
+        assert not first_replay["rpi-01"].counted
+        assert not first_replay["rpi-02"].counted
+        assert first_replay["rpi-03"].counted
+        assert first_replay["rpi-04"].counted
+        for voter_id in ("rpi-02", "rpi-03", "rpi-04"):
+            results = simulator.broadcast_vote(
+                make_node_vote(simulator, voter_id, "prepare", target),
+                sender_node_id=voter_id,
+                proposal=proposal,
+            )
+            assert set(results) == set(engines)
+        for engine in engines.values():
+            prepare = engine.state(0, "prepare", target)
+            assert prepare.valid_votes == 4
+            assert prepare.prepared
+
+        for voter_id in engines:
+            results = simulator.broadcast_vote(
+                make_node_vote(simulator, voter_id, "commit", target),
+                sender_node_id=voter_id,
+                proposal=proposal,
+            )
+            assert set(results) == set(engines)
+            assert all(result.accepted for result in results.values())
+        for node_id, engine in engines.items():
+            commit = engine.state(0, "commit", target)
+            assert commit.valid_votes == 4
+            assert commit.finalized
+            assert engine.committee == initial_committee
+            assert engine.committee.height == 0
+            assert engine.drain_events() == ["BLOCK_FINALIZED"]
+            stored = simulator.active_storages[node_id].read_block(0)
+            assert stored.proposal == proposal
+
+        for voter_id in engines:
+            duplicates = simulator.broadcast_vote(
+                make_node_vote(simulator, voter_id, "commit", target),
+                sender_node_id=voter_id,
+                proposal=proposal,
+            )
+            assert all(
+                result.accepted and not result.counted
+                for result in duplicates.values()
+            )
+        for node_id, engine in engines.items():
+            assert engine.drain_events() == []
+            assert len(list(simulator.active_storages[node_id].iter_blocks())) == 1
+        assert list(simulator.archive_storage.iter_blocks()) == []
+
+
+@pytest.mark.asyncio
+async def test_partition_groups_must_be_disjoint_and_cover_exact_nodes(tmp_path):
+    async with running_simulator(tmp_path) as simulator:
+        valid = (("rpi-01", "rpi-02"), ("rpi-03", "rpi-04"))
+        simulator.set_partition(valid)
+        invalid_groups = [
+            (("rpi-01", "rpi-02"), ("rpi-02", "rpi-03", "rpi-04")),
+            (("rpi-01", "rpi-02"), ("rpi-03",)),
+            (("rpi-01", "rpi-02"), ("rpi-03", "rpi-04", "rpi-99")),
+            (("rpi-01", "rpi-01"), ("rpi-02", "rpi-03", "rpi-04")),
+            (("rpi-01", "rpi-02"), ()),
+        ]
+        for groups in invalid_groups:
+            with pytest.raises(ValueError):
+                simulator.set_partition(groups)
+        with pytest.raises(ValueError):
+            simulator.set_partition("rpi-01")
+        simulator.clear_partition()
+
+
+@pytest.mark.asyncio
+async def test_compromised_and_offline_nodes_are_excluded_but_byzantine_direct_access_remains(
+    tmp_path,
+):
+    async with running_simulator(tmp_path) as simulator:
+        proposal = make_proposal()
+        target = propose_to_all(simulator, proposal)
+        simulator.set_node_status("rpi-03", "compromised")
+        simulator.set_node_status("rpi-04", "compromised")
+        for voter_id in ("rpi-01", "rpi-02"):
+            results = simulator.broadcast_vote(
+                make_node_vote(simulator, voter_id, "prepare", target),
+                sender_node_id=voter_id,
+                proposal=proposal,
+            )
+            assert set(results) == {"rpi-01", "rpi-02"}
+        for node_id in ("rpi-01", "rpi-02"):
+            state = simulator.consensus_for(node_id).state(0, "prepare", target)
+            assert state.valid_votes == 2
+            assert not state.prepared
+        for node_id in ("rpi-03", "rpi-04"):
+            assert simulator.consensus_for(node_id).state(
+                0, "prepare", target
+            ).valid_votes == 0
+
+        compromised_vote = make_node_vote(simulator, "rpi-03", "prepare", target)
+        assert simulator.broadcast_vote(
+            compromised_vote, sender_node_id="rpi-03", proposal=proposal
+        ) == {}
+        byzantine_engine = simulator.consensus_for("rpi-03")
+        first = byzantine_engine.submit_vote(
+            compromised_vote, proposal=proposal
+        )
+        assert first.accepted and first.counted
+        other_proposal = make_proposal(timestamp=1_700_000_001)
+        other_target = compute_block_hash(other_proposal)
+        fraud = byzantine_engine.submit_vote(
+            make_node_vote(simulator, "rpi-03", "prepare", other_target),
+            proposal=other_proposal,
+        )
+        assert fraud.event == "FRAUD_DETECTED"
+        assert fraud.state.equivocators == ("rpi-03",)
+
+        simulator.set_node_status("rpi-01", "offline")
+        with pytest.raises(RuntimeError, match="offline"):
+            simulator.broadcast_vote(
+                make_node_vote(simulator, "rpi-01", "prepare", target),
+                sender_node_id="rpi-01",
+                proposal=proposal,
+            )
+        simulator.set_node_status("rpi-01", "healthy")
+        simulator.set_node_status("rpi-02", "offline")
+        results = simulator.broadcast_vote(
+            make_node_vote(simulator, "rpi-01", "prepare", target),
+            sender_node_id="rpi-01",
+            proposal=proposal,
+        )
+        assert set(results) == {"rpi-01"}
+        assert not results["rpi-01"].counted
+        with pytest.raises(ValueError, match="node_id"):
+            simulator.set_node_status("rpi-99", "offline")
+        with pytest.raises(ValueError, match="statut"):
+            simulator.set_node_status("rpi-01", "unknown")
 
 
 # --- Runs, stockage atomique et annulation ----------------------------------
@@ -595,7 +872,7 @@ async def test_reset_awaits_cancellation_preserves_old_run_and_switches_current(
         assert snapshot["run_root"] == str(simulator.run_root)
         assert old_run_id not in repr(snapshot)
         stale = await simulator.submit_transaction(
-            signed_tx(simulator), run_id=old_run_id
+            signed_tx(simulator), node_id="rpi-01", run_id=old_run_id
         )
         assert stale.status == "rejected"
         with pytest.raises(ValueError, match="obsolète"):
@@ -637,9 +914,11 @@ async def test_reset_also_awaits_run_scenario_caller_without_orphan(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("api", ["start_scenario", "run_scenario"])
 async def test_reset_tracks_finishing_scenario_and_its_waiter(
     tmp_path,
     monkeypatch,
+    api,
 ):
     async with running_simulator(tmp_path) as simulator:
         old_run_id = simulator.run_id
@@ -656,11 +935,21 @@ async def test_reset_tracks_finishing_scenario_and_its_waiter(
             return {"value": 42}
 
         monkeypatch.setattr(simulator, "_finish_scenario", paused_finish)
-        caller = asyncio.create_task(
-            simulator.run_scenario(
+        if api == "start_scenario":
+            handle = await simulator.start_scenario(
                 "quick", simulator.config, runner=quick_scenario
             )
-        )
+
+            async def await_handle():
+                return await handle
+
+            caller = asyncio.create_task(await_handle())
+        else:
+            caller = asyncio.create_task(
+                simulator.run_scenario(
+                    "quick", simulator.config, runner=quick_scenario
+                )
+            )
         await finishing.wait()
         reset_task = asyncio.create_task(simulator.reset(simulator.config))
         for _ in range(5):
@@ -670,7 +959,241 @@ async def test_reset_tracks_finishing_scenario_and_its_waiter(
         await asyncio.gather(reset_task, caller, return_exceptions=True)
 
         assert not orphan_during_reset
+        assert caller.done()
         assert not run_task_names(old_run_id)
+        assert not run_task_names(simulator.run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["reset", "close"])
+async def test_reentrant_transition_is_refused_before_any_mutation(
+    tmp_path, operation
+):
+    async with running_simulator(tmp_path) as simulator:
+        old_run_id = simulator.run_id
+        old_root = simulator.run_root
+        current_before = (tmp_path / "current").read_bytes()
+        observed = {}
+
+        async def reentrant_scenario(sim, config):
+            current = asyncio.current_task()
+            registrations_before = dict(sim.scenario_tasks)
+            observed["tracked_before"] = current in sim._scenario_tasks_by_run[
+                old_run_id
+            ]
+            try:
+                if operation == "reset":
+                    await sim.reset(config)
+                else:
+                    await sim.close()
+            except RuntimeError as exc:
+                observed["error"] = str(exc)
+                observed["run_intact"] = (
+                    sim.run_id == old_run_id and sim.run_root == old_root
+                )
+                observed["registry_intact"] = (
+                    sim.scenario_tasks == registrations_before
+                    and current in sim._scenario_tasks_by_run[old_run_id]
+                )
+                observed["current_intact"] = (
+                    tmp_path / "current"
+                ).read_bytes() == current_before
+            return {"value": 42}
+
+        handle = await simulator.start_scenario(
+            "reentrant", simulator.config, runner=reentrant_scenario
+        )
+        result = await handle
+
+        assert result.status == "completed"
+        assert observed["tracked_before"]
+        assert "réentrante" in observed["error"]
+        assert observed["run_intact"]
+        assert observed["registry_intact"]
+        assert observed["current_intact"]
+        assert simulator.run_id == old_run_id
+        assert simulator.run_root == old_root
+        assert (tmp_path / "current").read_bytes() == current_before
+        assert not simulator._closed
+        assert not run_task_names(old_run_id)
+        acceptance = await simulator.submit_transaction(
+            signed_tx(simulator), node_id="rpi-01"
+        )
+        assert acceptance.status == "accepted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api", ["start_scenario", "run_scenario"])
+@pytest.mark.parametrize("operation", ["reset", "close"])
+async def test_transition_awaits_both_caller_apis_without_double_cancellation(
+    tmp_path, api, operation
+):
+    async with running_simulator(tmp_path) as simulator:
+        old_run_id = simulator.run_id
+        started = asyncio.Event()
+        scenario_cleanup_started = asyncio.Event()
+        scenario_cleanup_finished = asyncio.Event()
+        caller_cleanup_started = asyncio.Event()
+        caller_cleanup_finished = asyncio.Event()
+
+        async def blocking_scenario(sim, config):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                scenario_cleanup_started.set()
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                scenario_cleanup_finished.set()
+                raise
+
+        async def cleanup_on_cancellation(awaitable):
+            try:
+                return await awaitable
+            except asyncio.CancelledError:
+                caller_cleanup_started.set()
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                caller_cleanup_finished.set()
+                raise
+
+        handle = None
+        if api == "start_scenario":
+            handle = await simulator.start_scenario(
+                "blocking", simulator.config, runner=blocking_scenario
+            )
+            caller = asyncio.create_task(cleanup_on_cancellation(handle))
+        else:
+            caller = asyncio.create_task(
+                cleanup_on_cancellation(
+                    simulator.run_scenario(
+                        "blocking",
+                        simulator.config,
+                        runner=blocking_scenario,
+                    )
+                )
+            )
+        await started.wait()
+        await asyncio.sleep(0)
+
+        if operation == "reset":
+            await simulator.reset(simulator.config)
+        else:
+            await simulator.close()
+
+        assert scenario_cleanup_started.is_set()
+        assert scenario_cleanup_finished.is_set()
+        assert caller_cleanup_started.is_set()
+        assert caller_cleanup_finished.is_set()
+        assert caller.done() and caller.cancelled()
+        assert caller not in asyncio.all_tasks()
+        if handle is not None:
+            assert handle.done() and handle.cancelled()
+        assert not run_task_names(old_run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["construction", "replace"])
+async def test_failed_preparation_preserves_active_scenario_caller_and_registries(
+    tmp_path, monkeypatch, failure
+):
+    async with running_simulator(tmp_path) as simulator:
+        old_run_id = simulator.run_id
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocking_scenario(sim, config):
+            started.set()
+            await release.wait()
+            return {"value": 42}
+
+        caller = asyncio.create_task(
+            simulator.run_scenario(
+                "blocking", simulator.config, runner=blocking_scenario
+            )
+        )
+        await started.wait()
+        await asyncio.sleep(0)
+        registrations_before = dict(simulator.scenario_tasks)
+        tasks_before = set(simulator._scenario_tasks_by_run[old_run_id])
+        waiters_before = set(simulator._scenario_waiters_by_run[old_run_id])
+        current_before = (tmp_path / "current").read_bytes()
+
+        if failure == "construction":
+            def fail_storage(path):
+                raise OSError("initialisation injectée")
+
+            monkeypatch.setattr(
+                simulator_module, "ActiveNodeStorage", fail_storage
+            )
+            expected_error = "initialisation injectée"
+        else:
+            def fail_replace(source, destination):
+                raise OSError("remplacement injecté")
+
+            monkeypatch.setattr(simulator_module.os, "replace", fail_replace)
+            expected_error = "remplacement injecté"
+
+        with pytest.raises(OSError, match=expected_error):
+            await simulator.reset(simulator.config)
+
+        assert simulator.run_id == old_run_id
+        assert (tmp_path / "current").read_bytes() == current_before
+        assert not caller.done()
+        assert simulator.scenario_tasks == registrations_before
+        assert simulator._scenario_tasks_by_run[old_run_id] == tasks_before
+        assert simulator._scenario_waiters_by_run[old_run_id] == waiters_before
+        assert all(not task.done() for task in tasks_before)
+        acceptance = await simulator.submit_transaction(
+            signed_tx(simulator), node_id="rpi-01"
+        )
+        assert acceptance.status == "accepted"
+
+        release.set()
+        result = await caller
+        assert result.status == "completed"
+        assert result.result == {"value": 42}
+
+
+@pytest.mark.asyncio
+async def test_old_run_close_error_is_structured_warning_after_committed_switch(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path) as simulator:
+        old_run_id = simulator.run_id
+        old_storage = simulator.active_storages["rpi-01"]
+        replace_called = False
+        original_replace = simulator_module.os.replace
+
+        def observed_replace(source, destination):
+            nonlocal replace_called
+            replace_called = True
+            return original_replace(source, destination)
+
+        def fail_close():
+            raise OSError("fermeture ancienne injectée")
+
+        monkeypatch.setattr(simulator_module.os, "replace", observed_replace)
+        monkeypatch.setattr(old_storage, "close", fail_close)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            await simulator.reset(simulator.config)
+
+        assert replace_called
+        assert caught == []
+        assert simulator.run_id != old_run_id
+        assert (tmp_path / "current").read_bytes() == (
+            f"{simulator.run_id}\n".encode()
+        )
+        assert len(simulator.cleanup_warnings) == 1
+        warning = simulator.cleanup_warnings[0]
+        assert warning.run_id == old_run_id
+        assert isinstance(warning.error, OSError)
+        assert "fermeture ancienne injectée" in str(warning.error)
+        acceptance = await simulator.submit_transaction(
+            signed_tx(simulator), node_id="rpi-01"
+        )
+        assert acceptance.status == "accepted"
 
 
 @pytest.mark.asyncio
@@ -695,7 +1218,9 @@ async def test_atomic_replace_failure_preserves_old_current_and_accepting_run(
         assert (tmp_path / "current").read_bytes() == f"{old_run_id}\n".encode()
         assert tree_hashes(old_root) == old_hashes
         assert not list(tmp_path.glob(".current-*"))
-        acceptance = await simulator.submit_transaction(signed_tx(simulator))
+        acceptance = await simulator.submit_transaction(
+            signed_tx(simulator), node_id="rpi-01"
+        )
         assert acceptance.status == "accepted"
 
 
@@ -773,7 +1298,9 @@ async def test_close_is_idempotent_terminal_and_awaits_scenario_cleanup(tmp_path
     assert cleaned.is_set()
     assert task.cancelled()
     assert not run_task_names(run_id)
-    assert (await simulator.submit_transaction(tx)).status == "rejected"
+    assert (
+        await simulator.submit_transaction(tx, node_id="rpi-01")
+    ).status == "rejected"
     with pytest.raises(RuntimeError, match="fermé"):
         await simulator.start_scenario("blocking", config, runner=blocking_scenario)
     with pytest.raises(RuntimeError, match="fermé"):

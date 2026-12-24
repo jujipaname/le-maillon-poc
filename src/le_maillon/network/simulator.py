@@ -9,7 +9,7 @@ import os
 import tempfile
 import uuid
 import warnings
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -27,14 +27,17 @@ from le_maillon.domain.ledger import Ledger, LedgerError
 from le_maillon.domain.models import (
     PUBLIC_KEY_BYTES,
     SIGNATURE_BYTES,
+    BlockProposal,
+    Checkpoint,
     Committee,
     ScenarioResult,
     Transaction,
     TxAcceptance,
+    Vote,
 )
 from le_maillon.network.committee import select_committee
-from le_maillon.network.consensus import ConsensusEngine
-from le_maillon.network.node import VirtualNode
+from le_maillon.network.consensus import ConsensusEngine, VoteResult
+from le_maillon.network.node import NodeStatus, VirtualNode
 from le_maillon.storage.active_node import ActiveNodeStorage
 from le_maillon.storage.archive import ArchiveStorage
 from le_maillon.storage.metrics import StorageMetrics
@@ -64,21 +67,79 @@ class _RunState:
     nodes: tuple[VirtualNode, ...]
     active_storages: dict[str, ActiveNodeStorage]
     archive_storage: ArchiveStorage
-    ledger: Ledger
+    ledgers: dict[str, Ledger]
     backend: SignatureBackend
     validator_keypairs: dict[str, KeyPair]
     account_keypairs: dict[str, KeyPair]
     account_public_keys: dict[str, bytes]
     committee: Committee
-    consensus: ConsensusEngine
+    consensuses: dict[str, ConsensusEngine]
+    partition: tuple[frozenset[str], ...] | None
     accepting: bool = True
     closed: bool = False
+
+
+@dataclass(frozen=True)
+class RunCleanupWarning:
+    """Erreur de fermeture survenue après une bascule déjà commitée."""
+
+    run_id: str
+    error: Exception
+
+
+class ScenarioHandle:
+    """Handle awaitable qui enregistre aussi les appelants directs."""
+
+    def __init__(
+        self,
+        simulator: NetworkSimulator,
+        task: asyncio.Task[ScenarioResult],
+        run_id: str,
+    ) -> None:
+        self._simulator = simulator
+        self._task = task
+        self._run_id = run_id
+
+    async def _wait(self) -> ScenarioResult:
+        waiter = asyncio.current_task()
+        tracked = self._simulator._track_scenario_waiter(
+            self._run_id, waiter
+        )
+        try:
+            return await self._task
+        finally:
+            if tracked:
+                self._simulator._untrack_scenario_waiter(
+                    self._run_id, waiter
+                )
+
+    def __await__(self):
+        return self._wait().__await__()
+
+    def done(self) -> bool:
+        return self._task.done()
+
+    def cancelled(self) -> bool:
+        return self._task.cancelled()
+
+    def cancel(self) -> bool:
+        return self._task.cancel()
+
+    def get_name(self) -> str:
+        return self._task.get_name()
+
+    def result(self) -> ScenarioResult:
+        return self._task.result()
+
+    def exception(self) -> BaseException | None:
+        return self._task.exception()
 
 
 @dataclass
 class _ScenarioRegistration:
     task: asyncio.Task[ScenarioResult]
     run_id: str
+    handle: ScenarioHandle
 
 
 def _result_tx_id(tx: object) -> str:
@@ -133,6 +194,7 @@ class NetworkSimulator:
         self._scenario_tasks_by_run: dict[str, set[asyncio.Task[Any]]] = {}
         self._scenario_waiters_by_run: dict[str, set[asyncio.Task[Any]]] = {}
         self._scenario_history: dict[str, list[ScenarioResult]] = {}
+        self._cleanup_warnings: list[RunCleanupWarning] = []
         self._scenario_runners: dict[str, ScenarioRunner] = dict(
             scenario_runners or {}
         )
@@ -163,9 +225,19 @@ class NetworkSimulator:
     def nodes(self) -> tuple[VirtualNode, ...]:
         return self._run.nodes if self._run is not None else ()
 
-    @property
-    def ledger(self) -> Ledger:
-        return self._current.ledger
+    @staticmethod
+    def _validate_node_id(run: _RunState, node_id: str) -> str:
+        if type(node_id) is not str or node_id not in run.active_storages:
+            raise ValueError(f"node_id inconnu: {node_id!r}")
+        return node_id
+
+    def ledger_for(self, node_id: str) -> Ledger:
+        run = self._current
+        return run.ledgers[self._validate_node_id(run, node_id)]
+
+    def consensus_for(self, node_id: str) -> ConsensusEngine:
+        run = self._current
+        return run.consensuses[self._validate_node_id(run, node_id)]
 
     @property
     def backend(self) -> SignatureBackend:
@@ -178,10 +250,6 @@ class NetworkSimulator:
     @property
     def committee(self) -> Committee:
         return self._current.committee
-
-    @property
-    def consensus(self) -> ConsensusEngine:
-        return self._current.consensus
 
     @property
     def committee_size_requested(self) -> int:
@@ -220,13 +288,13 @@ class NetworkSimulator:
         return MappingProxyType(dict(self._run.account_public_keys))
 
     @property
-    def scenario_tasks(self) -> Mapping[str, asyncio.Task[ScenarioResult]]:
+    def scenario_tasks(self) -> Mapping[str, ScenarioHandle]:
         if self._run is None:
             return MappingProxyType({})
         run_id = self._run.run_id
         return MappingProxyType(
             {
-                scenario_id: registration.task
+                scenario_id: registration.handle
                 for scenario_id, registration in self._scenario_tasks.items()
                 if registration.run_id == run_id
             }
@@ -237,6 +305,10 @@ class NetworkSimulator:
         if self._run is None:
             return ()
         return tuple(self._scenario_history.get(self._run.run_id, ()))
+
+    @property
+    def cleanup_warnings(self) -> tuple[RunCleanupWarning, ...]:
+        return tuple(self._cleanup_warnings)
 
     # --- Construction et bascule atomique ------------------------------------
 
@@ -343,14 +415,19 @@ class NetworkSimulator:
             active_config = config.model_copy(
                 deep=True, update={"run_id": run_id}
             )
-            ledger = Ledger(
-                self.clock,
-                treasury_id="association-demo",
-                exit_fee_bps=exit_fee_bps,
-                quota_bps=config.economy.monthly_reconversion_quota_pct * 100,
-            )
-            for account_id, role in _DEMO_ACCOUNTS[1:]:
-                ledger.register_account(account_id, role)
+            ledgers: dict[str, Ledger] = {}
+            for node_id in node_ids:
+                ledger = Ledger(
+                    self.clock,
+                    treasury_id="association-demo",
+                    exit_fee_bps=exit_fee_bps,
+                    quota_bps=(
+                        config.economy.monthly_reconversion_quota_pct * 100
+                    ),
+                )
+                for account_id, role in _DEMO_ACCOUNTS[1:]:
+                    ledger.register_account(account_id, role)
+                ledgers[node_id] = ledger
 
             for node_id, role in zip(node_ids, roles, strict=True):
                 storage_path = (
@@ -374,14 +451,17 @@ class NetworkSimulator:
                 node_id: keypair.public_key
                 for node_id, keypair in validator_keypairs.items()
             }
-            consensus = ConsensusEngine(
-                committee,
-                backend,
-                active_storages[node_ids[0]],
-                member_keys=member_keys,
-                node_ids=node_ids,
-                requested_size=config.network.committee_size,
-            )
+            consensuses = {
+                node_id: ConsensusEngine(
+                    committee,
+                    backend,
+                    active_storages[node_id],
+                    member_keys=member_keys,
+                    node_ids=node_ids,
+                    requested_size=config.network.committee_size,
+                )
+                for node_id in node_ids
+            }
             return _RunState(
                 run_id=run_id,
                 config=active_config,
@@ -389,13 +469,14 @@ class NetworkSimulator:
                 nodes=nodes,
                 active_storages=active_storages,
                 archive_storage=archive_storage,
-                ledger=ledger,
+                ledgers=ledgers,
                 backend=backend,
                 validator_keypairs=validator_keypairs,
                 account_keypairs=account_keypairs,
                 account_public_keys=account_public_keys,
                 committee=committee,
-                consensus=consensus,
+                consensuses=consensuses,
+                partition=None,
             )
         except Exception:
             for storage in active_storages.values():
@@ -481,25 +562,77 @@ class NetworkSimulator:
             del self._scenario_tasks[scenario_id]
         return [registration for _, registration in detached]
 
+    def _ensure_not_reentrant_locked(self) -> None:
+        current = asyncio.current_task()
+        run = self._run
+        if current is None or run is None:
+            return
+        if (
+            current in self._scenario_tasks_by_run.get(run.run_id, set())
+            or current in self._scenario_waiters_by_run.get(run.run_id, set())
+        ):
+            raise RuntimeError(
+                "transition réentrante interdite depuis un scénario "
+                "ou un appelant du run"
+            )
+
+    def _track_scenario_waiter(
+        self, run_id: str, waiter: asyncio.Task[Any] | None
+    ) -> bool:
+        """Enregistre un awaiter tant que son run est encore suivi."""
+        if waiter is None:
+            return False
+        waiters = self._scenario_waiters_by_run.get(run_id)
+        if waiters is None:
+            return False
+        waiters.add(waiter)
+        return True
+
+    def _untrack_scenario_waiter(
+        self, run_id: str, waiter: asyncio.Task[Any] | None
+    ) -> None:
+        if waiter is None:
+            return
+        waiters = self._scenario_waiters_by_run.get(run_id)
+        if waiters is not None:
+            waiters.discard(waiter)
+
+    def _detach_run_work_locked(
+        self, run: _RunState
+    ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
+        registrations = self._detach_scenarios_locked(run.run_id)
+        scenario_tasks = self._scenario_tasks_by_run.pop(run.run_id, set())
+        scenario_waiters = self._scenario_waiters_by_run.pop(run.run_id, set())
+        scenario_tasks.update(
+            registration.task for registration in registrations
+        )
+        run.accepting = False
+        return scenario_tasks, scenario_waiters
+
     @staticmethod
-    async def _cancel_and_wait(
+    def _cancel_scenarios_locked(tasks: set[asyncio.Task[Any]]) -> None:
+        current = asyncio.current_task()
+        for task in tasks:
+            if task is not current and not task.done():
+                task.cancel()
+
+    @staticmethod
+    async def _wait_for_scenarios_and_callers(
         scenario_tasks: set[asyncio.Task[Any]],
         scenario_waiters: set[asyncio.Task[Any]],
     ) -> None:
+        """Attend la propagation, sans jamais annuler une seconde fois."""
         current = asyncio.current_task()
-
-        async def cancel_group(tasks: set[asyncio.Task[Any]]) -> None:
-            ordered = [task for task in tasks if task is not current]
-            for task in ordered:
-                if not task.done():
-                    task.cancel()
-            if ordered:
-                await asyncio.gather(*ordered, return_exceptions=True)
-
-        # Les appelants sont annulés après les scénarios pour ne pas envoyer
-        # une seconde annulation pendant leur cleanup asynchrone.
-        await cancel_group(scenario_tasks)
-        await cancel_group(scenario_waiters - scenario_tasks)
+        scenarios = [task for task in scenario_tasks if task is not current]
+        if scenarios:
+            await asyncio.gather(*scenarios, return_exceptions=True)
+        waiters = [
+            task
+            for task in scenario_waiters - scenario_tasks
+            if task is not current
+        ]
+        if waiters:
+            await asyncio.gather(*waiters, return_exceptions=True)
 
     async def _reset(self, config: SimulatorConfig, *, fresh: bool) -> None:
         if not isinstance(config, SimulatorConfig):
@@ -507,39 +640,22 @@ class NetworkSimulator:
         async with self._lock:
             if self._closed:
                 raise RuntimeError("simulateur fermé")
+            self._ensure_not_reentrant_locked()
             old_run = self._run
-            scenario_tasks: set[asyncio.Task[Any]] = set()
-            scenario_waiters: set[asyncio.Task[Any]] = set()
-            if old_run is not None:
-                registrations = self._detach_scenarios_locked(old_run.run_id)
-                scenario_tasks = self._scenario_tasks_by_run.pop(
-                    old_run.run_id, set()
-                )
-                scenario_waiters = self._scenario_waiters_by_run.pop(
-                    old_run.run_id, set()
-                )
-                scenario_tasks.update(
-                    registration.task for registration in registrations
-                )
-                old_run.accepting = False
 
-        await self._cancel_and_wait(scenario_tasks, scenario_waiters)
-        try:
-            new_run = self._build_run(
-                config, None if fresh else config.run_id
-            )
-        except Exception:
-            async with self._lock:
-                if old_run is not None and not self._closed:
-                    old_run.accepting = True
-            raise
-
+        # L'ancien run reste actif et suivi pendant toute la préparation.
+        new_run = self._build_run(
+            config, None if fresh else config.run_id
+        )
+        scenario_tasks: set[asyncio.Task[Any]] = set()
+        scenario_waiters: set[asyncio.Task[Any]] = set()
         async with self._lock:
             if self._closed:
                 try:
                     _close_run(new_run)
                 finally:
                     raise RuntimeError("simulateur fermé")
+            self._ensure_not_reentrant_locked()
             try:
                 self._write_current_atomic(new_run.run_id)
             except Exception:
@@ -547,8 +663,6 @@ class NetworkSimulator:
                     _close_run(new_run)
                 except Exception:  # noqa: BLE001 - préserve l'erreur de bascule
                     pass
-                if old_run is not None:
-                    old_run.accepting = True
                 raise
             self._run = new_run
             self._backend = new_run.backend
@@ -556,9 +670,23 @@ class NetworkSimulator:
             self._scenario_tasks_by_run.setdefault(new_run.run_id, set())
             self._scenario_waiters_by_run.setdefault(new_run.run_id, set())
             self._scenario_history.setdefault(new_run.run_id, [])
+            if old_run is not None:
+                scenario_tasks, scenario_waiters = (
+                    self._detach_run_work_locked(old_run)
+                )
+                # Annulation synchrone avant de rendre la main à la boucle.
+                self._cancel_scenarios_locked(scenario_tasks)
 
         if old_run is not None:
-            _close_run(old_run)
+            await self._wait_for_scenarios_and_callers(
+                scenario_tasks, scenario_waiters
+            )
+            try:
+                _close_run(old_run)
+            except Exception as exc:  # noqa: BLE001 - bascule déjà commitée
+                self._cleanup_warnings.append(
+                    RunCleanupWarning(run_id=old_run.run_id, error=exc)
+                )
 
     async def configure(self, config: SimulatorConfig) -> None:
         """Configure le premier run ; tout appel suivant effectue un reset."""
@@ -583,8 +711,13 @@ class NetworkSimulator:
         )
 
     def _submit_to_run(
-        self, run: _RunState, tx: Transaction, block_height: int
+        self,
+        run: _RunState,
+        node_id: str,
+        tx: Transaction,
+        block_height: int,
     ) -> TxAcceptance:
+        self._validate_node_id(run, node_id)
         if not isinstance(tx, Transaction):
             return self._rejection(tx, "Transaction attendue")
         if type(tx.public_key) is not bytes or len(tx.public_key) != PUBLIC_KEY_BYTES:
@@ -617,7 +750,7 @@ class NetworkSimulator:
         if verified is not True:
             return self._rejection(tx, "signature invalide")
         try:
-            run.ledger.apply(tx, block_height=block_height)
+            run.ledgers[node_id].apply(tx, block_height=block_height)
         except (LedgerError, ValueError, TypeError) as exc:
             return self._rejection(tx, str(exc))
         return TxAcceptance(
@@ -630,6 +763,7 @@ class NetworkSimulator:
         self,
         tx: Transaction,
         *,
+        node_id: str,
         run_id: str | None = None,
         block_height: int = 0,
     ) -> TxAcceptance:
@@ -643,7 +777,126 @@ class NetworkSimulator:
                 return self._rejection(tx, "run_id obsolète")
             if not run.accepting:
                 return self._rejection(tx, "run en transition")
-            return self._submit_to_run(run, tx, block_height)
+            return self._submit_to_run(run, node_id, tx, block_height)
+
+    # --- Routage explicite des votes et des fautes ---------------------------
+
+    def set_partition(self, groups: Iterable[Iterable[str]]) -> None:
+        run = self._current
+        if isinstance(groups, (str, bytes)):
+            raise ValueError("groups doit être une collection de groupes")
+        try:
+            raw_groups = tuple(groups)
+        except TypeError as exc:
+            raise ValueError("groups doit être itérable") from exc
+        if not raw_groups:
+            raise ValueError("au moins un groupe de partition est requis")
+        expected = set(run.active_storages)
+        seen: set[str] = set()
+        normalized: list[frozenset[str]] = []
+        for group in raw_groups:
+            if isinstance(group, (str, bytes)):
+                raise ValueError("chaque partition doit être une collection d'IDs")
+            try:
+                node_ids = tuple(group)
+            except TypeError as exc:
+                raise ValueError("chaque partition doit être itérable") from exc
+            if not node_ids:
+                raise ValueError("une partition ne peut pas être vide")
+            if any(
+                type(node_id) is not str or node_id not in expected
+                for node_id in node_ids
+            ):
+                raise ValueError("node_id inconnu dans la partition")
+            if len(set(node_ids)) != len(node_ids) or seen.intersection(node_ids):
+                raise ValueError("les partitions doivent être disjointes")
+            seen.update(node_ids)
+            normalized.append(frozenset(node_ids))
+        if seen != expected:
+            raise ValueError("les partitions doivent couvrir exactement tous les nœuds")
+        run.partition = tuple(normalized)
+
+    def clear_partition(self) -> None:
+        self._current.partition = None
+
+    def set_node_status(self, node_id: str, status: NodeStatus) -> None:
+        run = self._current
+        self._validate_node_id(run, node_id)
+        if status not in ("healthy", "offline", "compromised"):
+            raise ValueError(f"statut de nœud invalide: {status!r}")
+        node = next(node for node in run.nodes if node.node_id == node_id)
+        node.status = status
+
+    @staticmethod
+    def _routing_group(
+        group: Iterable[str] | None,
+        *,
+        node_ids: Iterable[str],
+    ) -> frozenset[str]:
+        expected = set(node_ids)
+        if group is None:
+            return frozenset(expected)
+        if isinstance(group, (str, bytes)):
+            raise ValueError("group doit être une collection d'identifiants")
+        try:
+            recipients = tuple(group)
+        except TypeError as exc:
+            raise ValueError("group doit être itérable") from exc
+        if not recipients or any(
+            type(node_id) is not str or node_id not in expected
+            for node_id in recipients
+        ):
+            raise ValueError("groupe de destinataires invalide")
+        if len(set(recipients)) != len(recipients):
+            raise ValueError("les destinataires doivent être uniques")
+        return frozenset(recipients)
+
+    def broadcast_vote(
+        self,
+        vote: Vote,
+        *,
+        sender_node_id: str,
+        group: Iterable[str] | None = None,
+        proposal: BlockProposal | None = None,
+        checkpoint: Checkpoint | None = None,
+    ) -> dict[str, VoteResult]:
+        run = self._current
+        self._validate_node_id(run, sender_node_id)
+        if not isinstance(vote, Vote):
+            raise ValueError("Vote attendu")
+        if vote.voter_id != sender_node_id:
+            raise ValueError("sender_node_id doit correspondre au votant")
+        nodes = {node.node_id: node for node in run.nodes}
+        sender = nodes[sender_node_id]
+        if sender.status == "offline":
+            raise RuntimeError("expéditeur offline : vote refusé")
+        if sender.status == "compromised":
+            return {}
+
+        recipients = self._routing_group(group, node_ids=run.active_storages)
+        if run.partition is not None:
+            sender_groups = [
+                partition
+                for partition in run.partition
+                if sender_node_id in partition
+            ]
+            if len(sender_groups) != 1:
+                raise RuntimeError("partition de l'expéditeur incohérente")
+            if group is None:
+                recipients = sender_groups[0]
+            elif not recipients.issubset(sender_groups[0]):
+                raise ValueError("le groupe demande franchirait la partition")
+
+        results: dict[str, VoteResult] = {}
+        for node_id in run.active_storages:
+            if node_id not in recipients or nodes[node_id].status != "healthy":
+                continue
+            results[node_id] = run.consensuses[node_id].submit_vote(
+                vote,
+                proposal=proposal,
+                checkpoint=checkpoint,
+            )
+        return results
 
     # --- Registre et historique des scénarios --------------------------------
 
@@ -705,7 +958,10 @@ class NetworkSimulator:
             ),
             name=f"le-maillon:scenario:{run.run_id}:{scenario_id}",
         )
-        registration = _ScenarioRegistration(task=task, run_id=run.run_id)
+        handle = ScenarioHandle(self, task, run.run_id)
+        registration = _ScenarioRegistration(
+            task=task, run_id=run.run_id, handle=handle
+        )
         self._scenario_tasks[scenario_id] = registration
         self._scenario_tasks_by_run.setdefault(run.run_id, set()).add(task)
         return registration
@@ -717,12 +973,12 @@ class NetworkSimulator:
         *,
         run_id: str | None = None,
         runner: ScenarioRunner | None = None,
-    ) -> asyncio.Task[ScenarioResult]:
+    ) -> ScenarioHandle:
         async with self._lock:
             registration = self._start_scenario_locked(
                 name, config, run_id, runner
             )
-            return registration.task
+            return registration.handle
 
     async def run_scenario(
         self,
@@ -732,25 +988,11 @@ class NetworkSimulator:
         run_id: str | None = None,
         runner: ScenarioRunner | None = None,
     ) -> ScenarioResult:
-        waiter = asyncio.current_task()
         async with self._lock:
             registration = self._start_scenario_locked(
                 name, config, run_id, runner
             )
-            if waiter is not None and waiter is not registration.task:
-                self._scenario_waiters_by_run.setdefault(
-                    registration.run_id, set()
-                ).add(waiter)
-        try:
-            return await registration.task
-        finally:
-            if waiter is not None:
-                async with self._lock:
-                    waiters = self._scenario_waiters_by_run.get(
-                        registration.run_id
-                    )
-                    if waiters is not None:
-                        waiters.discard(waiter)
+        return await registration.handle
 
     async def _finish_scenario(
         self,
@@ -890,6 +1132,7 @@ class NetworkSimulator:
     async def close(self) -> None:
         async with self._transition_lock:
             async with self._lock:
+                self._ensure_not_reentrant_locked()
                 if self._closed:
                     return
                 self._closed = True
@@ -897,20 +1140,15 @@ class NetworkSimulator:
                 scenario_tasks: set[asyncio.Task[Any]] = set()
                 scenario_waiters: set[asyncio.Task[Any]] = set()
                 if run is not None:
-                    registrations = self._detach_scenarios_locked(run.run_id)
-                    scenario_tasks = self._scenario_tasks_by_run.pop(
-                        run.run_id, set()
+                    scenario_tasks, scenario_waiters = (
+                        self._detach_run_work_locked(run)
                     )
-                    scenario_waiters = self._scenario_waiters_by_run.pop(
-                        run.run_id, set()
-                    )
-                    scenario_tasks.update(
-                        registration.task for registration in registrations
-                    )
-                    run.accepting = False
-            await self._cancel_and_wait(scenario_tasks, scenario_waiters)
+                    self._cancel_scenarios_locked(scenario_tasks)
+            await self._wait_for_scenarios_and_callers(
+                scenario_tasks, scenario_waiters
+            )
             if run is not None:
                 _close_run(run)
 
 
-__all__ = ["NetworkSimulator", "ScenarioRunner"]
+__all__ = ["NetworkSimulator", "ScenarioHandle", "ScenarioRunner"]
