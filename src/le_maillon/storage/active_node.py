@@ -26,6 +26,7 @@ from le_maillon.network.committee import (
 from le_maillon.util.ids import (
     compute_block_hash,
     compute_checkpoint_target_hash,
+    compute_state_root,
     decode_block,
     decode_checkpoint,
     decode_vote,
@@ -35,6 +36,8 @@ from le_maillon.util.ids import (
 )
 
 HEADER_BYTES = 105
+# Instantané canonique complet, commité avec le bloc et les index du ledger.
+LEDGER_STATE_META_KEY = "ledger_state"
 _U32_MAX = 2**32 - 1
 
 
@@ -103,6 +106,8 @@ class ActiveNodeStorage:
         self._conn: sqlite3.Connection | None = None
         self._closed = False
         self._retention_blocks = 20
+        self._defer_block_commit = False
+        self._staged_block_height: int | None = None
         self.retention_blocks = retention_blocks
         self._open()
 
@@ -177,8 +182,10 @@ class ActiveNodeStorage:
         """Mesure les fichiers réels après checkpoint WAL éventuel."""
         return self._disk_bytes()
 
-    def append_block(self, block: Block) -> None:
-        """Ajoute un bloc complet dans une transaction SQLite atomique."""
+    def _append_block_in_transaction(
+        self, conn: sqlite3.Connection, block: Block
+    ) -> None:
+        """Écrit un bloc dans la transaction déjà ouverte par l'appelant."""
         if not isinstance(block, Block):
             raise ValueError("Block attendu")
         canonical = encode_block(block)
@@ -195,64 +202,171 @@ class ActiveNodeStorage:
         header_bytes = block.proposal.header.canonical_payload()
         if len(header_bytes) != HEADER_BYTES:
             raise ValueError("en-tête canonique de 105 octets attendu")
+        if (
+            conn.execute(
+                "SELECT 1 FROM meta WHERE key = ?",
+                (f"block:{height}",),
+            ).fetchone()
+            is not None
+        ):
+            raise DuplicateBlockError(f"bloc déjà présent à la hauteur {height}")
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            (f"block:{height}", canonical),
+        )
+        conn.execute(
+            "INSERT INTO headers (height, block_hash, header) VALUES (?, ?, ?)",
+            (height, block_hash, header_bytes),
+        )
+        for transaction in block.proposal.transactions:
+            conn.execute(
+                "INSERT INTO transactions (tx_id, block_height, payload) "
+                "VALUES (?, ?, ?)",
+                (
+                    transaction.tx_id,
+                    height,
+                    transaction.canonical_payload(),
+                ),
+            )
+        for entry in block.proposal.treasury_entries:
+            conn.execute(
+                "INSERT INTO treasury_entries ("
+                "entry_id, block_height, month_index, kind, amount, "
+                "related_tx_id, created_at_ms, payload"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    entry.entry_id,
+                    entry.block_height,
+                    entry.month_index,
+                    entry.kind,
+                    entry.amount,
+                    entry.related_tx_id,
+                    entry.created_at_ms,
+                    entry.canonical_payload(),
+                ),
+            )
+        for vote in (*block.prepare_votes, *block.commit_votes):
+            self._insert_vote(conn, height, vote)
+        if block.checkpoint is not None:
+            self._insert_checkpoint(conn, height, block.checkpoint)
 
+    def append_block(self, block: Block) -> None:
+        """Ajoute un bloc complet dans une transaction SQLite atomique."""
+        if self._defer_block_commit:
+            raise RuntimeError(
+                "écriture différée : append_block_with_state est requis"
+            )
         conn = self._require_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            if (
-                conn.execute(
-                    "SELECT 1 FROM meta WHERE key = ?",
-                    (f"block:{height}",),
-                ).fetchone()
-                is not None
-            ):
-                raise DuplicateBlockError(
-                    f"bloc déjà présent à la hauteur {height}"
-                )
-            conn.execute(
-                "INSERT INTO meta (key, value) VALUES (?, ?)",
-                (f"block:{height}", canonical),
-            )
-            conn.execute(
-                "INSERT INTO headers (height, block_hash, header) VALUES (?, ?, ?)",
-                (height, block_hash, header_bytes),
-            )
-            for transaction in block.proposal.transactions:
-                conn.execute(
-                    "INSERT INTO transactions (tx_id, block_height, payload) "
-                    "VALUES (?, ?, ?)",
-                    (
-                        transaction.tx_id,
-                        height,
-                        transaction.canonical_payload(),
-                    ),
-                )
-            for entry in block.proposal.treasury_entries:
-                conn.execute(
-                    "INSERT INTO treasury_entries ("
-                    "entry_id, block_height, month_index, kind, amount, "
-                    "related_tx_id, created_at_ms, payload"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        entry.entry_id,
-                        entry.block_height,
-                        entry.month_index,
-                        entry.kind,
-                        entry.amount,
-                        entry.related_tx_id,
-                        entry.created_at_ms,
-                        entry.canonical_payload(),
-                    ),
-                )
-            for vote in (*block.prepare_votes, *block.commit_votes):
-                self._insert_vote(conn, height, vote)
-            if block.checkpoint is not None:
-                self._insert_checkpoint(conn, height, block.checkpoint)
+            self._append_block_in_transaction(conn, block)
             conn.execute("COMMIT")
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
+
+    def _replace_ledger_state_in_transaction(
+        self, conn: sqlite3.Connection, state: LedgerState
+    ) -> None:
+        if not isinstance(state, LedgerState):
+            raise ValueError("LedgerState attendu")
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (LEDGER_STATE_META_KEY, state.canonical_payload()),
+        )
+        conn.execute("DELETE FROM tranches")
+        conn.execute("DELETE FROM accounts")
+        for account in state.accounts:
+            conn.execute(
+                "INSERT INTO accounts (account_id, role, payload) "
+                "VALUES (?, ?, ?)",
+                (account.account_id, account.role, account.canonical_payload()),
+            )
+            for tranche in account.tranches:
+                conn.execute(
+                    "INSERT INTO tranches ("
+                    "tranche_id, account_id, amount, minted_at_ms, "
+                    "unlock_at_ms, origin_tx_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        tranche.tranche_id,
+                        account.account_id,
+                        tranche.amount,
+                        tranche.minted_at_ms,
+                        tranche.unlock_at_ms,
+                        tranche.origin_tx_id,
+                    ),
+                )
+
+    def append_block_with_state(self, block: Block, state: LedgerState) -> None:
+        """Persiste le bloc et le LedgerState complet en une transaction.
+
+        Le scénario coordonne plusieurs nœuds en laissant cette transaction
+        ouverte après la validation du quorum. Elle est alors seulement staged
+        et sera commitée ou rollbackée explicitement par le coordinateur.
+        """
+        if not isinstance(state, LedgerState):
+            raise ValueError("LedgerState attendu")
+        if compute_state_root(state) != block.proposal.header.state_root:
+            raise ValueError("state_root du LedgerState incohérent avec le bloc")
+        conn = self._require_conn()
+        staged = self._defer_block_commit
+        if staged and self._staged_block_height is not None:
+            raise RuntimeError("une écriture de bloc est déjà staged")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            self._append_block_in_transaction(conn, block)
+            self._replace_ledger_state_in_transaction(conn, state)
+            if staged:
+                self._staged_block_height = block.proposal.header.height
+            else:
+                conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            self._staged_block_height = None
+            raise
+
+    def defer_block_commits(self) -> None:
+        """Arme la coordination des écritures bloc+état sur ce stockage."""
+        conn = self._require_conn()
+        if conn.in_transaction or self._staged_block_height is not None:
+            raise RuntimeError("transaction active incompatible avec le staging")
+        self._defer_block_commit = True
+
+    def commit_staged_block(self, height: int) -> None:
+        conn = self._require_conn()
+        if (
+            not self._defer_block_commit
+            or self._staged_block_height != height
+            or not conn.in_transaction
+        ):
+            raise RuntimeError(f"aucun bloc stagé à la hauteur {height}")
+        try:
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            self._staged_block_height = None
+            raise
+        self._staged_block_height = None
+
+    def rollback_staged_block(self, height: int) -> None:
+        conn = self._require_conn()
+        if self._staged_block_height != height:
+            return
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        self._staged_block_height = None
+
+    def end_deferred_block_commits(self) -> None:
+        conn = self._require_conn()
+        if self._staged_block_height is not None or conn.in_transaction:
+            raise RuntimeError(
+                "impossible de terminer avec un bloc ou une transaction encore ouverte"
+            )
+        self._defer_block_commit = False
 
     @staticmethod
     def _insert_vote(
@@ -454,34 +568,13 @@ class ActiveNodeStorage:
         return committee
 
     def replace_ledger_state(self, state: LedgerState) -> None:
-        """Persiste comptes et tranches sans toucher aux headers ni à l'archive."""
-        if not isinstance(state, LedgerState):
-            raise ValueError("LedgerState attendu")
+        """Persiste l'état complet sans toucher aux headers ni à l'archive."""
+        if self._defer_block_commit:
+            raise RuntimeError("remplacement d'état incompatible avec le staging")
         conn = self._require_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM tranches")
-            conn.execute("DELETE FROM accounts")
-            for account in state.accounts:
-                conn.execute(
-                    "INSERT INTO accounts (account_id, role, payload) "
-                    "VALUES (?, ?, ?)",
-                    (account.account_id, account.role, account.canonical_payload()),
-                )
-                for tranche in account.tranches:
-                    conn.execute(
-                        "INSERT INTO tranches ("
-                        "tranche_id, account_id, amount, minted_at_ms, "
-                        "unlock_at_ms, origin_tx_id) VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            tranche.tranche_id,
-                            account.account_id,
-                            tranche.amount,
-                            tranche.minted_at_ms,
-                            tranche.unlock_at_ms,
-                            tranche.origin_tx_id,
-                        ),
-                    )
+            self._replace_ledger_state_in_transaction(conn, state)
             conn.execute("COMMIT")
         except Exception:
             if conn.in_transaction:
@@ -715,13 +808,21 @@ class ActiveNodeStorage:
         canonical_checkpoint = encode_checkpoint(checkpoint)
         checkpoint = decode_checkpoint(canonical_checkpoint)
         conn = self._require_conn()
+        nested = self._defer_block_commit and conn.in_transaction
+        savepoint = "le_maillon_attach_checkpoint"
         try:
-            conn.execute("BEGIN IMMEDIATE")
+            if nested:
+                conn.execute(f"SAVEPOINT {savepoint}")
+            else:
+                conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT value FROM meta WHERE key = ?", (f"block:{height}",)
             ).fetchone()
             if row is None:
-                conn.execute("ROLLBACK")
+                if nested:
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    conn.execute("ROLLBACK")
                 return False
             block = decode_block(_as_bytes(row[0]))
             if (
@@ -742,7 +843,10 @@ class ActiveNodeStorage:
                     raise ValueError(
                         "checkpoint différent déjà attaché à cette hauteur"
                     )
-                conn.execute("ROLLBACK")
+                if nested:
+                    conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    conn.execute("ROLLBACK")
                 return True
             if block.checkpoint is not None:
                 raise ValueError("full BLOB et table checkpoints incohérents")
@@ -771,18 +875,28 @@ class ActiveNodeStorage:
                 (encode_block(attached), f"block:{height}"),
             )
             self._insert_checkpoint(conn, height, checkpoint)
-            conn.execute("COMMIT")
+            if nested:
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.execute("COMMIT")
             return True
         except Exception:
-            if conn.in_transaction:
+            if nested and conn.in_transaction:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            elif conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
 
     def close(self) -> None:
         if self._conn is not None:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
             self._conn.close()
             self._conn = None
             self._closed = True
+        self._staged_block_height = None
+        self._defer_block_commit = False
 
     def __enter__(self) -> ActiveNodeStorage:
         return self

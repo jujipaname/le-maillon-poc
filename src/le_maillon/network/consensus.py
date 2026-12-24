@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from le_maillon.crypto.base import KeyPair, SignatureBackend
@@ -16,6 +16,7 @@ from le_maillon.domain.models import (
     BlockProposal,
     Checkpoint,
     Committee,
+    LedgerState,
     PruneResult,
     RoundState,
     Vote,
@@ -181,6 +182,14 @@ class _StateSnapshot:
     equivocators: dict[int, set[str]]
 
 
+@dataclass
+class _EngineSnapshot:
+    committee: Committee
+    views: dict[int, _HeightState]
+    height: int
+    state: _StateSnapshot
+
+
 def _validate_committee(committee: Committee) -> None:
     if not isinstance(committee, Committee):
         raise ValueError("Committee attendu")
@@ -230,6 +239,7 @@ class ConsensusEngine:
         member_keys: Mapping[str, bytes],
         node_ids: Iterable[str] | None = None,
         requested_size: int | None = None,
+        block_state_provider: Callable[[Block], LedgerState] | None = None,
     ) -> None:
         _validate_committee(committee)
         if not isinstance(member_keys, Mapping):
@@ -295,6 +305,7 @@ class ConsensusEngine:
         self.committee = committee
         self._backend = backend
         self._storage = storage
+        self._block_state_provider = block_state_provider
         self._member_keys = registry
         self._node_ids = resolved_node_ids
         self._requested_size = resolved_requested_size
@@ -365,6 +376,30 @@ class ConsensusEngine:
         events = list(self._events)
         self._events.clear()
         return events
+
+    def set_block_state_provider(
+        self, provider: Callable[[Block], LedgerState] | None
+    ) -> None:
+        """Fournit le snapshot forké à persister avec le bloc finalisé."""
+        if provider is not None and not callable(provider):
+            raise TypeError("block_state_provider doit être callable")
+        self._block_state_provider = provider
+
+    def capture_snapshot(self) -> _EngineSnapshot:
+        """Capture le moteur pour annuler une finalisation coordonnée."""
+        return _EngineSnapshot(
+            committee=self.committee,
+            views=dict(self._views),
+            height=self.committee.height,
+            state=self._capture_state(self._view),
+        )
+
+    def restore_snapshot(self, snapshot: _EngineSnapshot) -> None:
+        view = snapshot.views[snapshot.height]
+        self._restore_state(view, snapshot.state)
+        self._views.clear()
+        self._views.update(snapshot.views)
+        self.committee = snapshot.committee
 
     def propose(self, proposer_id: str, proposal: BlockProposal) -> bytes:
         if not isinstance(proposal, BlockProposal):
@@ -921,7 +956,20 @@ class ConsensusEngine:
             commit_votes=commit_votes,
             checkpoint=checkpoint,
         )
-        self._storage.append_block(block)
+        if self._block_state_provider is None:
+            self._storage.append_block(block)
+            return
+        state = self._block_state_provider(block)
+        if not isinstance(state, LedgerState):
+            raise ValueError("le provider doit retourner un LedgerState")
+        append_with_state = getattr(
+            self._storage, "append_block_with_state", None
+        )
+        if not callable(append_with_state):
+            raise RuntimeError(
+                "stockage actif sans écriture atomique bloc+LedgerState"
+            )
+        append_with_state(block, state)
 
     def prune_through_checkpoint(self, height: int) -> PruneResult:
         """Délègue la purge et n'émet l'événement qu'après compactage réussi."""

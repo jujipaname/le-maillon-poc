@@ -85,6 +85,18 @@ class Ledger:
         )
         self._receipts: dict[str, Transaction] = {}
 
+    def fork(self, *, clock: Clock | None = None) -> Ledger:
+        """Copie l'état et les reçus sans copier ni figer l'horloge partagée."""
+        fork = Ledger(
+            self._clock if clock is None else clock,
+            exit_fee_bps=self._exit_fee_bps,
+            quota_bps=self._quota_bps,
+            treasury_id=self._treasury_id,
+        )
+        fork._state = copy.deepcopy(self._state)
+        fork._receipts = copy.deepcopy(self._receipts)
+        return fork
+
     def register_account(
         self,
         account_id: str,

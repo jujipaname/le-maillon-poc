@@ -92,6 +92,9 @@ class _RunState:
     partition: tuple[frozenset[str], ...] | None
     accepting: bool = True
     closed: bool = False
+    # Caches typés par le scénario first_payment, sans import circulaire.
+    demo_funds: Any = None
+    demo_progress: Any = None
 
 
 @dataclass(frozen=True)
