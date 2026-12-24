@@ -1,0 +1,516 @@
+"""Moteur de consensus BFT simplifié à deux tours (prepare/commit)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+
+from le_maillon.crypto.base import KeyPair, SignatureBackend
+from le_maillon.crypto.hashing import HASH_BYTES
+from le_maillon.domain.models import (
+    PUBLIC_KEY_BYTES,
+    SIGNATURE_BYTES,
+    Block,
+    BlockProposal,
+    Checkpoint,
+    Committee,
+    RoundState,
+    Vote,
+)
+from le_maillon.domain.serialization import (
+    encode_fixed_bytes,
+    encode_str,
+    encode_u32,
+)
+from le_maillon.network.committee import select_committee
+from le_maillon.storage.active_node import ActiveNodeStorage
+from le_maillon.util.ids import (
+    compute_block_hash,
+    compute_checkpoint_target_hash,
+)
+
+VOTE_SIGNING_DOMAIN = "le-maillon:vote-signing:v1"
+VALID_ROUNDS = ("prepare", "commit", "checkpoint")
+
+
+def vote_signing_payload(vote: Vote) -> bytes:
+    """Payload canonique signé par un vote, signature exclue."""
+    if not isinstance(vote, Vote):
+        raise ValueError("Vote attendu")
+    return b"".join(
+        [
+            encode_str(VOTE_SIGNING_DOMAIN),
+            encode_u32(vote.height),
+            encode_str(vote.round),
+            encode_fixed_bytes(vote.target_hash, HASH_BYTES),
+            encode_str(vote.voter_id),
+            encode_fixed_bytes(vote.public_key, PUBLIC_KEY_BYTES),
+        ]
+    )
+
+
+def sign_vote(
+    backend: SignatureBackend,
+    keypair: KeyPair,
+    height: int,
+    round: str,
+    target_hash: bytes,
+    voter_id: str,
+) -> Vote:
+    """Signe le payload canonique d'un vote avec la clé du votant."""
+    if round not in VALID_ROUNDS:
+        raise ValueError("tour de vote invalide")
+    unsigned = Vote(
+        height=height,
+        round=round,  # type: ignore[arg-type]
+        target_hash=target_hash,
+        voter_id=voter_id,
+        public_key=keypair.public_key,
+        signature=b"\x00" * SIGNATURE_BYTES,
+    )
+    payload = vote_signing_payload(unsigned)
+    signature = backend.sign(keypair, payload)
+    return Vote(
+        height=height,
+        round=round,  # type: ignore[arg-type]
+        target_hash=target_hash,
+        voter_id=voter_id,
+        public_key=keypair.public_key,
+        signature=signature,
+    )
+
+
+@dataclass(frozen=True)
+class VoteResult:
+    accepted: bool
+    counted: bool
+    event: str | None
+    reason: str | None
+    state: RoundState
+
+
+class _HeightState:
+    """État figé d'une hauteur : propositions, verrous, votes et finalité."""
+
+    __slots__ = (
+        "height",
+        "quorum",
+        "proposals",
+        "proposal_order",
+        "checkpoints",
+        "locks",
+        "votes",
+        "prepared_target",
+        "finalized_target",
+        "checkpoint_finalized_target",
+    )
+
+    def __init__(self, height: int, quorum: int) -> None:
+        self.height = height
+        self.quorum = quorum
+        self.proposals: dict[bytes, BlockProposal] = {}
+        self.proposal_order: list[bytes] = []
+        self.checkpoints: dict[bytes, Checkpoint] = {}
+        self.locks: dict[tuple[str, str], bytes] = {}
+        self.votes: dict[tuple[str, bytes], dict[str, Vote]] = {}
+        self.prepared_target: bytes | None = None
+        self.finalized_target: bytes | None = None
+        self.checkpoint_finalized_target: bytes | None = None
+
+
+class ConsensusEngine:
+    """Machine à états consensus : verrouillage par voter, quorum et fraude."""
+
+    def __init__(
+        self,
+        committee: Committee,
+        backend: SignatureBackend,
+        storage: ActiveNodeStorage | None = None,
+        *,
+        node_ids: Iterable[str] | None = None,
+        requested_size: int | None = None,
+    ) -> None:
+        if not isinstance(committee, Committee):
+            raise ValueError("Committee attendu")
+        self.committee = committee
+        self._backend = backend
+        self._storage = storage
+        self._node_ids = tuple(
+            committee.member_ids if node_ids is None else node_ids
+        )
+        self._requested_size = (
+            len(committee.member_ids)
+            if requested_size is None
+            else requested_size
+        )
+        self._views: dict[int, _HeightState] = {
+            committee.height: _HeightState(committee.height, committee.quorum)
+        }
+        self._equivocators: set[str] = set()
+        self._events: list[str] = []
+
+    @property
+    def _view(self) -> _HeightState:
+        return self._views[self.committee.height]
+
+    def _round_state(
+        self,
+        view: _HeightState,
+        round_name: str,
+        target_hash: bytes,
+    ) -> RoundState:
+        votes = view.votes.get((round_name, target_hash), {})
+        if round_name == "checkpoint":
+            prepared = view.checkpoint_finalized_target == target_hash
+            finalized = view.checkpoint_finalized_target == target_hash
+        else:
+            prepared = (
+                view.prepared_target is not None
+                and target_hash == view.prepared_target
+            )
+            finalized = (
+                view.finalized_target is not None
+                and target_hash == view.finalized_target
+            )
+        return RoundState(
+            height=view.height,
+            round=round_name,  # type: ignore[arg-type]
+            target_hash=target_hash,
+            valid_votes=len(votes),
+            quorum=view.quorum,
+            prepared=prepared,
+            finalized=finalized,
+            equivocators=tuple(sorted(self._equivocators)),
+        )
+
+    def state(self, height: int, round: str, target_hash: bytes) -> RoundState:
+        if height not in self._views:
+            raise ValueError(f"hauteur inconnue: {height!r}")
+        view = self._views[height]
+        return self._round_state(view, round, target_hash)
+
+    def drain_events(self) -> list[str]:
+        events = list(self._events)
+        self._events.clear()
+        return events
+
+    def propose(self, proposer_id: str, proposal: BlockProposal) -> bytes:
+        if not isinstance(proposal, BlockProposal):
+            raise ValueError("BlockProposal attendue")
+        if proposer_id != self.committee.proposer_id:
+            raise ValueError("seul le proposeur du comité peut proposer")
+        if proposal.header.height != self.committee.height:
+            raise ValueError("hauteur de proposition incorrecte")
+        view = self._view
+        target = compute_block_hash(proposal)
+        if view.proposal_order and view.proposal_order[0] != target:
+            raise ValueError("proposition concurrente déjà mémorisée")
+        if target not in view.proposals:
+            view.proposals[target] = proposal
+            view.proposal_order.append(target)
+        return target
+
+    def propose_checkpoint(self, checkpoint: Checkpoint) -> bytes:
+        if not isinstance(checkpoint, Checkpoint):
+            raise ValueError("Checkpoint attendu")
+        if checkpoint.height != self.committee.height:
+            raise ValueError("hauteur de checkpoint incorrecte")
+        target = compute_checkpoint_target_hash(
+            checkpoint.height,
+            checkpoint.block_hash,
+            checkpoint.state_root,
+        )
+        view = self._view
+        if target not in view.checkpoints:
+            view.checkpoints[target] = checkpoint
+        return target
+
+    def _reject(
+        self,
+        view: _HeightState,
+        round_name: str,
+        target_hash: bytes,
+        reason: str,
+    ) -> VoteResult:
+        return VoteResult(
+            accepted=False,
+            counted=False,
+            event=None,
+            reason=reason,
+            state=self._round_state(view, round_name, target_hash),
+        )
+
+    def submit_vote(
+        self,
+        vote: Vote,
+        *,
+        proposal: BlockProposal | None = None,
+        checkpoint: Checkpoint | None = None,
+    ) -> VoteResult:
+        view = self._view
+        if not isinstance(vote, Vote):
+            return VoteResult(
+                accepted=False,
+                counted=False,
+                event=None,
+                reason="Vote attendu",
+                state=self._round_state(view, "prepare", b"\x00" * HASH_BYTES),
+            )
+        round_name = vote.round
+        fallback_target = (
+            vote.target_hash
+            if type(vote.target_hash) is bytes
+            and len(vote.target_hash) == HASH_BYTES
+            else b"\x00" * HASH_BYTES
+        )
+        state_round = round_name if isinstance(round_name, str) else "prepare"
+        if round_name not in VALID_ROUNDS:
+            return self._reject(
+                view, state_round, fallback_target, "tour de vote invalide"
+            )
+        if vote.voter_id not in self.committee.member_ids:
+            return self._reject(
+                view,
+                round_name,
+                fallback_target,
+                "voter non membre du comité figé",
+            )
+        if vote.height != self.committee.height:
+            return self._reject(
+                view, round_name, fallback_target, "hauteur incorrecte"
+            )
+        try:
+            payload = vote_signing_payload(vote)
+            signature_valid = self._backend.verify(
+                vote.public_key, payload, vote.signature
+            )
+        except Exception:
+            signature_valid = False
+        if signature_valid is not True:
+            return self._reject(
+                view, round_name, fallback_target, "signature invalide"
+            )
+
+        target = vote.target_hash
+        proposal_to_store: BlockProposal | None = None
+        checkpoint_to_store: Checkpoint | None = None
+        if round_name in ("prepare", "commit"):
+            if proposal is not None:
+                if not isinstance(proposal, BlockProposal):
+                    return self._reject(
+                        view, round_name, target, "proposal invalide"
+                    )
+                if proposal.header.height != vote.height:
+                    return self._reject(
+                        view,
+                        round_name,
+                        target,
+                        "hauteur de proposal incorrecte",
+                    )
+                try:
+                    proposal_hash = compute_block_hash(proposal)
+                except (ValueError, TypeError):
+                    return self._reject(
+                        view, round_name, target, "proposal invalide"
+                    )
+                if proposal_hash != target:
+                    return self._reject(
+                        view,
+                        round_name,
+                        target,
+                        "cible différente de la proposal",
+                    )
+                proposal_to_store = proposal
+            elif target not in view.proposals:
+                return self._reject(
+                    view,
+                    round_name,
+                    target,
+                    "proposal inconnue pour la cible",
+                )
+        else:
+            if checkpoint is not None:
+                if not isinstance(checkpoint, Checkpoint):
+                    return self._reject(
+                        view, round_name, target, "checkpoint invalide"
+                    )
+                if checkpoint.height != vote.height:
+                    return self._reject(
+                        view,
+                        round_name,
+                        target,
+                        "hauteur de checkpoint incorrecte",
+                    )
+                try:
+                    checkpoint_hash = compute_checkpoint_target_hash(
+                        checkpoint.height,
+                        checkpoint.block_hash,
+                        checkpoint.state_root,
+                    )
+                except (ValueError, TypeError):
+                    return self._reject(
+                        view, round_name, target, "checkpoint invalide"
+                    )
+                if checkpoint_hash != target:
+                    return self._reject(
+                        view,
+                        round_name,
+                        target,
+                        "cible différente du checkpoint",
+                    )
+                checkpoint_to_store = checkpoint
+            elif target not in view.checkpoints:
+                return self._reject(
+                    view,
+                    round_name,
+                    target,
+                    "checkpoint inconnu pour la cible",
+                )
+
+        # Verrou honnête par (hauteur, round, voter) : un seul target possible.
+        lock_key = (round_name, vote.voter_id)
+        previous_target = view.locks.get(lock_key)
+        if previous_target is not None:
+            if previous_target != target:
+                self._equivocators.add(vote.voter_id)
+                self._events.append("FRAUD_DETECTED")
+                return VoteResult(
+                    accepted=False,
+                    counted=False,
+                    event="FRAUD_DETECTED",
+                    reason="équivocation: votes signés sur deux cibles",
+                    state=self._round_state(view, round_name, target),
+                )
+            return VoteResult(
+                accepted=True,
+                counted=False,
+                event=None,
+                reason=None,
+                state=self._round_state(view, round_name, target),
+            )
+
+        if round_name == "prepare":
+            if (
+                view.prepared_target is not None
+                and target != view.prepared_target
+            ):
+                return self._reject(
+                    view,
+                    round_name,
+                    target,
+                    "un autre hash est déjà préparé",
+                )
+        elif round_name == "commit":
+            if view.prepared_target is None or target != view.prepared_target:
+                return self._reject(
+                    view,
+                    round_name,
+                    target,
+                    "commit refusé: cible non préparée",
+                )
+        else:
+            if (
+                view.checkpoint_finalized_target is not None
+                and target != view.checkpoint_finalized_target
+            ):
+                return self._reject(
+                    view,
+                    round_name,
+                    target,
+                    "un autre checkpoint est déjà finalisé",
+                )
+
+        # Toutes les validations ont réussi : mutation atomique de l'état.
+        view.locks[lock_key] = target
+        if proposal_to_store is not None and target not in view.proposals:
+            view.proposals[target] = proposal_to_store
+        if checkpoint_to_store is not None and target not in view.checkpoints:
+            view.checkpoints[target] = checkpoint_to_store
+        voters = view.votes.setdefault((round_name, target), {})
+        voters[vote.voter_id] = vote
+        count = len(voters)
+        event: str | None = None
+        if round_name == "prepare":
+            if count >= view.quorum and view.prepared_target is None:
+                view.prepared_target = target
+        elif round_name == "commit":
+            if (
+                count >= view.quorum
+                and target == view.prepared_target
+                and view.finalized_target is None
+            ):
+                view.finalized_target = target
+                event = "BLOCK_FINALIZED"
+                self._events.append(event)
+                self._append_finalized_block(view, target)
+        else:
+            if (
+                count >= view.quorum
+                and view.checkpoint_finalized_target is None
+            ):
+                view.checkpoint_finalized_target = target
+                event = "CHECKPOINT_FINALIZED"
+                self._events.append(event)
+        return VoteResult(
+            accepted=True,
+            counted=True,
+            event=event,
+            reason=None,
+            state=self._round_state(view, round_name, target),
+        )
+
+    def _append_finalized_block(
+        self,
+        view: _HeightState,
+        target: bytes,
+    ) -> None:
+        if self._storage is None:
+            return
+        proposal = view.proposals[target]
+        prepare_votes = tuple(
+            sorted(
+                view.votes.get(("prepare", target), {}).values(),
+                key=lambda item: item.voter_id,
+            )
+        )
+        commit_votes = tuple(
+            sorted(
+                view.votes.get(("commit", target), {}).values(),
+                key=lambda item: item.voter_id,
+            )
+        )
+        block = Block(
+            proposal=proposal,
+            prepare_votes=prepare_votes,
+            commit_votes=commit_votes,
+            checkpoint=None,
+        )
+        self._storage.append_block(block)
+
+    def advance_height(self) -> Committee:
+        view = self._view
+        if view.finalized_target is None:
+            raise ValueError("aucun bloc finalisé à la hauteur courante")
+        next_height = self.committee.height + 1
+        next_committee = select_committee(
+            self._node_ids,
+            next_height,
+            self.committee.seed,
+            self._requested_size,
+            excluded=frozenset(self._equivocators),
+        )
+        self.committee = next_committee
+        self._views[next_height] = _HeightState(
+            next_height,
+            next_committee.quorum,
+        )
+        return next_committee
+
+
+__all__ = [
+    "ConsensusEngine",
+    "RoundState",
+    "VoteResult",
+    "sign_vote",
+    "vote_signing_payload",
+]
