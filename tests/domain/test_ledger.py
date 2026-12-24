@@ -1065,6 +1065,375 @@ def test_state_root_is_deterministic_and_changes_after_register(clock):
     assert first.state_root() == second.state_root()
 
 
+def test_b2b_two_merchant_cycle_creates_no_net_eligible_revenue(clock):
+    ledger = Ledger(clock, quota_bps=5_000)
+    ledger.register_account("bob", "merchant")
+    ledger.register_account("carol", "merchant")
+    ledger.apply(
+        mint_tx(
+            clock,
+            tx_id="mint-cycle",
+            recipient="bob",
+            amount=100,
+            nonce=1,
+            lock_duration_ms=1_000,
+        ),
+        block_height=0,
+    )
+    clock.advance_ms(1_000)
+    ledger.apply(
+        make_tx(
+            tx_id="b2b-bob-carol",
+            tx_type="B2B",
+            sender="bob",
+            recipient="carol",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=1,
+    )
+    ledger.apply(
+        make_tx(
+            tx_id="b2b-carol-bob",
+            tx_type="B2B",
+            sender="carol",
+            recipient="bob",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=2,
+    )
+
+    month = month_of(clock.now_ms())
+    assert usage_row(ledger, "bob", month).eligible_revenue == 100
+    assert usage_row(ledger, "carol", month).eligible_revenue == 0
+    assert ledger.balance("bob") == 100
+    assert ledger.balance("carol") == 0
+
+    # Quota 50 % de 100 = 50 : 100 doit être refusé atomiquement.
+    rejected_without_change(
+        ledger,
+        make_tx(
+            tx_id="reconv-cycle-100",
+            tx_type="reconversion",
+            sender="bob",
+            recipient="treasury",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=2,
+            fee_amount=3,
+            net_amount=97,
+        ),
+        block_height=3,
+    )
+    effect = ledger.apply(
+        make_tx(
+            tx_id="reconv-cycle-50",
+            tx_type="reconversion",
+            sender="bob",
+            recipient="treasury",
+            amount=50,
+            created_at_ms=clock.now_ms(),
+            nonce=2,
+            fee_amount=1,
+            net_amount=49,
+        ),
+        block_height=3,
+    )
+    assert effect.fee_amount == 1
+    assert effect.net_amount == 49
+    assert effect.burned_amount == 50
+    assert ledger.balance("bob") == 50
+    assert_conservation(ledger)
+
+
+def test_b2b_genuine_transfer_moves_eligible_revenue_to_recipient(ledger, clock):
+    ledger.apply(
+        mint_tx(
+            clock,
+            tx_id="mint-genuine",
+            recipient="bob",
+            amount=100,
+            nonce=1,
+        ),
+        block_height=0,
+    )
+    ledger.apply(
+        make_tx(
+            tx_id="b2b-genuine",
+            tx_type="B2B",
+            sender="bob",
+            recipient="carol",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=1,
+    )
+    month = month_of(clock.now_ms())
+    assert usage_row(ledger, "bob", month).eligible_revenue == 0
+    assert usage_row(ledger, "carol", month).eligible_revenue == 100
+    assert ledger.balance("bob") == 0
+    assert ledger.balance("carol") == 100
+
+    effect = ledger.apply(
+        make_tx(
+            tx_id="reconv-carol",
+            tx_type="reconversion",
+            sender="carol",
+            recipient="treasury",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+            fee_amount=3,
+            net_amount=97,
+        ),
+        block_height=2,
+    )
+    assert effect.fee_amount == 3
+    assert effect.net_amount == 97
+    assert effect.burned_amount == 100
+    assert_conservation(ledger)
+
+
+def test_revenue_received_after_unlock_is_eligible_in_receipt_month(ledger, clock):
+    ledger.apply(
+        mint_tx(
+            clock,
+            tx_id="mint-late-receipt",
+            recipient="alice",
+            amount=100,
+            nonce=1,
+            lock_duration_ms=MONTH_MS,
+        ),
+        block_height=0,
+    )
+    clock.advance_ms(2 * MONTH_MS + 1_000)
+    current_month = month_of(clock.now_ms())
+    assert current_month == 2
+    ledger.apply(
+        make_tx(
+            tx_id="b2c-after-unlock",
+            tx_type="B2C",
+            sender="alice",
+            recipient="bob",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=1,
+    )
+    assert usage_row(ledger, "bob", 2).eligible_revenue == 100
+
+    effect = ledger.apply(
+        make_tx(
+            tx_id="reconv-after-unlock",
+            tx_type="reconversion",
+            sender="bob",
+            recipient="treasury",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+            fee_amount=3,
+            net_amount=97,
+        ),
+        block_height=2,
+    )
+    assert effect.fee_amount == 3
+    assert effect.net_amount == 97
+    assert_conservation(ledger)
+
+
+def test_revenue_received_before_unlock_becomes_eligible_at_unlock_month(
+    ledger, clock
+):
+    ledger.apply(
+        mint_tx(
+            clock,
+            tx_id="mint-early-payment",
+            recipient="alice",
+            amount=100,
+            nonce=1,
+            lock_duration_ms=MONTH_MS,
+        ),
+        block_height=0,
+    )
+    clock.advance_ms(1_000)
+    ledger.apply(
+        make_tx(
+            tx_id="b2c-before-unlock",
+            tx_type="B2C",
+            sender="alice",
+            recipient="bob",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=1,
+    )
+    assert usage_row(ledger, "bob", 0).eligible_revenue == 0
+    assert usage_row(ledger, "bob", 1).eligible_revenue == 100
+
+    rejected_without_change(
+        ledger,
+        make_tx(
+            tx_id="reconv-too-early",
+            tx_type="reconversion",
+            sender="bob",
+            recipient="treasury",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+            fee_amount=3,
+            net_amount=97,
+        ),
+        block_height=2,
+    )
+
+    clock.advance_ms(MONTH_MS - 1_000)
+    assert month_of(clock.now_ms()) == 1
+    effect = ledger.apply(
+        make_tx(
+            tx_id="reconv-at-unlock",
+            tx_type="reconversion",
+            sender="bob",
+            recipient="treasury",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+            fee_amount=3,
+            net_amount=97,
+        ),
+        block_height=2,
+    )
+    assert effect.fee_amount == 3
+    assert effect.net_amount == 97
+    assert_conservation(ledger)
+
+
+def test_monthly_index_overflow_is_refused_atomically(ledger, clock):
+    max_amount = 2**63 - 1
+    ledger.apply(
+        mint_tx(
+            clock,
+            tx_id="mint-max",
+            recipient="bob",
+            amount=max_amount,
+            nonce=1,
+        ),
+        block_height=0,
+    )
+    ledger.apply(
+        make_tx(
+            tx_id="b2b-max-1",
+            tx_type="B2B",
+            sender="bob",
+            recipient="carol",
+            amount=max_amount,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=1,
+    )
+    ledger.apply(
+        make_tx(
+            tx_id="b2b-max-2",
+            tx_type="B2B",
+            sender="carol",
+            recipient="bob",
+            amount=max_amount,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+        ),
+        block_height=2,
+    )
+    state_before = ledger.snapshot()
+    root_before = ledger.state_root()
+    overflow_tx = make_tx(
+        tx_id="b2b-max-overflow",
+        tx_type="B2B",
+        sender="bob",
+        recipient="carol",
+        amount=max_amount,
+        created_at_ms=clock.now_ms(),
+        nonce=2,
+    )
+    with pytest.raises(LedgerError):
+        ledger.apply(overflow_tx, block_height=3)
+    assert ledger.snapshot() == state_before
+    assert ledger.state_root() == root_before
+    with pytest.raises(KeyError):
+        ledger.receipt("b2b-max-overflow")
+    assert ledger.balance("bob") == max_amount
+    assert ledger.balance("carol") == 0
+    assert_conservation(ledger)
+
+
+def test_hostile_unhashable_type_and_role_raise_ledger_error_atomically(
+    ledger, clock
+):
+    state_before = ledger.snapshot()
+    root_before = ledger.state_root()
+    tx = mint_tx(
+        clock,
+        tx_id="hostile-type",
+        recipient="alice",
+        amount=100,
+        nonce=1,
+    )
+    object.__setattr__(tx, "type", ["mint"])
+    with pytest.raises(LedgerError):
+        ledger.apply(tx, block_height=0)
+    assert ledger.snapshot() == state_before
+    assert ledger.state_root() == root_before
+    with pytest.raises(KeyError):
+        ledger.receipt("hostile-type")
+
+    with pytest.raises(LedgerError):
+        ledger.register_account("x", ["merchant"])  # type: ignore[arg-type]
+    assert ledger.snapshot() == state_before
+    assert ledger.state_root() == root_before
+
+
+def test_zero_fee_reconversion_creates_no_treasury_entry(clock):
+    ledger = Ledger(clock, exit_fee_bps=0)
+    ledger.register_account("bob", "merchant")
+    ledger.apply(
+        mint_tx(
+            clock,
+            tx_id="mint-free",
+            recipient="bob",
+            amount=100,
+            nonce=1,
+        ),
+        block_height=0,
+    )
+    effect = ledger.apply(
+        make_tx(
+            tx_id="reconv-free",
+            tx_type="reconversion",
+            sender="bob",
+            recipient="treasury",
+            amount=100,
+            created_at_ms=clock.now_ms(),
+            nonce=1,
+            fee_amount=0,
+            net_amount=100,
+        ),
+        block_height=1,
+    )
+    assert effect.fee_amount == 0
+    assert effect.net_amount == 100
+    assert effect.burned_amount == 100
+    assert effect.treasury_entries == ()
+    assert ledger.snapshot().treasury_entries == ()
+    assert ledger.balance("bob") == 0
+    assert ledger.snapshot().burned_total == 100
+    assert_conservation(ledger)
+
+
 def test_effect_contains_treasury_entries_and_conservation_on_all_scenarios(
     ledger, clock
 ):

@@ -94,7 +94,7 @@ class Ledger:
     ) -> None:
         if not isinstance(account_id, str) or account_id == "":
             raise LedgerError("account_id invalide")
-        if role not in _ROLES:
+        if not isinstance(role, str) or role not in _ROLES:
             raise LedgerError("rôle invalide")
         if any(
             account.account_id == account_id
@@ -127,8 +127,8 @@ class Ledger:
             raise LedgerError("tx_id invalide")
         if tx.tx_id in self._receipts:
             raise LedgerError(f"transaction déjà appliquée: {tx.tx_id}")
-        if tx.type not in _TX_TYPES:
-            raise LedgerError(f"type de transaction invalide: {tx.type}")
+        if not isinstance(tx.type, str) or tx.type not in _TX_TYPES:
+            raise LedgerError(f"type de transaction invalide: {tx.type!r}")
         if not isinstance(tx.sender, str) or not isinstance(tx.recipient, str):
             raise LedgerError("comptes émetteur/destinataire invalides")
         if not isinstance(tx.memo, str):
@@ -247,10 +247,22 @@ class Ledger:
             if row is None:
                 row = [0, 0, 0, 0]
                 usage_rows[key] = row
-            row[0] += eligible
-            row[1] += reconverted
-            row[2] += b2c
-            row[3] += b2b
+            new_eligible = row[0] + eligible
+            new_reconverted = row[1] + reconverted
+            new_b2c = row[2] + b2c
+            new_b2b = row[3] + b2b
+            if not -INT64_MAX <= new_eligible <= INT64_MAX:
+                raise LedgerError("dépassement de eligible_revenue")
+            if not 0 <= new_reconverted <= INT64_MAX:
+                raise LedgerError("dépassement de reconverted_gross")
+            if not 0 <= new_b2c <= INT64_MAX:
+                raise LedgerError("dépassement de b2c_volume")
+            if not 0 <= new_b2b <= INT64_MAX:
+                raise LedgerError("dépassement de b2b_volume")
+            row[0] = new_eligible
+            row[1] = new_reconverted
+            row[2] = new_b2c
+            row[3] = new_b2b
 
         spent_ids: list[str] = []
         created_entries: list[TreasuryEntry] = []
@@ -311,7 +323,10 @@ class Ledger:
             tranches_by_id[tx.recipient].append(new_tranche)
             add_usage(
                 tx.recipient,
-                _month_index(unlock_at_ms),
+                max(
+                    _month_index(created_at_ms),
+                    _month_index(unlock_at_ms),
+                ),
                 eligible=amount,
             )
             minted_total += amount
@@ -322,10 +337,13 @@ class Ledger:
             tranches_by_id[tx.sender] = kept
             tranches_by_id[tx.recipient].extend(spent_parts)
             for part in spent_parts:
-                add_usage(
-                    tx.recipient,
+                eligible_month = max(
+                    _month_index(created_at_ms),
                     _month_index(part.unlock_at_ms),
-                    eligible=part.amount,
+                )
+                add_usage(tx.sender, eligible_month, eligible=-part.amount)
+                add_usage(
+                    tx.recipient, eligible_month, eligible=part.amount
                 )
             payment_month = _month_index(created_at_ms)
             if tx.type == "B2C":
@@ -338,9 +356,7 @@ class Ledger:
             row = usage_rows.get((tx.sender, current_month))
             eligible_revenue = row[0] if row is not None else 0
             reconverted_gross = row[1] if row is not None else 0
-            if eligible_revenue <= 0:
-                raise LedgerError("recettes éligibles insuffisantes")
-            quota = mul_bps(eligible_revenue, self._quota_bps)
+            quota = mul_bps(max(0, eligible_revenue), self._quota_bps)
             if reconverted_gross + amount > quota:
                 raise LedgerError("quota mensuel de reconversion dépassé")
             tranches_by_id[tx.sender] = kept
