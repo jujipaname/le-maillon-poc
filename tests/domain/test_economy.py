@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -30,12 +31,11 @@ from le_maillon.domain.money import mul_bps
 from le_maillon.util.clock import SimulatedClock
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "economy_model.json"
-AUTHORITATIVE = (
-    Path(__file__).resolve().parents[2]
-    / ".superpowers"
-    / "sdd"
-    / "PLAN_P0"
-    / "economy_model.json"
+FIXTURE_SHA256 = (
+    "288c737239267d4ae8613c556472529c88656bdd2dbd2e95fdefe1f293bb6f8e"
+)
+HTML_ARTIFACT_SHA256 = (
+    "a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975"
 )
 MONTH_MS = 30 * 24 * 60 * 60 * 1000
 PUBLIC_KEY = b"\x11" * 1952
@@ -145,8 +145,11 @@ def build_ledger_state() -> LedgerState:
     return ledger.snapshot()
 
 
-def test_fixture_is_byte_identical_to_authoritative_copy() -> None:
-    assert FIXTURE.read_bytes() == AUTHORITATIVE.read_bytes()
+def test_fixture_hash_and_source_match_versioned_constants() -> None:
+    fixture_bytes = FIXTURE.read_bytes()
+    assert hashlib.sha256(fixture_bytes).hexdigest() == FIXTURE_SHA256
+    fixture = json.loads(fixture_bytes.decode("utf-8"))
+    assert fixture["source"]["sha256"] == HTML_ARTIFACT_SHA256
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
@@ -530,35 +533,90 @@ def test_actual_economy_bonus_cap_month_by_month_both_directions() -> None:
     assert snapshot.treasury_eurc == expected_treasury
 
 
-def test_actual_economy_accounts_recorded_b2b_bonuses() -> None:
-    state = LedgerState(
-        monthly_usage=(
-            MonthlyUsage(account_id="bob", month_index=0, b2b_volume=1000),
-        ),
-        treasury_entries=(
+@pytest.mark.parametrize(
+    (
+        "b2b_volume",
+        "bonus_pct",
+        "fee_amount",
+        "recorded_bonuses",
+        "expected_bonus",
+        "expected_treasury",
+    ),
+    [
+        (3000, 1, 100, (40,), 40, 60),
+        (2500, 2, 100, (40,), 50, 50),
+        (2500, 2, 100, (50,), 50, 50),
+        (0, 2, 100, (40,), 40, 60),
+        (2500, 2, 100, (30, 20), 50, 50),
+    ],
+)
+def test_actual_economy_accounts_recorded_b2b_bonuses(
+    b2b_volume: int,
+    bonus_pct: int,
+    fee_amount: int,
+    recorded_bonuses: tuple[int, ...],
+    expected_bonus: int,
+    expected_treasury: int,
+) -> None:
+    entries: list[TreasuryEntry] = [
+        TreasuryEntry(
+            entry_id="fee-0",
+            block_height=1,
+            month_index=0,
+            kind="exit_fee",
+            amount=fee_amount,
+            related_tx_id="tx-fee",
+            created_at_ms=0,
+        )
+    ]
+    for index, amount in enumerate(recorded_bonuses):
+        entries.append(
             TreasuryEntry(
-                entry_id="fee-0",
-                block_height=1,
-                month_index=0,
-                kind="exit_fee",
-                amount=100,
-                related_tx_id="tx-fee",
-                created_at_ms=0,
-            ),
-            TreasuryEntry(
-                entry_id="bonus-0",
-                block_height=2,
+                entry_id=f"bonus-{index}",
+                block_height=2 + index,
                 month_index=0,
                 kind="b2b_bonus",
-                amount=40,
-                related_tx_id="tx-bonus",
+                amount=amount,
+                related_tx_id=f"tx-bonus-{index}",
+                created_at_ms=0,
+            )
+        )
+    state = LedgerState(
+        monthly_usage=(
+            MonthlyUsage(
+                account_id="bob",
+                month_index=0,
+                b2b_volume=b2b_volume,
+            ),
+        ),
+        treasury_entries=tuple(entries),
+    )
+    config = make_config(b2b_bonus_pct=bonus_pct)
+    snapshot = actual_economy_snapshot(state, config)
+    assert (snapshot.b2b_bonus_eurc, snapshot.treasury_eurc) == (
+        expected_bonus,
+        expected_treasury,
+    )
+
+
+def test_actual_economy_includes_months_with_fees_only() -> None:
+    state = LedgerState(
+        treasury_entries=(
+            TreasuryEntry(
+                entry_id="fee-3",
+                block_height=1,
+                month_index=3,
+                kind="exit_fee",
+                amount=77,
+                related_tx_id="tx-fee",
                 created_at_ms=0,
             ),
         ),
     )
-    config = EconomyConfig.model_construct(b2b_bonus_pct=5)
-    snapshot = actual_economy_snapshot(state, config)
-    assert (snapshot.b2b_bonus_eurc, snapshot.treasury_eurc) == (90, 10)
+    snapshot = actual_economy_snapshot(
+        state, make_config(b2b_bonus_pct=2)
+    )
+    assert (snapshot.b2b_bonus_eurc, snapshot.treasury_eurc) == (0, 77)
 
 
 def test_actual_economy_empty_state_ratios_are_zero() -> None:

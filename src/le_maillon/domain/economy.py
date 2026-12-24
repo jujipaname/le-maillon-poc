@@ -129,17 +129,17 @@ def actual_economy_snapshot(
         | set(recorded_bonus_by_month)
     )
     bonus_total = 0
+    treasury = 0
     for month_index in sorted(months):
         b2b_volume = b2b_by_month.get(month_index, 0)
         fee_income = fee_income_by_month.get(month_index, 0)
         recorded_bonus = recorded_bonus_by_month.get(month_index, 0)
-        calculated_bonus = mul_bps(b2b_volume, bonus_bps)
-        derived_bonus = min(
-            calculated_bonus, max(0, fee_income - recorded_bonus)
-        )
-        bonus_total += recorded_bonus + derived_bonus
-    total_fee_income = sum(fee_income_by_month.values())
-    treasury = total_fee_income - bonus_total
+        calculated = mul_bps(b2b_volume, bonus_bps)
+        due = min(calculated, fee_income)
+        derived = max(0, due - recorded_bonus)
+        month_bonus = recorded_bonus + derived
+        bonus_total += month_bonus
+        treasury += fee_income - month_bonus
 
     return EconomyTelemetry(
         multiplier=multiplier,
