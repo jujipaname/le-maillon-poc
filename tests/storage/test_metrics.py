@@ -330,6 +330,49 @@ def test_collect_existing_storages_is_strictly_read_only(tmp_path):
     assert metrics["archive"]["canonical_bytes"] > 0
 
 
+def test_collect_active_and_archive_are_public_and_match_combined_collect(tmp_path):
+    chain = make_chain(2)
+    db_path = tmp_path / "node.db"
+    archive_dir = tmp_path / "archive"
+    with ActiveNodeStorage(db_path) as active:
+        for block in chain:
+            active.append_block(block)
+    with ArchiveStorage(archive_dir) as archive:
+        for block in chain:
+            archive.append_block(block)
+    metrics = StorageMetrics(db_path, archive_dir)
+    combined = metrics.collect()
+    files_before = _snapshot_files(tmp_path)
+
+    assert metrics.collect_active() == combined["active"]
+    assert metrics.collect_archive() == combined["archive"]
+    assert metrics.collect() == combined
+    assert _snapshot_files(tmp_path) == files_before
+
+
+def test_collect_active_and_archive_preserve_missing_path_guarantees(tmp_path):
+    db_path = tmp_path / "missing" / "node.db"
+    archive_dir = tmp_path / "missing_archive"
+    metrics = StorageMetrics(db_path, archive_dir)
+
+    assert metrics.collect_active() == {
+        "block_count": 0,
+        "canonical_bytes": 0,
+        "crypto_raw_bytes": 0,
+        "disk_bytes": 0,
+        "container_overhead_bytes": 0,
+    }
+    assert metrics.collect_archive() == {
+        "block_count": 0,
+        "canonical_bytes": 0,
+        "crypto_raw_bytes": 0,
+        "disk_bytes": 0,
+        "container_overhead_bytes": 0,
+        "archive_frame_overhead_bytes": 0,
+    }
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_collect_rejects_archive_with_only_blocks_file(tmp_path):
     db_path = tmp_path / "missing" / "node.db"
     archive_dir = tmp_path / "archive"

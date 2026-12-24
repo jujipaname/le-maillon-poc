@@ -116,25 +116,40 @@ class StorageMetrics:
             *_sqlite_file_paths(self.archive_dir / "index.db"),
         )
 
-    def collect(self) -> dict[str, Any]:
+    def collect_active(self) -> dict[str, Any]:
+        """Collecte uniquement la base active, sans toucher à l'archive."""
         active_db = self._active_db_path()
-        active_files = self._active_paths()
-        archive_blocks_path = self.archive_dir / "blocks.bin"
-        archive_index_path = self.archive_dir / "index.db"
-        archive_files = (
-            archive_blocks_path,
-            *_sqlite_file_paths(archive_index_path),
-        )
-
-        active_sizes = {path: _file_size(path) for path in active_files}
-        archive_sizes = {path: _file_size(path) for path in archive_files}
+        active_sizes = {
+            path: _file_size(path) for path in self._active_paths()
+        }
         active_exists = active_db is not None and _path_exists(active_db)
-        blocks_exists = _path_exists(archive_blocks_path)
-        index_exists = _path_exists(archive_index_path)
-
         active_blocks = (
             _read_active_blocks(active_db) if active_exists else []
         )
+        active_canonical = sum(
+            len(encode_block(block)) for block in active_blocks
+        )
+        active_crypto = sum(
+            block_crypto_raw_bytes(block) for block in active_blocks
+        )
+        active_disk = sum(active_sizes.values())
+        return {
+            "block_count": len(active_blocks),
+            "canonical_bytes": active_canonical,
+            "crypto_raw_bytes": active_crypto,
+            "disk_bytes": active_disk,
+            "container_overhead_bytes": active_disk - active_canonical,
+        }
+
+    def collect_archive(self) -> dict[str, Any]:
+        """Lit et décode une seule fois l'archive, sans base active."""
+        archive_blocks_path = self.archive_dir / "blocks.bin"
+        archive_index_path = self.archive_dir / "index.db"
+        archive_sizes = {
+            path: _file_size(path) for path in self._archive_paths()
+        }
+        blocks_exists = _path_exists(archive_blocks_path)
+        index_exists = _path_exists(archive_index_path)
         if blocks_exists != index_exists:
             raise ArchiveIntegrityError(
                 "archive incohérente : blocks.bin et index.db doivent être "
@@ -145,50 +160,41 @@ class StorageMetrics:
             if blocks_exists
             else []
         )
-
-        active_canonical = sum(
-            len(encode_block(block)) for block in active_blocks
-        )
         archive_canonical = sum(
             len(encode_block(block)) for block in archive_blocks
-        )
-        active_crypto = sum(
-            block_crypto_raw_bytes(block) for block in active_blocks
         )
         archive_crypto = sum(
             block_crypto_raw_bytes(block) for block in archive_blocks
         )
-
-        active_disk = sum(active_sizes.values())
         archive_disk = sum(archive_sizes.values())
-        archive_frame_overhead = (
-            FRAME_OVERHEAD_BYTES * len(archive_blocks)
-        )
-
-        active = {
-            "block_count": len(active_blocks),
-            "canonical_bytes": active_canonical,
-            "crypto_raw_bytes": active_crypto,
-            "disk_bytes": active_disk,
-            "container_overhead_bytes": active_disk - active_canonical,
-        }
-        archive = {
+        return {
             "block_count": len(archive_blocks),
             "canonical_bytes": archive_canonical,
             "crypto_raw_bytes": archive_crypto,
             "disk_bytes": archive_disk,
             "container_overhead_bytes": archive_disk - archive_canonical,
-            "archive_frame_overhead_bytes": archive_frame_overhead,
+            "archive_frame_overhead_bytes": (
+                FRAME_OVERHEAD_BYTES * len(archive_blocks)
+            ),
         }
-        canonical_total = active_canonical + archive_canonical
-        disk_total = active_disk + archive_disk
+
+    def collect(self) -> dict[str, Any]:
+        """Combine les deux lectures publiques sans changer leur format."""
+        active = self.collect_active()
+        archive = self.collect_archive()
+        canonical_total = active["canonical_bytes"] + archive["canonical_bytes"]
+        disk_total = active["disk_bytes"] + archive["disk_bytes"]
         return {
-            "block_count": len(active_blocks) + len(archive_blocks),
+            "block_count": active["block_count"] + archive["block_count"],
             "canonical_bytes": canonical_total,
-            "crypto_raw_bytes": active_crypto + archive_crypto,
+            "crypto_raw_bytes": (
+                active["crypto_raw_bytes"] + archive["crypto_raw_bytes"]
+            ),
             "disk_bytes": disk_total,
             "container_overhead_bytes": disk_total - canonical_total,
-            "archive_frame_overhead_bytes": archive_frame_overhead,
+            "archive_frame_overhead_bytes": archive[
+                "archive_frame_overhead_bytes"
+            ],
             "active": active,
             "archive": archive,
         }

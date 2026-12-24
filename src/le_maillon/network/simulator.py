@@ -15,7 +15,11 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
 
-from le_maillon.config import SimulatorConfig
+from le_maillon.config import (
+    SimulatorConfig,
+    percentage_to_bps,
+    validate_run_id,
+)
 from le_maillon.crypto.base import KeyPair, SignatureBackend
 from le_maillon.crypto.fallback import SimulatedMLDSA65Backend
 from le_maillon.crypto.mldsa import create_backend
@@ -268,13 +272,23 @@ class NetworkSimulator:
     ) -> _RunState:
         if not isinstance(config, SimulatorConfig):
             raise TypeError("config doit être une instance de SimulatorConfig")
+        exit_fee_bps = percentage_to_bps(
+            config.economy.exit_fee_pct, "exit_fee_pct"
+        )
+        validate_run_id(config.run_id)
+        if requested_run_id is not None:
+            validate_run_id(requested_run_id)
         self.var_root.mkdir(parents=True, exist_ok=True)
         runs_root = self.var_root / "runs"
         runs_root.mkdir(parents=True, exist_ok=True)
+        resolved_runs_root = runs_root.resolve()
 
         while True:
             run_id = requested_run_id or uuid.uuid4().hex
+            validate_run_id(run_id)
             run_root = runs_root / run_id
+            if run_root.resolve().parent != resolved_runs_root:
+                raise ValueError("run_id doit confiner le run dans runs_root")
             try:
                 run_root.mkdir(exist_ok=False)
                 break
@@ -332,9 +346,7 @@ class NetworkSimulator:
             ledger = Ledger(
                 self.clock,
                 treasury_id="association-demo",
-                exit_fee_bps=round(
-                    float(config.economy.exit_fee_pct) * 100
-                ),
+                exit_fee_bps=exit_fee_bps,
                 quota_bps=config.economy.monthly_reconversion_quota_pct * 100,
             )
             for account_id, role in _DEMO_ACCOUNTS[1:]:
@@ -815,34 +827,30 @@ class NetworkSimulator:
     def metrics_snapshot(self) -> dict[str, Any]:
         run = self._current
         collections = []
+        readers = []
         for node in run.nodes:
             if node.storage_path is None:
                 raise RuntimeError("chemin de stockage actif absent")
-            collections.append(
-                (
-                    node.node_id,
-                    StorageMetrics(
-                        node.storage_path, run.archive_storage.directory
-                    ).collect(),
-                )
+            reader = StorageMetrics(
+                node.storage_path, run.archive_storage.directory
             )
-        archive = collections[0][1]["archive"]
+            readers.append(reader)
+            collections.append((node.node_id, reader.collect_active()))
+        archive = readers[0].collect_archive()
         active_node_bytes = {
-            node_id: metrics["active"]["disk_bytes"]
+            node_id: metrics["disk_bytes"]
             for node_id, metrics in collections
         }
         active_bytes = sum(active_node_bytes.values())
         archive_bytes = archive["disk_bytes"]
         canonical_bytes = sum(
-            metrics["active"]["canonical_bytes"]
-            for _, metrics in collections
+            metrics["canonical_bytes"] for _, metrics in collections
         ) + archive["canonical_bytes"]
         crypto_bytes = sum(
-            metrics["active"]["crypto_raw_bytes"]
-            for _, metrics in collections
+            metrics["crypto_raw_bytes"] for _, metrics in collections
         ) + archive["crypto_raw_bytes"]
         block_count = sum(
-            metrics["active"]["block_count"] for _, metrics in collections
+            metrics["block_count"] for _, metrics in collections
         ) + archive["block_count"]
         return {
             "run_id": run.run_id,

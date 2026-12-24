@@ -15,15 +15,22 @@ from pathlib import Path
 import pytest
 
 import le_maillon.network.simulator as simulator_module
+import le_maillon.storage.metrics as metrics_module
 from le_maillon.config import EconomyConfig, NetworkConfig, SimulatorConfig
 from le_maillon.crypto.base import BackendUnavailableError, KeyPair
 from le_maillon.crypto.fallback import SimulatedMLDSA65Backend
 from le_maillon.crypto.mldsa import PQCryptoMLDSA65Backend
-from le_maillon.domain.models import Transaction
+from le_maillon.domain.models import (
+    Block,
+    BlockHeader,
+    BlockProposal,
+    Transaction,
+)
 from le_maillon.network.committee import select_committee
 from le_maillon.network.simulator import NetworkSimulator
+from le_maillon.storage.metrics import StorageMetrics
 from le_maillon.util.clock import SimulatedClock
-from le_maillon.util.ids import compute_tx_id
+from le_maillon.util.ids import compute_tx_id, compute_transactions_root, encode_block
 
 
 def make_config(**changes) -> SimulatorConfig:
@@ -110,6 +117,92 @@ def run_task_names(run_id: str) -> set[str]:
 
 
 # --- Configuration, rôles, genèse et comité ---------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "expected_bps"),
+    [(None, 300), (1.5, 150), (2.67, 267), (0, 0), (10, 1000)],
+)
+async def test_exit_fee_pct_converts_to_exact_basis_points_before_run_creation(
+    tmp_path, value, expected_bps
+):
+    economy = EconomyConfig() if value is None else EconomyConfig(exit_fee_pct=value)
+    simulator = NetworkSimulator(
+        config=make_config(economy=economy),
+        var_root=tmp_path,
+        backend=simulated_backend(),
+    )
+    try:
+        assert simulator.ledger._exit_fee_bps == expected_bps
+        assert simulator.run_id is not None
+        assert uuid.UUID(simulator.run_id).version == 4
+        assert simulator.run_id == simulator.run_id.lower()
+        assert len(simulator.run_id) == 32
+        assert simulator.run_root is not None
+        assert simulator.run_root.resolve().parent == (tmp_path / "runs").resolve()
+    finally:
+        await simulator.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [0.001, 0.015])
+async def test_exit_fee_pct_rejects_fractional_basis_point_without_creating_run(
+    tmp_path, value
+):
+    simulator = None
+    try:
+        with pytest.raises(ValueError, match="point de base"):
+            simulator = NetworkSimulator(
+                config=make_config(economy=EconomyConfig(exit_fee_pct=value)),
+                var_root=tmp_path,
+                backend=simulated_backend(),
+            )
+    finally:
+        if simulator is not None:
+            await simulator.close()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("api", ["constructor", "configure"])
+@pytest.mark.parametrize(
+    "run_id",
+    [
+        "../../escaped",
+        "..",
+        "a/b",
+        "a\\b",
+        uuid.uuid4().hex.upper(),
+        "g" * 32,
+        uuid.uuid1().hex,
+    ],
+)
+async def test_mutated_run_id_is_revalidated_before_any_mkdir(
+    tmp_path, api, run_id
+):
+    config = make_config()
+    config.run_id = run_id
+    var_root = tmp_path / "var"
+    simulator = None
+    try:
+        with pytest.raises(ValueError, match="run_id"):
+            if api == "constructor":
+                simulator = NetworkSimulator(
+                    config=config,
+                    var_root=var_root,
+                    backend=simulated_backend(),
+                )
+            else:
+                simulator = NetworkSimulator(
+                    var_root=var_root,
+                    backend=simulated_backend(),
+                )
+                await simulator.configure(config)
+    finally:
+        if simulator is not None:
+            await simulator.close()
+    assert not var_root.exists()
 
 
 @pytest.mark.asyncio
@@ -358,6 +451,71 @@ async def test_valid_signature_with_ledger_rejection_leaves_snapshot_unchanged(
 
 
 # --- Runs, stockage atomique et annulation ----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_metrics_snapshot_reads_nonempty_archive_once_without_file_changes(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path) as simulator:
+        header = BlockHeader(
+            version=1,
+            height=0,
+            timestamp=1_700_000_000,
+            previous_hash=b"\x00" * 32,
+            state_root=b"\x03" * 32,
+            transactions_root=compute_transactions_root(()),
+        )
+        block = Block(
+            proposal=BlockProposal(
+                header=header,
+                transactions=(),
+                treasury_entries=(),
+                proof_manifest=None,
+            ),
+            prepare_votes=(),
+            commit_votes=(),
+            checkpoint=None,
+        )
+        for storage in simulator.active_storages.values():
+            storage.append_block(block)
+        simulator.archive_storage.append_block(block)
+
+        expected_active = {
+            node.node_id: StorageMetrics(
+                node.storage_path, simulator.archive_storage.directory
+            ).collect()["active"]
+            for node in simulator.nodes
+        }
+        expected_archive = StorageMetrics(
+            simulator.nodes[0].storage_path,
+            simulator.archive_storage.directory,
+        ).collect()["archive"]
+        hashes_before = tree_hashes(tmp_path)
+        archive_reads = []
+        original_iter = metrics_module.iter_archive_blocks
+
+        def counted_iter(path):
+            archive_reads.append(Path(path))
+            yield from original_iter(path)
+
+        monkeypatch.setattr(metrics_module, "iter_archive_blocks", counted_iter)
+        snapshot = simulator.metrics_snapshot()
+
+        assert archive_reads == [simulator.archive_storage.blocks_path]
+        storage = snapshot["storage"]
+        assert storage["archive"] == expected_archive
+        assert storage["active_node_bytes"] == {
+            node_id: metrics["disk_bytes"]
+            for node_id, metrics in expected_active.items()
+        }
+        assert storage["block_count"] == 5
+        assert storage["canonical_bytes"] == 5 * len(encode_block(block))
+        assert storage["active_bytes"] == sum(
+            metrics["disk_bytes"] for metrics in expected_active.values()
+        )
+        assert storage["archive_bytes"] == expected_archive["disk_bytes"]
+        assert tree_hashes(tmp_path) == hashes_before
 
 
 @pytest.mark.asyncio
