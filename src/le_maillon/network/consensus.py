@@ -96,6 +96,19 @@ class VoteResult:
     state: RoundState
 
 
+class EquivocationError(ValueError):
+    """Double signature d'un même votant sur deux cibles checkpoint."""
+
+    code = "FRAUD_DETECTED"
+
+    def __init__(
+        self, voter_id: str, target_hash: bytes | None = None
+    ) -> None:
+        self.voter_id = voter_id
+        self.target_hash = target_hash
+        super().__init__(f"équivocation détectée pour le votant {voter_id!r}")
+
+
 class _HeightState:
     """État figé d'une hauteur : propositions, verrous, votes et finalité."""
 
@@ -123,6 +136,20 @@ class _HeightState:
         self.prepared_target: bytes | None = None
         self.finalized_target: bytes | None = None
         self.checkpoint_finalized_target: bytes | None = None
+
+
+@dataclass
+class _StateSnapshot:
+    locks: dict[tuple[str, str], bytes]
+    votes: dict[tuple[str, bytes], dict[str, Vote]]
+    proposals: dict[bytes, BlockProposal]
+    proposal_order: list[bytes]
+    checkpoints: dict[bytes, Checkpoint]
+    prepared_target: bytes | None
+    finalized_target: bytes | None
+    checkpoint_finalized_target: bytes | None
+    events_len: int
+    equivocators: dict[int, set[str]]
 
 
 def _validate_committee(committee: Committee) -> None:
@@ -397,12 +424,133 @@ class ConsensusEngine:
                 raise ValueError("signature de vote embarqué invalide")
         return target
 
+    def _capture_state(self, view: _HeightState) -> _StateSnapshot:
+        return _StateSnapshot(
+            locks=dict(view.locks),
+            votes={
+                key: dict(value) for key, value in view.votes.items()
+            },
+            proposals=dict(view.proposals),
+            proposal_order=list(view.proposal_order),
+            checkpoints=dict(view.checkpoints),
+            prepared_target=view.prepared_target,
+            finalized_target=view.finalized_target,
+            checkpoint_finalized_target=view.checkpoint_finalized_target,
+            events_len=len(self._events),
+            equivocators={
+                height: set(voters)
+                for height, voters in self._equivocators_by_height.items()
+            },
+        )
+
+    def _restore_state(
+        self, view: _HeightState, snapshot: _StateSnapshot
+    ) -> None:
+        view.locks.clear()
+        view.locks.update(snapshot.locks)
+        view.votes.clear()
+        view.votes.update(snapshot.votes)
+        view.proposals.clear()
+        view.proposals.update(snapshot.proposals)
+        view.proposal_order.clear()
+        view.proposal_order.extend(snapshot.proposal_order)
+        view.checkpoints.clear()
+        view.checkpoints.update(snapshot.checkpoints)
+        view.prepared_target = snapshot.prepared_target
+        view.finalized_target = snapshot.finalized_target
+        view.checkpoint_finalized_target = snapshot.checkpoint_finalized_target
+        del self._events[snapshot.events_len :]
+        self._equivocators_by_height.clear()
+        self._equivocators_by_height.update(snapshot.equivocators)
+
+    def _checkpoint_conflict(
+        self,
+        view: _HeightState,
+        target: bytes,
+        votes: Iterable[Vote],
+    ) -> str | None:
+        for vote in votes:
+            previous_target = view.locks.get(("checkpoint", vote.voter_id))
+            if previous_target is not None and previous_target != target:
+                return vote.voter_id
+        return None
+
+    def _checkpoint_has_new_mutation(
+        self,
+        view: _HeightState,
+        target: bytes,
+        checkpoint: Checkpoint | None,
+        votes: Iterable[Vote],
+    ) -> bool:
+        if checkpoint is not None and target not in view.checkpoints:
+            return True
+        return any(
+            view.locks.get(("checkpoint", vote.voter_id)) is None
+            for vote in votes
+        )
+
+    def _record_checkpoint_fraud(
+        self, view: _HeightState, voter_id: str
+    ) -> None:
+        self._equivocators_by_height.setdefault(view.height, set()).add(
+            voter_id
+        )
+        self._events.append("FRAUD_DETECTED")
+
+    def _register_checkpoint_vote(
+        self, view: _HeightState, vote: Vote, target: bytes
+    ) -> bool:
+        """Enregistre un vote dans le registre commun, une seule fois."""
+        lock_key = ("checkpoint", vote.voter_id)
+        voters = view.votes.setdefault(("checkpoint", target), {})
+        if vote.voter_id in voters:
+            view.locks.setdefault(lock_key, target)
+            return False
+        view.locks[lock_key] = target
+        voters[vote.voter_id] = vote
+        return True
+
+    def _finalize_checkpoint_if_quorum(
+        self, view: _HeightState, target: bytes
+    ) -> str | None:
+        count = len(view.votes.get(("checkpoint", target), {}))
+        if (
+            count >= view.quorum
+            and view.checkpoint_finalized_target is None
+        ):
+            view.checkpoint_finalized_target = target
+            self._events.append("CHECKPOINT_FINALIZED")
+            return "CHECKPOINT_FINALIZED"
+        return None
+
     def propose_checkpoint(self, checkpoint: Checkpoint) -> bytes:
         target = self._validate_checkpoint(checkpoint)
         view = self._view
-        if target not in view.checkpoints:
-            view.checkpoints[target] = checkpoint
-        return target
+        embedded_votes = checkpoint.votes
+        conflict = self._checkpoint_conflict(view, target, embedded_votes)
+        if conflict is not None:
+            self._record_checkpoint_fraud(view, conflict)
+            raise EquivocationError(conflict, target)
+        if (
+            view.checkpoint_finalized_target is not None
+            and view.checkpoint_finalized_target != target
+            and self._checkpoint_has_new_mutation(
+                view, target, checkpoint, embedded_votes
+            )
+        ):
+            raise ValueError("un autre checkpoint est déjà finalisé")
+
+        snapshot = self._capture_state(view)
+        try:
+            if target not in view.checkpoints:
+                view.checkpoints[target] = checkpoint
+            for embedded in embedded_votes:
+                self._register_checkpoint_vote(view, embedded, target)
+            self._finalize_checkpoint_if_quorum(view, target)
+            return target
+        except Exception:
+            self._restore_state(view, snapshot)
+            raise
 
     def _reject(
         self,
@@ -418,6 +566,87 @@ class ConsensusEngine:
             reason=reason,
             state=self._round_state(view, round_name, target_hash),
         )
+
+    def _submit_checkpoint_vote(
+        self,
+        view: _HeightState,
+        vote: Vote,
+        checkpoint: Checkpoint | None,
+    ) -> VoteResult:
+        target = vote.target_hash
+        checkpoint_to_store: Checkpoint | None = None
+        embedded_votes: tuple[Vote, ...] = ()
+        if checkpoint is not None:
+            try:
+                checkpoint_hash = self._validate_checkpoint(checkpoint)
+            except (ValueError, TypeError):
+                return self._reject(
+                    view, "checkpoint", target, "checkpoint invalide"
+                )
+            if checkpoint_hash != target:
+                return self._reject(
+                    view,
+                    "checkpoint",
+                    target,
+                    "cible différente du checkpoint",
+                )
+            checkpoint_to_store = checkpoint
+            embedded_votes = checkpoint.votes
+        elif target not in view.checkpoints:
+            return self._reject(
+                view,
+                "checkpoint",
+                target,
+                "checkpoint inconnu pour la cible",
+            )
+
+        # Les votes embarqués et le vote externe sont prévalidés ensemble.
+        incoming_votes = (*embedded_votes, vote)
+        conflict = self._checkpoint_conflict(view, target, incoming_votes)
+        if conflict is not None:
+            self._record_checkpoint_fraud(view, conflict)
+            return VoteResult(
+                accepted=False,
+                counted=False,
+                event="FRAUD_DETECTED",
+                reason="équivocation: votes signés sur deux cibles",
+                state=self._round_state(view, "checkpoint", target),
+            )
+        if (
+            view.checkpoint_finalized_target is not None
+            and view.checkpoint_finalized_target != target
+            and self._checkpoint_has_new_mutation(
+                view, target, checkpoint_to_store, incoming_votes
+            )
+        ):
+            return self._reject(
+                view,
+                "checkpoint",
+                target,
+                "un autre checkpoint est déjà finalisé",
+            )
+
+        snapshot = self._capture_state(view)
+        try:
+            if (
+                checkpoint_to_store is not None
+                and target not in view.checkpoints
+            ):
+                view.checkpoints[target] = checkpoint_to_store
+            for embedded in embedded_votes:
+                self._register_checkpoint_vote(view, embedded, target)
+            counted = self._register_checkpoint_vote(view, vote, target)
+            event = self._finalize_checkpoint_if_quorum(view, target)
+            return VoteResult(
+                accepted=True,
+                counted=counted,
+                event=event,
+                reason=None,
+                state=self._round_state(view, "checkpoint", target),
+            )
+        except Exception:
+            self._restore_state(view, snapshot)
+            raise
 
     def submit_vote(
         self,
@@ -479,70 +708,48 @@ class ConsensusEngine:
                 view, round_name, fallback_target, "signature invalide"
             )
 
+        if round_name == "checkpoint":
+            return self._submit_checkpoint_vote(view, vote, checkpoint)
+
         target = vote.target_hash
         proposal_to_store: BlockProposal | None = None
-        checkpoint_to_store: Checkpoint | None = None
-        if round_name in ("prepare", "commit"):
-            if proposal is not None:
-                if not isinstance(proposal, BlockProposal):
-                    return self._reject(
-                        view, round_name, target, "proposal invalide"
-                    )
-                if not isinstance(proposal.header, BlockHeader):
-                    return self._reject(
-                        view, round_name, target, "proposal invalide"
-                    )
-                if proposal.header.height != vote.height:
-                    return self._reject(
-                        view,
-                        round_name,
-                        target,
-                        "hauteur de proposal incorrecte",
-                    )
-                try:
-                    proposal_hash = compute_block_hash(proposal)
-                except (ValueError, TypeError):
-                    return self._reject(
-                        view, round_name, target, "proposal invalide"
-                    )
-                if proposal_hash != target:
-                    return self._reject(
-                        view,
-                        round_name,
-                        target,
-                        "cible différente de la proposal",
-                    )
-                proposal_to_store = proposal
-            elif target not in view.proposals:
+        if proposal is not None:
+            if not isinstance(proposal, BlockProposal):
+                return self._reject(
+                    view, round_name, target, "proposal invalide"
+                )
+            if not isinstance(proposal.header, BlockHeader):
+                return self._reject(
+                    view, round_name, target, "proposal invalide"
+                )
+            if proposal.header.height != vote.height:
                 return self._reject(
                     view,
                     round_name,
                     target,
-                    "proposal inconnue pour la cible",
+                    "hauteur de proposal incorrecte",
                 )
-        else:
-            if checkpoint is not None:
-                try:
-                    checkpoint_hash = self._validate_checkpoint(checkpoint)
-                except (ValueError, TypeError):
-                    return self._reject(
-                        view, round_name, target, "checkpoint invalide"
-                    )
-                if checkpoint_hash != target:
-                    return self._reject(
-                        view,
-                        round_name,
-                        target,
-                        "cible différente du checkpoint",
-                    )
-                checkpoint_to_store = checkpoint
-            elif target not in view.checkpoints:
+            try:
+                proposal_hash = compute_block_hash(proposal)
+            except (ValueError, TypeError):
+                return self._reject(
+                    view, round_name, target, "proposal invalide"
+                )
+            if proposal_hash != target:
                 return self._reject(
                     view,
                     round_name,
                     target,
-                    "checkpoint inconnu pour la cible",
+                    "cible différente de la proposal",
                 )
+            proposal_to_store = proposal
+        elif target not in view.proposals:
+            return self._reject(
+                view,
+                round_name,
+                target,
+                "proposal inconnue pour la cible",
+            )
 
         # Verrou honnête par (hauteur, round, voter) : un seul target possible.
         lock_key = (round_name, vote.voter_id)
@@ -587,38 +794,13 @@ class ConsensusEngine:
                     target,
                     "commit refusé: cible non préparée",
                 )
-        else:
-            if (
-                view.checkpoint_finalized_target is not None
-                and target != view.checkpoint_finalized_target
-            ):
-                return self._reject(
-                    view,
-                    round_name,
-                    target,
-                    "un autre checkpoint est déjà finalisé",
-                )
 
         # Toutes les validations ont réussi : mutation atomique de l'état.
-        locks_before = dict(view.locks)
-        votes_before = {
-            key: dict(value) for key, value in view.votes.items()
-        }
-        proposals_before = dict(view.proposals)
-        checkpoints_before = dict(view.checkpoints)
-        prepared_before = view.prepared_target
-        finalized_before = view.finalized_target
-        checkpoint_finalized_before = view.checkpoint_finalized_target
-        events_len = len(self._events)
+        snapshot = self._capture_state(view)
         try:
             view.locks[lock_key] = target
             if proposal_to_store is not None and target not in view.proposals:
                 view.proposals[target] = proposal_to_store
-            if (
-                checkpoint_to_store is not None
-                and target not in view.checkpoints
-            ):
-                view.checkpoints[target] = checkpoint_to_store
             voters = view.votes.setdefault((round_name, target), {})
             voters[vote.voter_id] = vote
             count = len(voters)
@@ -637,14 +819,6 @@ class ConsensusEngine:
                     view.finalized_target = target
                     event = "BLOCK_FINALIZED"
                     self._events.append(event)
-            else:
-                if (
-                    count >= view.quorum
-                    and view.checkpoint_finalized_target is None
-                ):
-                    view.checkpoint_finalized_target = target
-                    event = "CHECKPOINT_FINALIZED"
-                    self._events.append(event)
             return VoteResult(
                 accepted=True,
                 counted=True,
@@ -653,18 +827,7 @@ class ConsensusEngine:
                 state=self._round_state(view, round_name, target),
             )
         except Exception:
-            view.locks.clear()
-            view.locks.update(locks_before)
-            view.votes.clear()
-            view.votes.update(votes_before)
-            view.proposals.clear()
-            view.proposals.update(proposals_before)
-            view.checkpoints.clear()
-            view.checkpoints.update(checkpoints_before)
-            view.prepared_target = prepared_before
-            view.finalized_target = finalized_before
-            view.checkpoint_finalized_target = checkpoint_finalized_before
-            del self._events[events_len:]
+            self._restore_state(view, snapshot)
             raise
 
     def _append_finalized_block(
@@ -720,6 +883,7 @@ class ConsensusEngine:
 
 __all__ = [
     "ConsensusEngine",
+    "EquivocationError",
     "RoundState",
     "VoteResult",
     "sign_vote",
