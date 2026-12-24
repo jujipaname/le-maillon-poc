@@ -426,3 +426,122 @@ def test_archive_files_do_not_contain_secret_key(tmp_path):
         payload = (directory / name).read_bytes()
         assert keypair.secret_key not in payload
         assert b"secret" not in payload.lower()
+
+
+def test_append_rolls_back_frame_on_index_insert_failure(tmp_path):
+    directory = tmp_path / "archive"
+    chain = make_chain(3)
+    with ArchiveStorage(directory) as archive:
+        archive.append_block(chain[0])
+        raw_before = (directory / "blocks.bin").read_bytes()
+        index_before = [
+            tuple(row)
+            for row in archive._conn.execute(
+                "SELECT height, offset, length, block_hash FROM blocks ORDER BY height"
+            )
+        ]
+        archive._conn.execute(
+            """
+            CREATE TRIGGER fail_block_insert
+            BEFORE INSERT ON blocks
+            WHEN NEW.height = 1
+            BEGIN
+                SELECT RAISE(ABORT, 'injected index insert failure');
+            END;
+            """
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            archive.append_block(chain[1])
+
+        assert (directory / "blocks.bin").read_bytes() == raw_before
+        assert list(archive.iter_blocks()) == [chain[0]]
+        with pytest.raises(KeyError):
+            archive.read_block(1)
+        assert [
+            tuple(row)
+            for row in archive._conn.execute(
+                "SELECT height, offset, length, block_hash FROM blocks ORDER BY height"
+            )
+        ] == index_before
+
+        archive._conn.execute("DROP TRIGGER fail_block_insert")
+        archive.append_block(chain[1])
+        assert list(archive.iter_blocks()) == list(chain[:2])
+        assert archive.read_block(1) == chain[1]
+        assert len((directory / "blocks.bin").read_bytes()) == len(raw_before) + (
+            FRAME_OVERHEAD + len(encode_block(chain[1]))
+        )
+
+
+def test_append_truncates_partial_frame_and_fsyncs_on_write_error(
+    tmp_path, monkeypatch
+):
+    directory = tmp_path / "archive"
+    chain = make_chain(2)
+    with ArchiveStorage(directory) as archive:
+        archive.append_block(chain[0])
+        raw_before = (directory / "blocks.bin").read_bytes()
+        real_open = open
+        real_fsync = archive_module.os.fsync
+        fsync_calls: list[int] = []
+
+        class PartialWriteFailure(OSError):
+            pass
+
+        class PartialWriteHandle:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self._inner.close()
+                return False
+
+            def seek(self, *args):
+                return self._inner.seek(*args)
+
+            def tell(self):
+                return self._inner.tell()
+
+            def flush(self):
+                self._inner.flush()
+
+            def truncate(self, *args):
+                return self._inner.truncate(*args)
+
+            def fileno(self):
+                return self._inner.fileno()
+
+            def write(self, data):
+                self._inner.write(data[: max(1, len(data) // 2)])
+                self._inner.flush()
+                raise PartialWriteFailure("injected partial frame write")
+
+        def fsync_spy(fd: int) -> None:
+            fsync_calls.append(fd)
+            real_fsync(fd)
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            handle = real_open(file, mode, *args, **kwargs)
+            if Path(file) == directory / "blocks.bin" and mode in ("ab", "r+b"):
+                return PartialWriteHandle(handle)
+            return handle
+
+        monkeypatch.setattr(archive_module.os, "fsync", fsync_spy)
+        monkeypatch.setattr(archive_module, "open", fake_open, raising=False)
+        fsync_calls.clear()
+        with pytest.raises(PartialWriteFailure):
+            archive.append_block(chain[1])
+
+        assert (directory / "blocks.bin").read_bytes() == raw_before
+        assert len(fsync_calls) >= 1
+        assert list(archive.iter_blocks()) == [chain[0]]
+        with pytest.raises(KeyError):
+            archive.read_block(1)
+
+        monkeypatch.setattr(archive_module, "open", real_open, raising=False)
+        archive.append_block(chain[1])
+        assert list(archive.iter_blocks()) == list(chain)
+        assert archive.read_block(1) == chain[1]

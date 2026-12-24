@@ -1,15 +1,19 @@
-"""Mesures disque et compteurs canoniques/crypto depuis les objets relus."""
+"""Mesures disque et compteurs canoniques/crypto en lecture strictement seule."""
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 from le_maillon.crypto.hashing import HASH_BYTES
 from le_maillon.domain.models import PUBLIC_KEY_BYTES, SIGNATURE_BYTES, Block
-from le_maillon.storage.active_node import ActiveNodeStorage
-from le_maillon.storage.archive import ArchiveStorage, FRAME_OVERHEAD_BYTES
-from le_maillon.util.ids import encode_block
+from le_maillon.storage.archive import (
+    ArchiveIntegrityError,
+    FRAME_OVERHEAD_BYTES,
+    iter_archive_blocks,
+)
+from le_maillon.util.ids import decode_block, encode_block
 
 VOTE_CRYPTO_BYTES = HASH_BYTES + PUBLIC_KEY_BYTES + SIGNATURE_BYTES
 TX_CRYPTO_BYTES = PUBLIC_KEY_BYTES + SIGNATURE_BYTES
@@ -40,11 +44,17 @@ def block_crypto_raw_bytes(block: Block) -> int:
 
 def _file_size(path: Path) -> int:
     try:
-        if path.is_file():
-            return path.stat().st_size
-    except OSError:
+        return path.stat().st_size
+    except FileNotFoundError:
         return 0
-    return 0
+
+
+def _path_exists(path: Path) -> bool:
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _sqlite_file_paths(path: Path) -> tuple[Path, ...]:
@@ -55,6 +65,33 @@ def _sqlite_file_paths(path: Path) -> tuple[Path, ...]:
     )
 
 
+def _blob_bytes(value: object) -> bytes:
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    if isinstance(value, bytes):
+        return value
+    raise ValueError("BLOB canonique attendu")
+
+
+def _read_active_blocks(db_path: Path) -> list[Block]:
+    """Relit les blocs actifs via une connexion SQLite URI strictement RO."""
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, isolation_level=None)
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        rows = connection.execute(
+            "SELECT key, value FROM meta WHERE key LIKE 'block:%'"
+        ).fetchall()
+    finally:
+        connection.close()
+    ordered: list[tuple[int, bytes]] = []
+    for key, value in rows:
+        height = int(key[len("block:") :])
+        ordered.append((height, _blob_bytes(value)))
+    ordered.sort(key=lambda item: item[0])
+    return [decode_block(value) for _, value in ordered]
+
+
 class StorageMetrics:
     """Collecte les métriques réelles du stockage actif et de l'archive."""
 
@@ -62,10 +99,16 @@ class StorageMetrics:
         self.active_db = active_db
         self.archive_dir = Path(archive_dir)
 
-    def _active_paths(self) -> tuple[Path, ...]:
+    def _active_db_path(self) -> Path | None:
         if str(self.active_db) == ":memory:":
+            return None
+        return Path(self.active_db)
+
+    def _active_paths(self) -> tuple[Path, ...]:
+        path = self._active_db_path()
+        if path is None:
             return ()
-        return _sqlite_file_paths(Path(self.active_db))
+        return _sqlite_file_paths(path)
 
     def _archive_paths(self) -> tuple[Path, ...]:
         return (
@@ -74,16 +117,34 @@ class StorageMetrics:
         )
 
     def collect(self) -> dict[str, Any]:
-        active_store = ActiveNodeStorage(self.active_db)
-        try:
-            active_blocks = list(active_store.iter_blocks())
-        finally:
-            active_store.close()
-        archive_store = ArchiveStorage(self.archive_dir)
-        try:
-            archive_blocks = list(archive_store.iter_blocks())
-        finally:
-            archive_store.close()
+        active_db = self._active_db_path()
+        active_files = self._active_paths()
+        archive_blocks_path = self.archive_dir / "blocks.bin"
+        archive_index_path = self.archive_dir / "index.db"
+        archive_files = (
+            archive_blocks_path,
+            *_sqlite_file_paths(archive_index_path),
+        )
+
+        active_sizes = {path: _file_size(path) for path in active_files}
+        archive_sizes = {path: _file_size(path) for path in archive_files}
+        active_exists = active_db is not None and _path_exists(active_db)
+        blocks_exists = _path_exists(archive_blocks_path)
+        index_exists = _path_exists(archive_index_path)
+
+        active_blocks = (
+            _read_active_blocks(active_db) if active_exists else []
+        )
+        if blocks_exists != index_exists:
+            raise ArchiveIntegrityError(
+                "archive incohérente : blocks.bin et index.db doivent être "
+                "présents ensemble"
+            )
+        archive_blocks = (
+            list(iter_archive_blocks(archive_blocks_path))
+            if blocks_exists
+            else []
+        )
 
         active_canonical = sum(
             len(encode_block(block)) for block in active_blocks
@@ -98,10 +159,8 @@ class StorageMetrics:
             block_crypto_raw_bytes(block) for block in archive_blocks
         )
 
-        active_files = self._active_paths()
-        archive_files = self._archive_paths()
-        active_disk = sum(_file_size(path) for path in active_files)
-        archive_disk = sum(_file_size(path) for path in archive_files)
+        active_disk = sum(active_sizes.values())
+        archive_disk = sum(archive_sizes.values())
         archive_frame_overhead = (
             FRAME_OVERHEAD_BYTES * len(archive_blocks)
         )

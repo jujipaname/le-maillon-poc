@@ -383,7 +383,11 @@ def test_block_proposal_codec_explicit_layout_and_roundtrip():
     assert encode_block_proposal(decoded) == encoded
     assert len(decoded.header.canonical_payload()) == 105
     assert len(decoded.transactions[0].public_key) == 1952
-    assert len(decoded.transactions[0].signature) == 3309
+    # La proposition seule ne porte pas la signature : placeholder documenté.
+    assert decoded.transactions[0].signature == b"\x00" * 3309
+    assert decoded.transactions[0].tx_id == blake3_digest(
+        decoded.transactions[0].canonical_payload()
+    ).hex()
 
     bad_payloads = [
         encoded + b"\x00",
@@ -449,6 +453,7 @@ def test_block_codec_full_roundtrip_explicit_layout_signatures_and_rejections():
     assert len(block.proposal.header.canonical_payload()) == 105
     decoded = decode_block(encoded)
     assert decoded == block
+    # Seul decode_block restitue les signatures originales via les enveloppes.
     assert (
         decoded.proposal.transactions[0].signature
         == block.proposal.transactions[0].signature

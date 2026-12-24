@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,9 @@ from le_maillon.domain.models import (
     TreasuryEntry,
     Vote,
 )
+from le_maillon.storage import metrics as metrics_module
 from le_maillon.storage.active_node import ActiveNodeStorage
-from le_maillon.storage.archive import ArchiveStorage
+from le_maillon.storage.archive import ArchiveIntegrityError, ArchiveStorage
 from le_maillon.storage.metrics import StorageMetrics
 from le_maillon.util.ids import (
     compute_block_hash,
@@ -245,6 +247,139 @@ def _sqlite_files(path: Path) -> list[Path]:
 
 def _expected_disk_bytes(paths: list[Path]) -> int:
     return sum(path.stat().st_size for path in paths if path.is_file())
+
+
+def _snapshot_files(root: Path) -> dict[str, tuple[int, str]]:
+    return {
+        str(path.relative_to(root)): (
+            path.stat().st_size,
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_collect_missing_paths_creates_nothing_and_reports_zero(tmp_path):
+    db_path = tmp_path / "missing" / "node.db"
+    archive_dir = tmp_path / "missing_archive"
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+
+    metrics = StorageMetrics(db_path, archive_dir).collect()
+
+    after = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+    assert after == before == []
+    assert not db_path.exists()
+    assert not db_path.parent.exists()
+    assert not archive_dir.exists()
+    assert metrics == {
+        "block_count": 0,
+        "canonical_bytes": 0,
+        "crypto_raw_bytes": 0,
+        "disk_bytes": 0,
+        "container_overhead_bytes": 0,
+        "archive_frame_overhead_bytes": 0,
+        "active": {
+            "block_count": 0,
+            "canonical_bytes": 0,
+            "crypto_raw_bytes": 0,
+            "disk_bytes": 0,
+            "container_overhead_bytes": 0,
+        },
+        "archive": {
+            "block_count": 0,
+            "canonical_bytes": 0,
+            "crypto_raw_bytes": 0,
+            "disk_bytes": 0,
+            "container_overhead_bytes": 0,
+            "archive_frame_overhead_bytes": 0,
+        },
+    }
+
+
+def test_collect_existing_storages_is_strictly_read_only(tmp_path):
+    chain = make_chain(2)
+    db_path = tmp_path / "node.db"
+    archive_dir = tmp_path / "archive"
+    with ActiveNodeStorage(db_path) as active:
+        for block in chain:
+            active.append_block(block)
+    with ArchiveStorage(archive_dir) as archive:
+        for block in chain:
+            archive.append_block(block)
+    files_before = _snapshot_files(tmp_path)
+    dirs_before = sorted(
+        str(path.relative_to(tmp_path))
+        for path in tmp_path.rglob("*")
+        if path.is_dir()
+    )
+
+    metrics = StorageMetrics(db_path, archive_dir).collect()
+
+    assert _snapshot_files(tmp_path) == files_before
+    assert (
+        sorted(
+            str(path.relative_to(tmp_path))
+            for path in tmp_path.rglob("*")
+            if path.is_dir()
+        )
+        == dirs_before
+    )
+    assert metrics["block_count"] == 4
+    assert metrics["active"]["canonical_bytes"] > 0
+    assert metrics["archive"]["canonical_bytes"] > 0
+
+
+def test_collect_rejects_archive_with_only_blocks_file(tmp_path):
+    db_path = tmp_path / "missing" / "node.db"
+    archive_dir = tmp_path / "archive"
+    archive_dir.mkdir()
+    blocks_path = archive_dir / "blocks.bin"
+    blocks_path.write_bytes(b"")
+    before = _snapshot_files(tmp_path)
+
+    with pytest.raises(ArchiveIntegrityError):
+        StorageMetrics(db_path, archive_dir).collect()
+
+    assert _snapshot_files(tmp_path) == before
+    assert not (archive_dir / "index.db").exists()
+    assert not db_path.exists()
+
+
+def test_collect_rejects_archive_with_only_index_file(tmp_path):
+    db_path = tmp_path / "missing" / "node.db"
+    archive_dir = tmp_path / "archive"
+    archive_dir.mkdir()
+    index_path = archive_dir / "index.db"
+    index_path.write_bytes(b"")
+    before = _snapshot_files(tmp_path)
+
+    with pytest.raises(ArchiveIntegrityError):
+        StorageMetrics(db_path, archive_dir).collect()
+
+    assert _snapshot_files(tmp_path) == before
+    assert not (archive_dir / "blocks.bin").exists()
+    assert not db_path.exists()
+
+
+def test_file_size_returns_zero_only_for_missing_and_propagates_permission_error(
+    tmp_path, monkeypatch
+):
+    missing = tmp_path / "missing.db"
+    assert metrics_module._file_size(missing) == 0
+
+    path = tmp_path / "node.db"
+    path.write_bytes(b"x")
+    original_stat = Path.stat
+
+    def denied(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("denied")
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied)
+    with pytest.raises(PermissionError):
+        metrics_module._file_size(path)
 
 
 def test_collect_exact_formula_disk_stat_and_duplication(tmp_path):

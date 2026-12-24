@@ -33,6 +33,62 @@ class ArchiveIntegrityError(ValueError):
     """Trame d'archive invalide : magie, longueur, hash, hauteur ou chaînage."""
 
 
+def iter_archive_blocks(blocks_path: str | Path) -> Iterator[Block]:
+    """Parcourt séquentiellement les trames de ``blocks.bin`` sans index.
+
+    N'ouvre que le fichier binaire en lecture et ne crée ni répertoire ni
+    index. Vérifie chaque trame, les hauteurs contiguës depuis 0 et le
+    chaînage des hashes.
+    """
+    path = Path(blocks_path)
+    expected_height = 0
+    expected_previous = b"\x00" * 32
+    with open(path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        position = 0
+        while position < size:
+            if size - position < 8:
+                raise ArchiveIntegrityError("troncature d'en-tête de trame")
+            handle.seek(position)
+            frame_header = handle.read(8)
+            if len(frame_header) != 8:
+                raise ArchiveIntegrityError("troncature d'en-tête de trame")
+            magic = frame_header[:4]
+            length_bytes = frame_header[4:8]
+            if magic != ARCHIVE_MAGIC:
+                raise ArchiveIntegrityError("magie de trame invalide")
+            length = struct.unpack(">I", length_bytes)[0]
+            frame_length = FRAME_OVERHEAD_BYTES + length
+            if position + frame_length > size:
+                raise ArchiveIntegrityError("troncature de trame")
+            body = handle.read(length + 32)
+            if len(body) != length + 32:
+                raise ArchiveIntegrityError("troncature de trame")
+            canonical = body[:length]
+            digest = body[length:]
+            expected_digest = blake3_digest(magic + length_bytes + canonical)
+            if not hmac.compare_digest(digest, expected_digest):
+                raise ArchiveIntegrityError("hash de trame invalide")
+            try:
+                block = decode_block(canonical)
+            except ValueError as exc:
+                raise ArchiveIntegrityError("bloc canonique invalide") from exc
+            height = block.proposal.header.height
+            if height != expected_height:
+                raise ArchiveIntegrityError(
+                    "hauteur hors séquence: "
+                    f"attendu {expected_height}, reçu {height}"
+                )
+            if block.proposal.header.previous_hash != expected_previous:
+                raise ArchiveIntegrityError(
+                    f"chaînage invalide à la hauteur {height}"
+                )
+            expected_previous = compute_block_hash(block.proposal)
+            expected_height += 1
+            position += frame_length
+            yield block
+
+
 class ArchiveStorage:
     """Répertoire ``blocks.bin`` + ``index.db`` pour l'historique intégral."""
 
@@ -89,24 +145,44 @@ class ArchiveStorage:
         digest = blake3_digest(frame_header + canonical)
         frame = frame_header + canonical + digest
 
-        with open(self.blocks_path, "ab") as handle:
+        with open(self.blocks_path, "r+b") as handle:
+            handle.seek(0, os.SEEK_END)
             offset = handle.tell()
-            handle.write(frame)
-            handle.flush()
-            os.fsync(handle.fileno())
+            try:
+                handle.write(frame)
+                handle.flush()
+                os.fsync(handle.fileno())
 
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                "INSERT INTO blocks (height, offset, length, block_hash) "
-                "VALUES (?, ?, ?, ?)",
-                (height, offset, length, block_hash),
-            )
-            conn.execute("COMMIT")
-        except Exception:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO blocks (height, offset, length, block_hash) "
+                    "VALUES (?, ?, ?, ?)",
+                    (height, offset, length, block_hash),
+                )
+                conn.execute("COMMIT")
+            except Exception as exc:
+                rollback_errors: list[Exception] = []
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except Exception as rollback_exc:
+                    rollback_errors.append(rollback_exc)
+                try:
+                    handle.seek(offset)
+                    handle.truncate()
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                except Exception as physical_exc:
+                    rollback_errors.append(physical_exc)
+                if rollback_errors:
+                    details = "; ".join(
+                        repr(error) for error in rollback_errors
+                    )
+                    raise ArchiveIntegrityError(
+                        "échec du rollback de l'archive après "
+                        f"{exc!r}: {details}"
+                    ) from exc
+                raise
 
     def read_block(self, height: int) -> Block:
         """Relit une trame via l'index et vérifie toute son intégrité."""
@@ -161,52 +237,8 @@ class ArchiveStorage:
 
     def iter_blocks(self) -> Iterator[Block]:
         """Parcourt les trames depuis 0 sans faire confiance à l'index."""
-        expected_height = 0
-        expected_previous = b"\x00" * 32
-        with open(self.blocks_path, "rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
-            position = 0
-            while position < size:
-                if size - position < 8:
-                    raise ArchiveIntegrityError("troncature d'en-tête de trame")
-                handle.seek(position)
-                frame_header = handle.read(8)
-                if len(frame_header) != 8:
-                    raise ArchiveIntegrityError("troncature d'en-tête de trame")
-                magic = frame_header[:4]
-                length_bytes = frame_header[4:8]
-                if magic != ARCHIVE_MAGIC:
-                    raise ArchiveIntegrityError("magie de trame invalide")
-                length = struct.unpack(">I", length_bytes)[0]
-                frame_length = FRAME_OVERHEAD_BYTES + length
-                if position + frame_length > size:
-                    raise ArchiveIntegrityError("troncature de trame")
-                body = handle.read(length + 32)
-                if len(body) != length + 32:
-                    raise ArchiveIntegrityError("troncature de trame")
-                canonical = body[:length]
-                digest = body[length:]
-                expected_digest = blake3_digest(magic + length_bytes + canonical)
-                if not hmac.compare_digest(digest, expected_digest):
-                    raise ArchiveIntegrityError("hash de trame invalide")
-                try:
-                    block = decode_block(canonical)
-                except ValueError as exc:
-                    raise ArchiveIntegrityError("bloc canonique invalide") from exc
-                height = block.proposal.header.height
-                if height != expected_height:
-                    raise ArchiveIntegrityError(
-                        "hauteur hors séquence: "
-                        f"attendu {expected_height}, reçu {height}"
-                    )
-                if block.proposal.header.previous_hash != expected_previous:
-                    raise ArchiveIntegrityError(
-                        f"chaînage invalide à la hauteur {height}"
-                    )
-                expected_previous = compute_block_hash(block.proposal)
-                expected_height += 1
-                position += frame_length
-                yield block
+        self._require_conn()
+        yield from iter_archive_blocks(self.blocks_path)
 
     def close(self) -> None:
         if self._conn is not None:
