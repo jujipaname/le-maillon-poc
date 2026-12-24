@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from le_maillon.crypto.merkle import MerkleProof
 
 from le_maillon.domain.serialization import (
     encode_array,
@@ -316,8 +319,8 @@ class RoundState:
 class LightProof:
     header: BlockHeader
     target_tx: Transaction
-    tx_merkle_proof: tuple[bytes, ...]
-    state_merkle_proof: tuple[bytes, ...]
+    tx_merkle_proof: MerkleProof
+    state_merkle_proof: MerkleProof
 
 
 @dataclass(frozen=True)
