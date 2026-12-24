@@ -167,6 +167,9 @@ class Ledger:
             ):
                 raise LedgerError("reconversion exige merchant → trésorerie")
 
+        if tx.type != "mint" and tx.sender == tx.recipient:
+            raise LedgerError("auto-paiement refusé")
+
         amount = _require_int(tx.amount, "amount")
         if amount <= 0 or amount > INT64_MAX:
             raise LedgerError("montant strictement positif i64 attendu")

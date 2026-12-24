@@ -386,6 +386,23 @@ def test_b2c_before_unlock_is_accepted_and_keeps_tranche_metadata(ledger, clock)
     assert_conservation(ledger)
 
 
+def test_b2b_self_payment_is_refused_atomically(ledger, clock):
+    ledger.apply(
+        mint_tx(clock, tx_id="mint-bob-self", recipient="bob", amount=100, nonce=1),
+        block_height=0,
+    )
+    tx = make_tx(
+        tx_id="b2b-self",
+        tx_type="B2B",
+        sender="bob",
+        recipient="bob",
+        amount=40,
+        created_at_ms=clock.now_ms(),
+        nonce=1,
+    )
+    rejected_without_change(ledger, tx, block_height=1)
+
+
 def test_b2b_before_unlock_indexes_volume_for_recipient(ledger, clock):
     ledger.apply(
         mint_tx(clock, tx_id="mint-bob", recipient="bob", amount=9_000_000, nonce=1,
