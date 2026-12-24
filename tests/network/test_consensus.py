@@ -1202,9 +1202,11 @@ def test_concurrent_checkpoints_only_one_finalizes(crypto_env):
     duplicate_b = engine.submit_vote(
         make_vote(crypto_env, members[2], 0, "checkpoint", target_b)
     )
-    assert duplicate_b.accepted is True
+    assert duplicate_b.accepted is False
     assert duplicate_b.counted is False
+    assert duplicate_b.event is None
     assert engine.state(0, "checkpoint", target_b).valid_votes == 1
+    assert engine.drain_events() == []
 
 
 def test_storage_failure_preserves_queued_events_and_rolls_back_new_proposal(
@@ -1328,6 +1330,80 @@ def checkpoint_with_votes(crypto_env, proposal: BlockProposal, voters):
         for voter in voters
     )
     return make_checkpoint(proposal, votes=votes), target
+
+
+class _StrSubclass(str):
+    pass
+
+
+class _UnhashableStrSubclass(str):
+    __hash__ = None
+
+
+class _BytesSubclass(bytes):
+    pass
+
+
+class _UnhashableBytesSubclass(bytes):
+    __hash__ = None
+
+
+class _IntSubclass(int):
+    pass
+
+
+MALFORMED_VOTE_CASES = (
+    "voter-str-subclass",
+    "voter-unhashable-str",
+    "voter-empty",
+    "height-bool",
+    "height-int-subclass",
+    "round-invalid",
+    "round-str-subclass",
+    "target-bytes-subclass",
+    "target-unhashable-bytes",
+    "target-short",
+    "public-key-short",
+    "public-key-bytes-subclass",
+    "signature-short",
+    "signature-bytes-subclass",
+    "non-vote",
+)
+
+
+def make_malformed_vote(crypto_env, voter_id: str, target: bytes, case: str):
+    valid = make_vote(crypto_env, voter_id, 0, "checkpoint", target)
+    if case == "voter-str-subclass":
+        return replace(valid, voter_id=_StrSubclass(voter_id))
+    if case == "voter-unhashable-str":
+        return replace(valid, voter_id=_UnhashableStrSubclass(voter_id))
+    if case == "voter-empty":
+        return replace(valid, voter_id="")
+    if case == "height-bool":
+        return replace(valid, height=False)
+    if case == "height-int-subclass":
+        return replace(valid, height=_IntSubclass(0))
+    if case == "round-invalid":
+        return replace(valid, round="bogus")
+    if case == "round-str-subclass":
+        return replace(valid, round=_StrSubclass("checkpoint"))
+    if case == "target-bytes-subclass":
+        return replace(valid, target_hash=_BytesSubclass(target))
+    if case == "target-unhashable-bytes":
+        return replace(valid, target_hash=_UnhashableBytesSubclass(target))
+    if case == "target-short":
+        return replace(valid, target_hash=target[:-1])
+    if case == "public-key-short":
+        return replace(valid, public_key=valid.public_key[:-1])
+    if case == "public-key-bytes-subclass":
+        return replace(valid, public_key=_BytesSubclass(valid.public_key))
+    if case == "signature-short":
+        return replace(valid, signature=valid.signature[:-1])
+    if case == "signature-bytes-subclass":
+        return replace(valid, signature=_BytesSubclass(valid.signature))
+    if case == "non-vote":
+        return object()
+    raise AssertionError(f"cas inconnu: {case}")
 
 
 @pytest.mark.parametrize("entry", ["propose", "submit"])
@@ -1833,6 +1909,214 @@ def test_submit_checkpoint_embedded_votes_are_rolled_back_on_error(
     assert engine.state(0, "checkpoint", target).valid_votes == 0
     assert engine._view.locks == {}
     assert engine._view.votes == {}
+    assert engine.drain_events() == []
+
+
+@pytest.mark.parametrize("entry", ["propose", "submit"])
+def test_finalized_a_rejects_previously_memorized_empty_b(
+    crypto_env, entry
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal_a = make_proposal(height=0, timestamp=131)
+    proposal_b = make_proposal(height=0, timestamp=132)
+    checkpoint_a = make_checkpoint(proposal_a)
+    checkpoint_b = make_checkpoint(proposal_b)
+    target_a = checkpoint_target(checkpoint_a)
+    target_b = checkpoint_target(checkpoint_b)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    assert engine.propose_checkpoint(checkpoint_a) == target_a
+    assert engine.propose_checkpoint(checkpoint_b) == target_b
+    for voter in members[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target_a)
+        ).counted
+    assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]
+    checkpoints_before = dict(engine._view.checkpoints)
+    locks_before = dict(engine._view.locks)
+    votes_before = {
+        key: dict(value) for key, value in engine._view.votes.items()
+    }
+
+    if entry == "propose":
+        with pytest.raises(ValueError):
+            engine.propose_checkpoint(checkpoint_b)
+    else:
+        result = engine.submit_vote(
+            make_vote(crypto_env, members[3], 0, "checkpoint", target_b),
+            checkpoint=checkpoint_b,
+        )
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+
+    assert engine._view.checkpoints == checkpoints_before
+    assert engine._view.locks == locks_before
+    assert engine._view.votes == votes_before
+    assert engine.state(0, "checkpoint", target_b).valid_votes == 0
+    assert engine.drain_events() == []
+
+
+@pytest.mark.parametrize("entry", ["propose", "submit"])
+def test_finality_guard_precedes_voter_conflict_for_b(crypto_env, entry):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    voter = members[0]
+    proposal_a = make_proposal(height=0, timestamp=141)
+    proposal_b = make_proposal(height=0, timestamp=142)
+    checkpoint_a = make_checkpoint(proposal_a)
+    checkpoint_b = make_checkpoint(proposal_b)
+    target_a = checkpoint_target(checkpoint_a)
+    target_b = checkpoint_target(checkpoint_b)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    assert engine.propose_checkpoint(checkpoint_a) == target_a
+    assert engine.propose_checkpoint(checkpoint_b) == target_b
+    for member in members[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, member, 0, "checkpoint", target_a)
+        ).counted
+    assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]
+    checkpoint_b_conflict, _ = checkpoint_with_votes(
+        crypto_env, proposal_b, (voter,)
+    )
+    checkpoints_before = dict(engine._view.checkpoints)
+    locks_before = dict(engine._view.locks)
+    votes_before = {
+        key: dict(value) for key, value in engine._view.votes.items()
+    }
+
+    if entry == "propose":
+        with pytest.raises(ValueError) as caught:
+            engine.propose_checkpoint(checkpoint_b_conflict)
+        assert not isinstance(caught.value, consensus_module.EquivocationError)
+    else:
+        result = engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target_b),
+            checkpoint=checkpoint_b_conflict,
+        )
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+
+    assert engine._view.checkpoints == checkpoints_before
+    assert engine._view.locks == locks_before
+    assert engine._view.votes == votes_before
+    assert engine.state(0, "checkpoint", target_a).equivocators == ()
+    assert engine.state(0, "checkpoint", target_b).equivocators == ()
+    assert engine.drain_events() == []
+
+
+def test_finalized_a_duplicate_remains_idempotent(crypto_env):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal = make_proposal(height=0)
+    checkpoint = make_checkpoint(proposal)
+    target = checkpoint_target(checkpoint)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    assert engine.propose_checkpoint(checkpoint) == target
+    for voter in members[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "checkpoint", target)
+        ).counted
+    assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]
+    before = engine.state(0, "checkpoint", target)
+
+    duplicate = engine.submit_vote(
+        make_vote(crypto_env, members[0], 0, "checkpoint", target)
+    )
+
+    assert duplicate.accepted is True
+    assert duplicate.counted is False
+    assert duplicate.event is None
+    assert engine.state(0, "checkpoint", target) == before
+    assert engine.drain_events() == []
+
+
+@pytest.mark.parametrize("case", MALFORMED_VOTE_CASES)
+def test_malformed_external_vote_types_return_safe_rejection(crypto_env, case):
+    backend, _ = crypto_env
+    committee = make_committee()
+    voter = committee.member_ids[0]
+    proposal = make_proposal(height=0)
+    checkpoint = make_checkpoint(proposal)
+    target = checkpoint_target(checkpoint)
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+    assert engine.propose_checkpoint(checkpoint) == target
+    malformed = make_malformed_vote(crypto_env, voter, target, case)
+    checkpoints_before = dict(engine._view.checkpoints)
+    locks_before = dict(engine._view.locks)
+    votes_before = {
+        key: dict(value) for key, value in engine._view.votes.items()
+    }
+
+    result = engine.submit_vote(malformed, checkpoint=checkpoint)
+
+    assert isinstance(result, VoteResult)
+    assert result.accepted is False
+    assert result.counted is False
+    assert result.event is None
+    assert result.state.round == "prepare"
+    expected_target = (
+        malformed.target_hash
+        if type(malformed) is Vote
+        and type(malformed.target_hash) is bytes
+        and len(malformed.target_hash) == 32
+        else b"\x00" * 32
+    )
+    assert result.state.target_hash == expected_target
+    assert engine._view.checkpoints == checkpoints_before
+    assert engine._view.locks == locks_before
+    assert engine._view.votes == votes_before
+    assert engine.drain_events() == []
+
+
+@pytest.mark.parametrize("entry", ["propose", "submit"])
+@pytest.mark.parametrize("case", MALFORMED_VOTE_CASES)
+def test_malformed_embedded_vote_types_are_rejected_without_mutation(
+    crypto_env, entry, case
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal = make_proposal(height=0)
+    base = make_checkpoint(proposal)
+    target = checkpoint_target(base)
+    malformed = make_malformed_vote(crypto_env, members[1], target, case)
+    checkpoint = make_checkpoint(proposal, votes=(malformed,))
+    engine = ConsensusEngine(
+        committee, backend, member_keys=make_member_keys(crypto_env)
+    )
+
+    if entry == "propose":
+        with pytest.raises(ValueError):
+            engine.propose_checkpoint(checkpoint)
+    else:
+        result = engine.submit_vote(
+            make_vote(crypto_env, members[0], 0, "checkpoint", target),
+            checkpoint=checkpoint,
+        )
+        assert result.accepted is False
+        assert result.counted is False
+        assert result.event is None
+
+    assert target not in engine._view.checkpoints
+    assert engine._view.locks == {}
+    assert engine._view.votes == {}
+    assert engine.state(0, "checkpoint", target).valid_votes == 0
     assert engine.drain_events() == []
 
 

@@ -109,6 +109,34 @@ class EquivocationError(ValueError):
         super().__init__(f"équivocation détectée pour le votant {voter_id!r}")
 
 
+def _validate_vote_fields(vote: object, height: int) -> Vote:
+    """Valide les types exacts d'un vote avant toute utilisation métier."""
+    if not isinstance(vote, Vote):
+        raise ValueError("Vote attendu")
+    if type(vote.voter_id) is not str or not vote.voter_id:
+        raise ValueError("voter_id de vote invalide")
+    if type(vote.height) is not int or vote.height != height:
+        raise ValueError("hauteur de vote incorrecte")
+    if type(vote.round) is not str or vote.round not in VALID_ROUNDS:
+        raise ValueError("tour de vote invalide")
+    if (
+        type(vote.target_hash) is not bytes
+        or len(vote.target_hash) != HASH_BYTES
+    ):
+        raise ValueError("cible de vote invalide")
+    if (
+        type(vote.public_key) is not bytes
+        or len(vote.public_key) != PUBLIC_KEY_BYTES
+    ):
+        raise ValueError("clé publique de vote invalide")
+    if (
+        type(vote.signature) is not bytes
+        or len(vote.signature) != SIGNATURE_BYTES
+    ):
+        raise ValueError("signature de vote invalide")
+    return vote
+
+
 class _HeightState:
     """État figé d'une hauteur : propositions, verrous, votes et finalité."""
 
@@ -378,37 +406,20 @@ class ConsensusEngine:
 
         seen_voters: set[str] = set()
         for embedded in checkpoint.votes:
-            if not isinstance(embedded, Vote):
-                raise ValueError("vote embarqué de checkpoint invalide")
-            if type(embedded.height) is not int or embedded.height != height:
-                raise ValueError("hauteur de vote embarqué incorrecte")
+            _validate_vote_fields(embedded, height)
             if embedded.round != "checkpoint":
                 raise ValueError("round de vote embarqué incorrect")
-            if (
-                type(embedded.target_hash) is not bytes
-                or len(embedded.target_hash) != HASH_BYTES
-                or embedded.target_hash != target
-            ):
+            if embedded.target_hash != target:
                 raise ValueError("cible de vote embarqué incorrecte")
             voter_id = embedded.voter_id
-            if (
-                not isinstance(voter_id, str)
-                or voter_id not in self.committee.member_ids
-            ):
+            if voter_id not in self.committee.member_ids:
                 raise ValueError("votant embarqué non membre du comité")
             if voter_id in seen_voters:
                 raise ValueError("votant dupliqué dans les votes embarqués")
             seen_voters.add(voter_id)
             expected_key = self._member_keys[voter_id]
-            if type(embedded.public_key) is not bytes or not hmac.compare_digest(
-                embedded.public_key, expected_key
-            ):
+            if not hmac.compare_digest(embedded.public_key, expected_key):
                 raise ValueError("clé publique de vote embarqué invalide")
-            if (
-                type(embedded.signature) is not bytes
-                or len(embedded.signature) != SIGNATURE_BYTES
-            ):
-                raise ValueError("signature de vote embarqué invalide")
             try:
                 payload = vote_signing_payload(embedded)
                 signature_valid = self._backend.verify(
@@ -475,20 +486,6 @@ class ConsensusEngine:
                 return vote.voter_id
         return None
 
-    def _checkpoint_has_new_mutation(
-        self,
-        view: _HeightState,
-        target: bytes,
-        checkpoint: Checkpoint | None,
-        votes: Iterable[Vote],
-    ) -> bool:
-        if checkpoint is not None and target not in view.checkpoints:
-            return True
-        return any(
-            view.locks.get(("checkpoint", vote.voter_id)) is None
-            for vote in votes
-        )
-
     def _record_checkpoint_fraud(
         self, view: _HeightState, voter_id: str
     ) -> None:
@@ -527,18 +524,15 @@ class ConsensusEngine:
         target = self._validate_checkpoint(checkpoint)
         view = self._view
         embedded_votes = checkpoint.votes
+        if (
+            view.checkpoint_finalized_target is not None
+            and view.checkpoint_finalized_target != target
+        ):
+            raise ValueError("un autre checkpoint est déjà finalisé")
         conflict = self._checkpoint_conflict(view, target, embedded_votes)
         if conflict is not None:
             self._record_checkpoint_fraud(view, conflict)
             raise EquivocationError(conflict, target)
-        if (
-            view.checkpoint_finalized_target is not None
-            and view.checkpoint_finalized_target != target
-            and self._checkpoint_has_new_mutation(
-                view, target, checkpoint, embedded_votes
-            )
-        ):
-            raise ValueError("un autre checkpoint est déjà finalisé")
 
         snapshot = self._capture_state(view)
         try:
@@ -592,7 +586,18 @@ class ConsensusEngine:
                 )
             checkpoint_to_store = checkpoint
             embedded_votes = checkpoint.votes
-        elif target not in view.checkpoints:
+
+        if (
+            view.checkpoint_finalized_target is not None
+            and view.checkpoint_finalized_target != target
+        ):
+            return self._reject(
+                view,
+                "checkpoint",
+                target,
+                "un autre checkpoint est déjà finalisé",
+            )
+        if checkpoint is None and target not in view.checkpoints:
             return self._reject(
                 view,
                 "checkpoint",
@@ -611,19 +616,6 @@ class ConsensusEngine:
                 event="FRAUD_DETECTED",
                 reason="équivocation: votes signés sur deux cibles",
                 state=self._round_state(view, "checkpoint", target),
-            )
-        if (
-            view.checkpoint_finalized_target is not None
-            and view.checkpoint_finalized_target != target
-            and self._checkpoint_has_new_mutation(
-                view, target, checkpoint_to_store, incoming_votes
-            )
-        ):
-            return self._reject(
-                view,
-                "checkpoint",
-                target,
-                "un autre checkpoint est déjà finalisé",
             )
 
         snapshot = self._capture_state(view)
@@ -656,25 +648,18 @@ class ConsensusEngine:
         checkpoint: Checkpoint | None = None,
     ) -> VoteResult:
         view = self._view
-        if not isinstance(vote, Vote):
-            return VoteResult(
-                accepted=False,
-                counted=False,
-                event=None,
-                reason="Vote attendu",
-                state=self._round_state(view, "prepare", b"\x00" * HASH_BYTES),
-            )
-        round_name = vote.round
         fallback_target = (
             vote.target_hash
-            if type(vote.target_hash) is bytes
+            if isinstance(vote, Vote)
+            and type(vote.target_hash) is bytes
             and len(vote.target_hash) == HASH_BYTES
             else b"\x00" * HASH_BYTES
         )
-        if round_name not in VALID_ROUNDS:
-            return self._reject(
-                view, "prepare", fallback_target, "tour de vote invalide"
-            )
+        try:
+            vote = _validate_vote_fields(vote, self.committee.height)
+        except (TypeError, ValueError) as exc:
+            return self._reject(view, "prepare", fallback_target, str(exc))
+        round_name = vote.round
         if vote.voter_id not in self.committee.member_ids:
             return self._reject(
                 view,
@@ -683,18 +668,12 @@ class ConsensusEngine:
                 "voter non membre du comité figé",
             )
         expected_key = self._member_keys[vote.voter_id]
-        if type(vote.public_key) is not bytes or not hmac.compare_digest(
-            vote.public_key, expected_key
-        ):
+        if not hmac.compare_digest(vote.public_key, expected_key):
             return self._reject(
                 view,
                 round_name,
                 fallback_target,
                 "clé publique non enregistrée pour ce votant",
-            )
-        if vote.height != self.committee.height:
-            return self._reject(
-                view, round_name, fallback_target, "hauteur incorrecte"
             )
         try:
             payload = vote_signing_payload(vote)
