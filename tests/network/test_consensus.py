@@ -2197,3 +2197,118 @@ def test_checkpoint_foreign_key_is_simple_rejection_without_quorum_or_fraud(
         ).counted
     assert engine.state(0, "checkpoint", target).finalized is True
     assert engine.drain_events() == ["CHECKPOINT_FINALIZED"]
+
+
+# --- Correctif A/1 / I3 : cohérence state root dans les deux ordres ----------
+
+
+def make_state_root_mismatch_checkpoint(crypto_env, proposal, voters):
+    checkpoint = replace(
+        make_checkpoint(proposal), state_root=b"\x88" * 32
+    )
+    target = checkpoint_target(checkpoint)
+    votes = tuple(
+        make_vote(crypto_env, voter, 0, "checkpoint", target)
+        for voter in voters
+    )
+    return replace(checkpoint, votes=votes), target
+
+
+@pytest.mark.parametrize("order", ["proposal-first", "checkpoint-first"])
+def test_a1_i3_state_root_mismatch_is_rejected_in_both_orders_without_mutation(
+    crypto_env, tmp_path, order
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    proposal_hash = compute_block_hash(proposal)
+    checkpoint, checkpoint_hash = make_state_root_mismatch_checkpoint(
+        crypto_env, proposal, committee.member_ids[: committee.quorum]
+    )
+    assert checkpoint.block_hash == proposal_hash
+    assert checkpoint.state_root != proposal.header.state_root
+    with ActiveNodeStorage(tmp_path / "node.db") as storage:
+        engine = ConsensusEngine(
+            committee,
+            backend,
+            storage,
+            member_keys=make_member_keys(crypto_env),
+        )
+        if order == "proposal-first":
+            assert engine.propose(committee.proposer_id, proposal) == proposal_hash
+        else:
+            assert engine.propose_checkpoint(checkpoint) == checkpoint_hash
+        engine.drain_events()
+        before = engine._capture_state(engine._view)
+        events_before = list(engine._events)
+
+        with pytest.raises(ValueError, match="state_root"):
+            if order == "proposal-first":
+                engine.propose_checkpoint(checkpoint)
+            else:
+                engine.propose(committee.proposer_id, proposal)
+
+        assert engine._capture_state(engine._view) == before
+        assert engine._events == events_before
+        if order == "proposal-first":
+            assert checkpoint_hash not in engine._view.checkpoints
+            assert proposal_hash in engine._view.proposals
+        else:
+            assert proposal_hash not in engine._view.proposals
+            assert checkpoint_hash in engine._view.checkpoints
+        assert not storage.has_block(0)
+        assert engine.drain_events() == []
+        assert "BLOCK_FINALIZED" not in events_before
+
+
+def test_a1_i3_final_commit_rechecks_state_root_and_rolls_back_everything(
+    crypto_env, tmp_path
+):
+    backend, _ = crypto_env
+    committee = make_committee()
+    members = list(committee.member_ids)
+    proposal = make_proposal(height=0)
+    proposal_hash = compute_block_hash(proposal)
+    checkpoint, checkpoint_hash = make_state_root_mismatch_checkpoint(
+        crypto_env, proposal, members[: committee.quorum]
+    )
+    with ActiveNodeStorage(tmp_path / "node.db") as storage:
+        engine = ConsensusEngine(
+            committee,
+            backend,
+            storage,
+            member_keys=make_member_keys(crypto_env),
+        )
+        engine.propose(committee.proposer_id, proposal)
+        for voter in members[: committee.quorum]:
+            assert engine.submit_vote(
+                make_vote(crypto_env, voter, 0, "prepare", proposal_hash)
+            ).accepted
+        # Injection directe pour tester la garde de défense en profondeur de
+        # _append_finalized_block, indépendamment des gardes des entrées publiques.
+        engine._view.checkpoints[checkpoint_hash] = checkpoint
+        engine._view.checkpoint_finalized_target = checkpoint_hash
+        for voter in members[: committee.quorum - 1]:
+            assert engine.submit_vote(
+                make_vote(crypto_env, voter, 0, "commit", proposal_hash)
+            ).accepted
+        engine.drain_events()
+        before = engine._capture_state(engine._view)
+        events_before = list(engine._events)
+
+        with pytest.raises(ValueError, match="state_root"):
+            engine.submit_vote(
+                make_vote(
+                    crypto_env,
+                    members[committee.quorum - 1],
+                    0,
+                    "commit",
+                    proposal_hash,
+                )
+            )
+
+        assert engine._capture_state(engine._view) == before
+        assert engine._events == events_before
+        assert not storage.has_block(0)
+        assert engine.drain_events() == []
+        assert "BLOCK_FINALIZED" not in events_before

@@ -119,6 +119,9 @@ def build_chain(
     requested_size: int = 4,
     node_ids: tuple[str, ...] = NODE_IDS,
     equivocation_height: int | None = None,
+    checkpoint_equivocation_height: int | None = None,
+    additional_checkpoint_heights: tuple[int, ...] = (),
+    double_reconversion_height: int | None = None,
     allow_halted: bool = False,
 ) -> ChainFixture:
     """Construit exactement genèse 0 + 30 blocs de deux transactions signées."""
@@ -241,6 +244,9 @@ def build_chain(
             created_at_ms=created_at_ms,
         )
         ledger.apply(mint, block_height=height)
+        reconversion_nonce = (
+            height * 1000 if double_reconversion_height is not None else height
+        )
         reconversion = signed_transaction(
             backend,
             account_keypairs["merchant-demo"],
@@ -248,13 +254,36 @@ def build_chain(
             sender="merchant-demo",
             recipient="association-demo",
             amount=100,
-            nonce=height,
+            nonce=reconversion_nonce,
             created_at_ms=created_at_ms,
             fee_amount=3,
             net_amount=97,
         )
-        effect = ledger.apply(reconversion, block_height=height)
+        effects = [ledger.apply(reconversion, block_height=height)]
         transactions = (mint, reconversion)
+        if height == double_reconversion_height:
+            second_reconversion = None
+            for attempt in range(999):
+                candidate = signed_transaction(
+                    backend,
+                    account_keypairs["merchant-demo"],
+                    tx_type="reconversion",
+                    sender="merchant-demo",
+                    recipient="association-demo",
+                    amount=100,
+                    nonce=reconversion_nonce + 1 + attempt,
+                    created_at_ms=created_at_ms,
+                    fee_amount=3,
+                    net_amount=97,
+                )
+                if candidate.tx_id < reconversion.tx_id:
+                    second_reconversion = candidate
+                    break
+            assert second_reconversion is not None
+            effects.append(
+                ledger.apply(second_reconversion, block_height=height)
+            )
+            transactions = (mint, reconversion, second_reconversion)
         header = BlockHeader(
             version=1,
             height=height,
@@ -266,7 +295,11 @@ def build_chain(
         proposal = BlockProposal(
             header=header,
             transactions=transactions,
-            treasury_entries=effect.treasury_entries,
+            treasury_entries=tuple(
+                entry
+                for effect in effects
+                for entry in effect.treasury_entries
+            ),
             proof_manifest=None,
         )
         block_hash = compute_block_hash(proposal)
@@ -312,11 +345,11 @@ def build_chain(
             for voter in committee.member_ids
         )
         checkpoint = None
-        if height in CHECKPOINT_HEIGHTS:
+        if height in CHECKPOINT_HEIGHTS or height in additional_checkpoint_heights:
             checkpoint_target = compute_checkpoint_target_hash(
                 height, block_hash, header.state_root
             )
-            checkpoint_votes = tuple(
+            checkpoint_votes = [
                 sign_vote(
                     backend,
                     validator_keypairs[voter],
@@ -326,12 +359,31 @@ def build_chain(
                     voter,
                 )
                 for voter in committee.member_ids[: committee.quorum]
-            )
+            ]
+            if height == checkpoint_equivocation_height:
+                equivocator = committee.member_ids[0]
+                alternate_target = (
+                    bytes([checkpoint_target[0] ^ 0xFF])
+                    + checkpoint_target[1:]
+                )
+                checkpoint_votes.append(
+                    sign_vote(
+                        backend,
+                        validator_keypairs[equivocator],
+                        height,
+                        "checkpoint",
+                        alternate_target,
+                        equivocator,
+                    )
+                )
+                equivocators[height] = equivocators.get(
+                    height, frozenset()
+                ) | frozenset({equivocator})
             checkpoint = Checkpoint(
                 height=height,
                 block_hash=block_hash,
                 state_root=header.state_root,
-                votes=checkpoint_votes,
+                votes=tuple(checkpoint_votes),
             )
         blocks.append(
             Block(
@@ -568,21 +620,44 @@ def test_exact_fixture_prune_quorum_vacuum_measures_and_archive(
 def test_negative_purge_height_is_explicit_and_deletes_nothing(
     tmp_path, environments
 ):
+    """M1/A1 : un no-op négatif ne écrit, ne journalise ni n'émet rien."""
     fixture = environments["fallback"]
     with ActiveNodeStorage(tmp_path / "node.db") as storage:
         populate_storage(storage, fixture)
         storage.retention_blocks = 40
+        engine = ConsensusEngine(
+            fixture.committees[30],
+            fixture.backend,
+            storage,
+            member_keys={
+                node_id: keypair.public_key
+                for node_id, keypair in fixture.validator_keypairs.items()
+            },
+            node_ids=NODE_IDS,
+            requested_size=4,
+        )
+        engine.drain_events()
         before = logical_snapshot(storage, fixture.ledger)
-        result = storage.prune_through_checkpoint(30)
+        statements: list[str] = []
+        conn = storage._require_conn()
+        conn.set_trace_callback(statements.append)
+        result = engine.prune_through_checkpoint(30)
+        conn.set_trace_callback(None)
         assert result.purged_through_height == -10
         assert result.removed_transactions == 0
         assert result.removed_votes == 0
         assert result.removed_bytes == 0
+        assert result.prune_log_id is None
         assert result.disk_bytes_after == result.disk_bytes_before
         assert logical_snapshot(storage, fixture.ledger) == before
-        assert storage._require_conn().execute(
-            "SELECT COUNT(*) FROM prune_log"
-        ).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM prune_log").fetchone()[0] == 0
+        assert not any(
+            statement.lstrip().upper().startswith(("DELETE", "VACUUM"))
+            or "PRUNE_LOG" in statement.upper()
+            and statement.lstrip().upper().startswith(("INSERT", "UPDATE"))
+            for statement in statements
+        )
+        assert engine.drain_events() == []
 
 
 @pytest.mark.parametrize(
@@ -810,6 +885,9 @@ def build_simulator_fixture(
     *,
     ledger: Ledger | None = None,
     equivocation_height: int | None = None,
+    checkpoint_equivocation_height: int | None = None,
+    additional_checkpoint_heights: tuple[int, ...] = (),
+    double_reconversion_height: int | None = None,
 ) -> ChainFixture:
     return build_chain(
         mode,
@@ -821,7 +899,13 @@ def build_simulator_fixture(
         requested_size=simulator.config.network.committee_size,
         node_ids=tuple(simulator.active_storages),
         equivocation_height=equivocation_height,
-        allow_halted=equivocation_height is not None,
+        checkpoint_equivocation_height=checkpoint_equivocation_height,
+        additional_checkpoint_heights=additional_checkpoint_heights,
+        double_reconversion_height=double_reconversion_height,
+        allow_halted=(
+            equivocation_height is not None
+            or checkpoint_equivocation_height is not None
+        ),
     )
 
 
@@ -1169,3 +1253,445 @@ async def test_resync_equivocation_recomputes_next_committee_or_halts(
                 old_snapshot,
                 archive_hashes,
             )
+
+
+# --- Correctif A/1 : régressions I1 à I6 et M1 -------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("node_count", "succeeds"), [(5, True), (4, False)])
+async def test_a1_i1_checkpoint_equivocation_replays_canonical_quorum_and_excludes(
+    tmp_path, node_count, succeeds
+):
+    async with running_simulator(
+        tmp_path, "fallback", node_count=node_count
+    ) as simulator:
+        height = 5
+        fixture = build_simulator_fixture(
+            simulator,
+            "fallback",
+            checkpoint_equivocation_height=height,
+        )
+        append_archive_fixture(simulator, fixture)
+        target = "rpi-02"
+        old_storage = simulator.active_storages[target]
+        old_ledger = simulator.ledger_for(target)
+        old_engine = simulator.consensus_for(target)
+        old_snapshot = logical_snapshot(old_storage, old_ledger)
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+        equivocator = next(iter(fixture.equivocators[height]))
+        proof = fixture.blocks[height].checkpoint
+        assert proof is not None
+        canonical_target = compute_checkpoint_target_hash(
+            height, proof.block_hash, proof.state_root
+        )
+        assert len(
+            {vote.voter_id for vote in proof.votes if vote.target_hash == canonical_target}
+        ) == fixture.committees[height].quorum
+        assert any(
+            vote.voter_id == equivocator and vote.target_hash != canonical_target
+            for vote in proof.votes
+        )
+
+        if succeeds:
+            result = await simulator.resync_from_archive(target)
+            assert result.restored_blocks == 31
+            assert result.checkpoint_height == 30
+            new_storage = simulator.active_storages[target]
+            next_members = json.loads(
+                new_storage._require_conn()
+                .execute(
+                    "SELECT member_ids FROM committees WHERE height = ?",
+                    (height + 1,),
+                )
+                .fetchone()[0]
+            )
+            assert equivocator not in next_members
+            assert tuple(next_members) == fixture.committees[height + 1].member_ids
+            preserved = new_storage.read_checkpoint(height)
+            assert preserved == proof
+            assert len({vote.target_hash for vote in preserved.votes}) == 2
+            assert new_storage._require_conn().execute(
+                "SELECT COUNT(*) FROM votes "
+                "WHERE block_height = ? AND round = 'checkpoint'",
+                (height,),
+            ).fetchone()[0] == len(proof.votes)
+            assert file_hashes(archive_paths) == archive_hashes
+            assert_no_resync_temporary(simulator, target)
+        else:
+            with pytest.raises(ValueError, match="éligibles|minimum|halt"):
+                await simulator.resync_from_archive(target)
+            assert_failed_resync_preserves_node(
+                simulator,
+                target,
+                old_storage,
+                old_ledger,
+                old_engine,
+                old_snapshot,
+                archive_hashes,
+            )
+
+
+@pytest.mark.asyncio
+async def test_a1_i1_prune_counts_only_canonical_target_and_preserves_proofs(
+    tmp_path,
+):
+    async with running_simulator(tmp_path, "fallback", node_count=5) as simulator:
+        height = 30
+        fixture = build_simulator_fixture(
+            simulator,
+            "fallback",
+            checkpoint_equivocation_height=height,
+        )
+        with ActiveNodeStorage(tmp_path / "prune.db") as storage:
+            populate_storage(storage, fixture)
+            proof = storage.read_checkpoint(height)
+            canonical_target = compute_checkpoint_target_hash(
+                height, proof.block_hash, proof.state_root
+            )
+            committee = fixture.committees[height]
+            canonical_voters = {
+                vote.voter_id
+                for vote in proof.votes
+                if vote.target_hash == canonical_target
+            }
+            assert len(canonical_voters) == committee.quorum
+            assert len(proof.votes) == committee.quorum + 1
+            assert len({vote.target_hash for vote in proof.votes}) == 2
+            proof_rows_before = storage._require_conn().execute(
+                "SELECT payload FROM votes "
+                "WHERE block_height = ? AND round = 'checkpoint' "
+                "ORDER BY payload",
+                (height,),
+            ).fetchall()
+            engine = ConsensusEngine(
+                committee,
+                fixture.backend,
+                storage,
+                member_keys={
+                    node_id: keypair.public_key
+                    for node_id, keypair in fixture.validator_keypairs.items()
+                },
+                node_ids=fixture.node_ids,
+                requested_size=simulator.config.network.committee_size,
+            )
+            engine.drain_events()
+
+            result = engine.prune_through_checkpoint(height)
+
+            assert result.purged_through_height == 10
+            assert result.prune_log_id is not None
+            assert engine.drain_events() == ["PRUNING_COMPLETED"]
+            assert storage.read_checkpoint(height) == proof
+            assert storage.read_block(height).checkpoint == proof
+            assert storage._require_conn().execute(
+                "SELECT payload FROM votes "
+                "WHERE block_height = ? AND round = 'checkpoint' "
+                "ORDER BY payload",
+                (height,),
+            ).fetchall() == proof_rows_before
+
+
+@pytest.mark.asyncio
+async def test_a1_i2_replay_sorts_treasury_entries_without_losing_multiplicity(
+    tmp_path,
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(
+            simulator, "fallback", double_reconversion_height=1
+        )
+        created = fixture.blocks[1].proposal.treasury_entries
+        assert len(created) == 2
+        first, second = created
+        assert second.entry_id < first.entry_id
+        append_archive_fixture(simulator, fixture)
+        archived = list(simulator.archive_storage.iter_blocks())[1]
+        canonical = archived.proposal.treasury_entries
+        assert tuple(entry.entry_id for entry in canonical) == (
+            second.entry_id,
+            first.entry_id,
+        )
+        assert len(canonical) == len(created) == 2
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+
+        result = await simulator.resync_from_archive("rpi-02")
+
+        assert result.restored_blocks == 31
+        assert result.restored_transactions == 61
+        assert result.state_root == fixture.ledger.state_root()
+        assert file_hashes(archive_paths) == archive_hashes
+        assert_no_resync_temporary(simulator, "rpi-02")
+
+
+@pytest.mark.asyncio
+async def test_a1_i5_additional_checkpoint_is_validated_and_can_be_latest(
+    tmp_path,
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(
+            simulator,
+            "fallback",
+            additional_checkpoint_heights=(1,),
+        )
+        for block in fixture.blocks[:2]:
+            simulator.archive_storage.append_block(block)
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+
+        result = await simulator.resync_from_archive("rpi-02")
+
+        assert result.restored_blocks == 2
+        assert result.checkpoint_height == 1
+        assert result.purged_through_height == -19
+        assert (result.active_window_start, result.active_window_end) == (0, 1)
+        assert simulator.active_storages["rpi-02"].read_checkpoint(1) == (
+            fixture.blocks[1].checkpoint
+        )
+        assert file_hashes(archive_paths) == archive_hashes
+        assert_no_resync_temporary(simulator, "rpi-02")
+
+
+@pytest.mark.asyncio
+async def test_a1_i5_required_checkpoint_absent_is_still_rejected(tmp_path):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(simulator, "fallback")
+
+        def remove_required(block: Block) -> Block:
+            if block.proposal.header.height == 5:
+                return replace(block, checkpoint=None)
+            return block
+
+        append_archive_fixture(simulator, fixture, remove_required)
+        target = "rpi-02"
+        old_storage = simulator.active_storages[target]
+        old_ledger = simulator.ledger_for(target)
+        old_engine = simulator.consensus_for(target)
+        old_snapshot = logical_snapshot(old_storage, old_ledger)
+        archive_hashes = file_hashes(
+            (
+                simulator.archive_storage.blocks_path,
+                simulator.archive_storage.index_path,
+            )
+        )
+        with pytest.raises(ValueError, match="checkpoint requis"):
+            await simulator.resync_from_archive(target)
+        assert_failed_resync_preserves_node(
+            simulator,
+            target,
+            old_storage,
+            old_ledger,
+            old_engine,
+            old_snapshot,
+            archive_hashes,
+        )
+
+
+def test_a1_i3_append_block_rejects_checkpoint_state_root_without_persistence(
+    tmp_path, environments
+):
+    fixture = environments["fallback"]
+    source = fixture.blocks[5]
+    checkpoint = source.checkpoint
+    assert checkpoint is not None
+    inconsistent = replace(
+        source,
+        checkpoint=replace(checkpoint, state_root=b"\x88" * 32),
+    )
+    with ActiveNodeStorage(tmp_path / "node.db") as storage:
+        with pytest.raises(ValueError, match="state_root"):
+            storage.append_block(inconsistent)
+        assert not storage.has_block(5)
+        conn = storage._require_conn()
+        assert conn.execute("SELECT COUNT(*) FROM headers").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM checkpoints").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_a1_i4_post_commit_backup_cleanup_error_is_structured_warning(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(simulator, "fallback")
+        append_archive_fixture(simulator, fixture)
+        target = "rpi-02"
+        old_storage = simulator.active_storages[target]
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+        real_unlink_exact = simulator_module._unlink_exact
+
+        def fail_backup_cleanup(paths):
+            paths = tuple(paths)
+            if any(
+                ".resync-backup-" in path.name and path.exists()
+                for path in paths
+            ):
+                raise OSError("injected backup cleanup failure")
+            return real_unlink_exact(paths)
+
+        monkeypatch.setattr(
+            simulator_module, "_unlink_exact", fail_backup_cleanup
+        )
+
+        result = await simulator.resync_from_archive(target)
+
+        assert result.node_id == target
+        new_storage = simulator.active_storages[target]
+        assert new_storage is not old_storage
+        assert new_storage.read_header(30).height == 30
+        assert simulator.ledger_for(target).state_root() == result.state_root
+        assert simulator._run is not None and simulator._run.accepting
+        assert len(simulator.cleanup_warnings) == 1
+        warning = simulator.cleanup_warnings[0]
+        assert warning.run_id == simulator.run_id
+        assert isinstance(warning.error, OSError)
+        assert "injected backup cleanup failure" in str(warning.error)
+        assert file_hashes(archive_paths) == archive_hashes
+        node_directory = new_storage.path.parent
+        names = {path.name for path in node_directory.iterdir()}
+        assert new_storage.path.name in names
+        assert any(".resync-backup-" in name for name in names)
+        assert not any(
+            name.startswith(f".{target}.resync-")
+            and ".resync-backup-" not in name
+            for name in names
+        )
+        acceptance = await simulator.submit_transaction(
+            signed_transaction(
+                simulator.backend,
+                simulator.account_keypairs["association-demo"],
+                tx_type="mint",
+                sender="association-demo",
+                recipient="merchant-demo",
+                amount=1000,
+                nonce=31,
+                created_at_ms=simulator.clock.now_ms(),
+            ),
+            node_id=target,
+            block_height=31,
+        )
+        assert acceptance.status == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_a1_i4_cleanup_error_during_successful_restore_preserves_original(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(simulator, "fallback")
+        append_archive_fixture(simulator, fixture)
+        target = "rpi-02"
+        old_storage = simulator.active_storages[target]
+        old_ledger = simulator.ledger_for(target)
+        old_engine = simulator.consensus_for(target)
+        old_snapshot = logical_snapshot(old_storage, old_ledger)
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+        real_replace = simulator_module.os.replace
+        calls = []
+
+        def fail_second_replace(source, destination):
+            calls.append((Path(source), Path(destination)))
+            if len(calls) == 2:
+                raise OSError("injected original swap failure")
+            return real_replace(source, destination)
+
+        def fail_cleanup(paths):
+            raise OSError("injected restoration cleanup failure")
+
+        monkeypatch.setattr(simulator_module.os, "replace", fail_second_replace)
+        monkeypatch.setattr(simulator_module, "_unlink_exact", fail_cleanup)
+
+        with pytest.raises(OSError, match="injected original swap failure") as caught:
+            await simulator.resync_from_archive(target)
+
+        context = "\n".join(
+            [str(caught.value), *getattr(caught.value, "__notes__", [])]
+        )
+        assert "nettoyage" in context
+        assert "injected restoration cleanup failure" in context
+        assert len(calls) == 3
+        assert simulator.active_storages[target] is old_storage
+        assert simulator.ledger_for(target) is old_ledger
+        assert simulator.consensus_for(target) is old_engine
+        assert logical_snapshot(old_storage, old_ledger) == old_snapshot
+        assert simulator._run is not None and simulator._run.accepting
+        assert file_hashes(archive_paths) == archive_hashes
+
+
+@pytest.mark.asyncio
+async def test_a1_i6_failed_reopen_keeps_run_suspended_and_real_artifacts(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(simulator, "fallback")
+        append_archive_fixture(simulator, fixture)
+        target = "rpi-02"
+        old_storage = simulator.active_storages[target]
+        active_path = old_storage.path
+        assert active_path is not None
+        old_active_hash = hashlib.sha256(active_path.read_bytes()).hexdigest()
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+        real_replace = simulator_module.os.replace
+        calls = []
+
+        def fail_second_replace(source, destination):
+            calls.append((Path(source), Path(destination)))
+            if len(calls) == 2:
+                raise OSError("injected original swap failure")
+            return real_replace(source, destination)
+
+        def fail_reopen():
+            raise OSError("injected old storage reopen failure")
+
+        cleanup_calls = []
+
+        def fail_cleanup(paths):
+            cleanup_calls.append(tuple(paths))
+            raise OSError("injected cleanup must not mask restoration")
+
+        monkeypatch.setattr(simulator_module.os, "replace", fail_second_replace)
+        monkeypatch.setattr(old_storage, "reopen", fail_reopen)
+        monkeypatch.setattr(simulator_module, "_unlink_exact", fail_cleanup)
+
+        with pytest.raises(RuntimeError) as caught:
+            await simulator.resync_from_archive(target)
+
+        assert len(calls) == 3
+        backup_path = calls[0][1]
+        temporary_path = calls[1][0]
+        message = str(caught.value)
+        assert "injected original swap failure" in message
+        assert "injected old storage reopen failure" in message
+        assert f"active_path={active_path} exists=True" in message
+        assert f"temporary_path={temporary_path} exists=True" in message
+        assert f"backup_path={backup_path} exists=False" in message
+        assert active_path.exists()
+        assert temporary_path.exists()
+        assert not backup_path.exists()
+        assert hashlib.sha256(active_path.read_bytes()).hexdigest() == old_active_hash
+        assert cleanup_calls == []
+        assert simulator._run is not None and not simulator._run.accepting
+        assert simulator.active_storages[target] is old_storage
+        assert old_storage._conn is None
+        assert file_hashes(archive_paths) == archive_hashes

@@ -184,6 +184,14 @@ class ActiveNodeStorage:
         canonical = encode_block(block)
         height = block.proposal.header.height
         block_hash = compute_block_hash(block.proposal)
+        checkpoint = block.checkpoint
+        if checkpoint is not None:
+            if checkpoint.height != height:
+                raise ValueError("hauteur du checkpoint incohérente avec le bloc")
+            if checkpoint.block_hash != block_hash:
+                raise ValueError("block_hash du checkpoint incohérent avec le bloc")
+            if checkpoint.state_root != block.proposal.header.state_root:
+                raise ValueError("state_root du checkpoint incohérent avec le bloc")
         header_bytes = block.proposal.header.canonical_payload()
         if len(header_bytes) != HEADER_BYTES:
             raise ValueError("en-tête canonique de 105 octets attendu")
@@ -482,13 +490,13 @@ class ActiveNodeStorage:
 
     @staticmethod
     def _validate_checkpoint_vote_fields(
-        vote: Vote, height: int, target: bytes
+        vote: Vote, height: int, target: bytes | None
     ) -> None:
         if not isinstance(vote, Vote):
             raise ValueError("Vote de checkpoint attendu")
         if vote.height != height or vote.round != "checkpoint":
             raise ValueError("vote de checkpoint invalide")
-        if vote.target_hash != target:
+        if target is not None and vote.target_hash != target:
             raise ValueError("cible de vote de checkpoint incorrecte")
         # Le re-encodage strict valide aussi les longueurs et les types canoniques.
         if decode_vote(encode_vote(vote)) != vote:
@@ -533,14 +541,19 @@ class ActiveNodeStorage:
         target = compute_checkpoint_target_hash(
             height, checkpoint.block_hash, checkpoint.state_root
         )
-        seen: set[str] = set()
+        voters_by_target: dict[bytes, set[str]] = {}
         for vote in checkpoint.votes:
-            self._validate_checkpoint_vote_fields(vote, height, target)
+            # Les autres cibles sont des preuves d'équivocation conservées ;
+            # seule la cible du checkpoint stocké participe au quorum.
+            self._validate_checkpoint_vote_fields(vote, height, None)
             if vote.voter_id not in committee.member_ids:
                 raise ValueError("votant de checkpoint hors comité")
-            if vote.voter_id in seen:
-                raise ValueError("votant de checkpoint dupliqué")
-            seen.add(vote.voter_id)
+            voters = voters_by_target.setdefault(vote.target_hash, set())
+            if vote.voter_id in voters:
+                raise ValueError(
+                    "vote de checkpoint dupliqué dans une même cible"
+                )
+            voters.add(vote.voter_id)
 
         vote_rows = conn.execute(
             "SELECT block_height, round, voter_id, target_hash, payload "
@@ -562,8 +575,9 @@ class ActiveNodeStorage:
             encode_vote(vote) for vote in checkpoint.votes
         ):
             raise ValueError("votes de checkpoint distincts du checkpoint canonique")
-        if len(seen) < committee.quorum:
-            raise ValueError("quorum de checkpoint insuffisant")
+        canonical_voters = voters_by_target.get(target, set())
+        if len(canonical_voters) < committee.quorum:
+            raise ValueError("quorum de checkpoint insuffisant sur la cible canonique")
         return checkpoint, committee
 
     def prune_through_checkpoint(self, height: int) -> PruneResult:

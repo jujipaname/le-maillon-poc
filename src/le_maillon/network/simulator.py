@@ -35,6 +35,7 @@ from le_maillon.domain.models import (
     ResyncResult,
     ScenarioResult,
     Transaction,
+    TreasuryEntry,
     TxAcceptance,
     Vote,
 )
@@ -129,6 +130,15 @@ class _ReplayedArchive:
     restored_transactions: int
     checkpoint_height: int
     state_root: bytes
+
+
+def _treasury_entry_key(entry: TreasuryEntry) -> tuple[int, int, str, str]:
+    return (
+        entry.block_height,
+        entry.month_index,
+        entry.kind,
+        entry.entry_id,
+    )
 
 
 def _exact_file_hashes(paths: Iterable[Path]) -> dict[str, str | None]:
@@ -1403,15 +1413,10 @@ class NetworkSimulator:
                     raise ValueError(
                         f"quorum {round_name} insuffisant à la hauteur {height}"
                     )
-            if height_equivocators:
-                equivocators[height] = height_equivocators
-
             checkpoint = block.checkpoint
             checkpoint_required = height > 0 and height % interval == 0
-            if checkpoint_required != (checkpoint is not None):
-                raise ValueError(
-                    f"checkpoint requis/interdit à la hauteur {height}"
-                )
+            if checkpoint_required and checkpoint is None:
+                raise ValueError(f"checkpoint requis absent à la hauteur {height}")
             if checkpoint is not None:
                 if (
                     checkpoint.height != height
@@ -1422,25 +1427,44 @@ class NetworkSimulator:
                 checkpoint_target = compute_checkpoint_target_hash(
                     height, block_hash, header.state_root
                 )
-                checkpoint_voters: set[str] = set()
+                canonical_voters: set[str] = set()
+                seen_votes: set[tuple[str, bytes]] = set()
+                targets_by_voter: dict[str, set[bytes]] = {}
                 for vote in checkpoint.votes:
-                    self._validate_replay_vote(
+                    canonical_target = self._validate_replay_vote(
                         run,
                         vote,
                         height=height,
                         round_name="checkpoint",
                         committee=committee,
                         expected_target=checkpoint_target,
-                        allow_equivocation=False,
+                        allow_equivocation=True,
                     )
-                    if vote.voter_id in checkpoint_voters:
-                        raise ValueError("votant de checkpoint dupliqué")
-                    checkpoint_voters.add(vote.voter_id)
-                if len(checkpoint_voters) < committee.quorum:
+                    vote_key = (vote.voter_id, vote.target_hash)
+                    if vote_key in seen_votes:
+                        raise ValueError(
+                            "vote de checkpoint dupliqué dans une même cible"
+                        )
+                    seen_votes.add(vote_key)
+                    targets_by_voter.setdefault(vote.voter_id, set()).add(
+                        vote.target_hash
+                    )
+                    if canonical_target:
+                        canonical_voters.add(vote.voter_id)
+                for voter_id, targets in targets_by_voter.items():
+                    if len(targets) > 1:
+                        height_equivocators.add(voter_id)
+                if len(canonical_voters) < committee.quorum:
                     raise ValueError(
-                        f"quorum checkpoint insuffisant à la hauteur {height}"
+                        f"quorum checkpoint canonique insuffisant à la hauteur {height}"
                     )
-                last_checkpoint_height = height
+                last_checkpoint_height = (
+                    height
+                    if last_checkpoint_height is None
+                    else max(last_checkpoint_height, height)
+                )
+            if height_equivocators:
+                equivocators.setdefault(height, set()).update(height_equivocators)
 
             effects = []
             for transaction in proposal.transactions:
@@ -1478,11 +1502,19 @@ class NetworkSimulator:
 
             restored_transactions += len(proposal.transactions)
             replayed_entries = tuple(
-                entry
-                for effect in effects
-                for entry in effect.treasury_entries
+                sorted(
+                    (
+                        entry
+                        for effect in effects
+                        for entry in effect.treasury_entries
+                    ),
+                    key=_treasury_entry_key,
+                )
             )
-            if replayed_entries != proposal.treasury_entries:
+            archived_entries = tuple(
+                sorted(proposal.treasury_entries, key=_treasury_entry_key)
+            )
+            if replayed_entries != archived_entries:
                 raise ValueError("entrées treasury du replay incohérentes")
             if effects and effects[-1].state_root != header.state_root:
                 raise ValueError("LedgerEffect.state_root incohérent avec le header")
@@ -1621,18 +1653,22 @@ class NetworkSimulator:
                     if self._run is run:
                         run.accepting = previous_accepting
                 if cleanup_error is not None:
-                    raise RuntimeError(
-                        "échec de construction et de nettoyage de la resynchronisation"
-                    ) from exc
+                    exc.add_note(
+                        "nettoyage de la construction de la resynchronisation "
+                        f"également en échec: {cleanup_error}"
+                    )
                 raise
 
             assert temporary_path is not None
             backup_path: Path | None = None
             new_storage: ActiveNodeStorage | None = None
+            old_ledger = run.ledgers[node_id]
+            old_engine = run.consensuses[node_id]
             old_close_attempted = False
             backup_moved = False
             new_moved = False
             committed = False
+            restoration_complete = False
             try:
                 async with self._lock:
                     if self._closed or self._run is not run:
@@ -1695,6 +1731,13 @@ class NetworkSimulator:
                     virtual_node.storage = new_storage
                     committed = True
             except Exception as exc:
+                # Les objets restent sur l'ancien run pendant toute la restauration.
+                async with self._lock:
+                    if self._run is run:
+                        run.active_storages[node_id] = old_storage
+                        run.ledgers[node_id] = old_ledger
+                        run.consensuses[node_id] = old_engine
+                        virtual_node.storage = old_storage
                 try:
                     if new_storage is not None:
                         new_storage.close()
@@ -1706,22 +1749,83 @@ class NetworkSimulator:
                         backup_moved = False
                     if old_close_attempted:
                         old_storage.reopen()
+                    old_storage.disk_bytes()
+                    if (
+                        new_moved
+                        or backup_moved
+                        or not active_path.exists()
+                        or run.active_storages[node_id] is not old_storage
+                        or run.ledgers[node_id] is not old_ledger
+                        or run.consensuses[node_id] is not old_engine
+                        or virtual_node.storage is not old_storage
+                    ):
+                        raise RuntimeError(
+                            "fichier ou objets de l'ancien stockage incohérents"
+                        )
+                    # Vrai seulement après remise du fichier ET réouverture
+                    # vérifiée de l'ancien stockage avec ses objets d'origine.
+                    restoration_complete = True
                 except Exception as restoration_exc:
+                    async with self._lock:
+                        if self._run is run:
+                            run.active_storages[node_id] = old_storage
+                            run.ledgers[node_id] = old_ledger
+                            run.consensuses[node_id] = old_engine
+                            virtual_node.storage = old_storage
+                            run.accepting = False
+                    backup_exists = (
+                        backup_path is not None and backup_path.exists()
+                    )
                     raise RuntimeError(
                         "échec de resynchronisation et restauration incomplète ; "
-                        f"copie de secours conservée ({restoration_exc})"
+                        f"erreur originale: {exc} ; "
+                        f"erreur de restauration: {restoration_exc} ; "
+                        f"active_path={active_path} exists={active_path.exists()} ; "
+                        f"temporary_path={temporary_path} "
+                        f"exists={temporary_path.exists()} ; "
+                        f"backup_path={backup_path} exists={backup_exists} ; "
+                        "artefacts préservés et run suspendu"
                     ) from exc
+
+                if restoration_complete:
+                    async with self._lock:
+                        if self._run is run:
+                            run.accepting = previous_accepting
+                    cleanup_paths = [
+                        temporary_path,
+                        *_sqlite_sidecars(temporary_path),
+                    ]
+                    if backup_path is not None and not backup_moved:
+                        cleanup_paths.extend(
+                            (backup_path, *_sqlite_sidecars(backup_path))
+                        )
+                    try:
+                        _unlink_exact(cleanup_paths)
+                    except Exception as cleanup_exc:
+                        # La restauration est terminée : ne jamais remplacer
+                        # l'erreur initiale par une erreur de suppression.
+                        exc.add_note(
+                            "nettoyage après restauration également en échec: "
+                            f"{cleanup_exc}"
+                        )
                 raise
-            finally:
-                async with self._lock:
-                    if self._run is run:
-                        run.accepting = previous_accepting
-                cleanup_paths = [temporary_path, *_sqlite_sidecars(temporary_path)]
-                if backup_path is not None and (committed or not backup_moved):
-                    cleanup_paths.extend(
-                        (backup_path, *_sqlite_sidecars(backup_path))
-                    )
+
+            # Le commit est réussi : le nettoyage est au mieux et ne peut pas
+            # transformer ce succès en faux échec de resynchronisation.
+            async with self._lock:
+                if self._run is run:
+                    run.accepting = previous_accepting
+            cleanup_paths = [temporary_path, *_sqlite_sidecars(temporary_path)]
+            if committed and backup_path is not None:
+                cleanup_paths.extend(
+                    (backup_path, *_sqlite_sidecars(backup_path))
+                )
+            try:
                 _unlink_exact(cleanup_paths)
+            except Exception as cleanup_exc:
+                self._cleanup_warnings.append(
+                    RunCleanupWarning(run_id=run.run_id, error=cleanup_exc)
+                )
 
             # Les appelants réacquièrent ledger_for/consensus_for après succès.
             return result

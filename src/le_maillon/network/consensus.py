@@ -379,6 +379,14 @@ class ConsensusEngine:
         target = compute_block_hash(proposal)
         if view.proposal_order and view.proposal_order[0] != target:
             raise ValueError("proposition concurrente déjà mémorisée")
+        for checkpoint in view.checkpoints.values():
+            if (
+                checkpoint.block_hash == target
+                and checkpoint.state_root != proposal.header.state_root
+            ):
+                raise ValueError(
+                    "state_root de la proposition incohérent avec le checkpoint"
+                )
         if target not in view.proposals:
             view.proposals[target] = proposal
             view.proposal_order.append(target)
@@ -555,6 +563,14 @@ class ConsensusEngine:
             and view.checkpoint_finalized_target != target
         ):
             raise ValueError("un autre checkpoint est déjà finalisé")
+        proposal = view.proposals.get(checkpoint.block_hash)
+        if (
+            proposal is not None
+            and proposal.header.state_root != checkpoint.state_root
+        ):
+            raise ValueError(
+                "state_root du checkpoint incohérent avec la proposition"
+            )
         conflict = self._checkpoint_conflict(view, target, embedded_votes)
         if conflict is not None:
             self._record_checkpoint_fraud(view, conflict)
@@ -609,6 +625,17 @@ class ConsensusEngine:
                     "checkpoint",
                     target,
                     "cible différente du checkpoint",
+                )
+            proposal = view.proposals.get(checkpoint.block_hash)
+            if (
+                proposal is not None
+                and proposal.header.state_root != checkpoint.state_root
+            ):
+                return self._reject(
+                    view,
+                    "checkpoint",
+                    target,
+                    "state_root du checkpoint incohérent avec la proposition",
                 )
             checkpoint_to_store = checkpoint
             embedded_votes = checkpoint.votes
@@ -747,6 +774,17 @@ class ConsensusEngine:
                     target,
                     "cible différente de la proposal",
                 )
+            for existing in view.checkpoints.values():
+                if (
+                    existing.block_hash == target
+                    and existing.state_root != proposal.header.state_root
+                ):
+                    return self._reject(
+                        view,
+                        round_name,
+                        target,
+                        "state_root de la proposition incohérent avec le checkpoint",
+                    )
             proposal_to_store = proposal
         elif target not in view.proposals:
             return self._reject(
@@ -840,9 +878,31 @@ class ConsensusEngine:
         view: _HeightState,
         target: bytes,
     ) -> None:
+        proposal = view.proposals[target]
+        if compute_block_hash(proposal) != target:
+            raise ValueError("block_hash de la proposition finalisée incohérent")
+        checkpoint = None
+        checkpoint_target = view.checkpoint_finalized_target
+        if checkpoint_target is not None:
+            candidate = view.checkpoints.get(checkpoint_target)
+            if candidate is None:
+                raise ValueError("checkpoint finalisé inconnu")
+            if candidate.height != view.height or candidate.block_hash != target:
+                raise ValueError("block_hash du checkpoint finalisé incohérent")
+            if candidate.state_root != proposal.header.state_root:
+                raise ValueError(
+                    "state_root du checkpoint finalisé incohérent avec la proposition"
+                )
+            if (
+                compute_checkpoint_target_hash(
+                    view.height, candidate.block_hash, candidate.state_root
+                )
+                != checkpoint_target
+            ):
+                raise ValueError("cible du checkpoint finalisé incohérente")
+            checkpoint = candidate
         if self._storage is None:
             return
-        proposal = view.proposals[target]
         prepare_votes = tuple(
             sorted(
                 view.votes.get(("prepare", target), {}).values(),
@@ -855,12 +915,6 @@ class ConsensusEngine:
                 key=lambda item: item.voter_id,
             )
         )
-        checkpoint = None
-        checkpoint_target = view.checkpoint_finalized_target
-        if checkpoint_target is not None:
-            candidate = view.checkpoints.get(checkpoint_target)
-            if candidate is not None and candidate.block_hash == target:
-                checkpoint = candidate
         block = Block(
             proposal=proposal,
             prepare_votes=prepare_votes,
@@ -877,7 +931,8 @@ class ConsensusEngine:
         if not callable(prune):
             raise RuntimeError("stockage actif sans purge par checkpoint")
         result = prune(height)
-        self._events.append("PRUNING_COMPLETED")
+        if result.purged_through_height >= 0:
+            self._events.append("PRUNING_COMPLETED")
         return result
 
     def advance_height(self) -> Committee:
