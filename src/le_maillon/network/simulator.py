@@ -102,13 +102,16 @@ class ScenarioHandle:
 
     async def _wait(self) -> ScenarioResult:
         waiter = asyncio.current_task()
-        tracked = self._simulator._track_scenario_waiter(
-            self._run_id, waiter
-        )
+        async with self._simulator._lock:
+            tracked = self._simulator._track_scenario_waiter(
+                self._run_id, waiter
+            )
+            if not tracked:
+                raise RuntimeError("run de scénario obsolète")
         try:
             return await self._task
         finally:
-            if tracked:
+            async with self._simulator._lock:
                 self._simulator._untrack_scenario_waiter(
                     self._run_id, waiter
                 )
@@ -208,6 +211,13 @@ class NetworkSimulator:
         if self._run is None:
             raise RuntimeError("simulateur non configuré")
         return self._run
+
+    @property
+    def _current_accepting(self) -> _RunState:
+        run = self._current
+        if not run.accepting:
+            raise RuntimeError("run en transition")
+        return run
 
     @property
     def config(self) -> SimulatorConfig:
@@ -564,12 +574,14 @@ class NetworkSimulator:
 
     def _ensure_not_reentrant_locked(self) -> None:
         current = asyncio.current_task()
-        run = self._run
-        if current is None or run is None:
+        if current is None:
             return
-        if (
-            current in self._scenario_tasks_by_run.get(run.run_id, set())
-            or current in self._scenario_waiters_by_run.get(run.run_id, set())
+        if any(
+            current in tasks
+            for tasks in self._scenario_tasks_by_run.values()
+        ) or any(
+            current in waiters
+            for waiters in self._scenario_waiters_by_run.values()
         ):
             raise RuntimeError(
                 "transition réentrante interdite depuis un scénario "
@@ -579,8 +591,14 @@ class NetworkSimulator:
     def _track_scenario_waiter(
         self, run_id: str, waiter: asyncio.Task[Any] | None
     ) -> bool:
-        """Enregistre un awaiter tant que son run est encore suivi."""
-        if waiter is None:
+        """Enregistre un awaiter sous ``_lock`` si son run reste courant."""
+        run = self._run
+        if (
+            waiter is None
+            or run is None
+            or run.run_id != run_id
+            or not run.accepting
+        ):
             return False
         waiters = self._scenario_waiters_by_run.get(run_id)
         if waiters is None:
@@ -593,21 +611,58 @@ class NetworkSimulator:
     ) -> None:
         if waiter is None:
             return
+        run = self._run
+        if (
+            run is not None
+            and run.run_id == run_id
+            and not run.accepting
+        ):
+            # Le cleanup appelant suit la sortie de ``await handle`` : garder
+            # son identification jusqu'au détachement terminal de la transition.
+            return
         waiters = self._scenario_waiters_by_run.get(run_id)
         if waiters is not None:
             waiters.discard(waiter)
 
+    def _capture_run_work_locked(
+        self, run: _RunState
+    ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
+        scenario_tasks = set(
+            self._scenario_tasks_by_run.get(run.run_id, set())
+        )
+        scenario_tasks.update(
+            registration.task
+            for registration in self._scenario_tasks.values()
+            if registration.run_id == run.run_id
+        )
+        scenario_waiters = set(
+            self._scenario_waiters_by_run.get(run.run_id, set())
+        )
+        return scenario_tasks, scenario_waiters
+
     def _detach_run_work_locked(
         self, run: _RunState
     ) -> tuple[set[asyncio.Task[Any]], set[asyncio.Task[Any]]]:
-        registrations = self._detach_scenarios_locked(run.run_id)
-        scenario_tasks = self._scenario_tasks_by_run.pop(run.run_id, set())
-        scenario_waiters = self._scenario_waiters_by_run.pop(run.run_id, set())
-        scenario_tasks.update(
-            registration.task for registration in registrations
-        )
+        scenario_tasks, scenario_waiters = self._capture_run_work_locked(run)
+        self._detach_scenarios_locked(run.run_id)
+        self._scenario_tasks_by_run.pop(run.run_id, None)
+        self._scenario_waiters_by_run.pop(run.run_id, None)
         run.accepting = False
         return scenario_tasks, scenario_waiters
+
+    def _restore_accepting_locked(self, run: _RunState) -> None:
+        """Annule un retiring provisoire sans détacher de travail actif."""
+        run.accepting = True
+        for scenario_id, registration in list(self._scenario_tasks.items()):
+            if (
+                registration.run_id == run.run_id
+                and registration.task.done()
+            ):
+                del self._scenario_tasks[scenario_id]
+        waiters = self._scenario_waiters_by_run.get(run.run_id)
+        if waiters is not None:
+            done_waiters = {waiter for waiter in waiters if waiter.done()}
+            waiters.difference_update(done_waiters)
 
     @staticmethod
     def _cancel_scenarios_locked(tasks: set[asyncio.Task[Any]]) -> None:
@@ -642,11 +697,21 @@ class NetworkSimulator:
                 raise RuntimeError("simulateur fermé")
             self._ensure_not_reentrant_locked()
             old_run = self._run
+            if old_run is not None:
+                # L'API reste sur l'ancien run, mais toutes ses mutations sont
+                # refusées pendant la préparation et le cleanup.
+                old_run.accepting = False
 
-        # L'ancien run reste actif et suivi pendant toute la préparation.
-        new_run = self._build_run(
-            config, None if fresh else config.run_id
-        )
+        try:
+            new_run = self._build_run(
+                config, None if fresh else config.run_id
+            )
+        except Exception:
+            async with self._lock:
+                if old_run is not None and self._run is old_run:
+                    self._restore_accepting_locked(old_run)
+            raise
+
         scenario_tasks: set[asyncio.Task[Any]] = set()
         scenario_waiters: set[asyncio.Task[Any]] = set()
         async with self._lock:
@@ -655,32 +720,46 @@ class NetworkSimulator:
                     _close_run(new_run)
                 finally:
                     raise RuntimeError("simulateur fermé")
-            self._ensure_not_reentrant_locked()
             try:
+                self._ensure_not_reentrant_locked()
+                self._scenario_tasks_by_run.setdefault(new_run.run_id, set())
+                self._scenario_waiters_by_run.setdefault(new_run.run_id, set())
+                self._scenario_history.setdefault(new_run.run_id, [])
+                # Fenêtre de commit : current nomme déjà le remplaçant alors
+                # que self._run et les lectures restent sur l'ancien retiring.
                 self._write_current_atomic(new_run.run_id)
             except Exception:
                 try:
                     _close_run(new_run)
                 except Exception:  # noqa: BLE001 - préserve l'erreur de bascule
                     pass
+                self._scenario_tasks_by_run.pop(new_run.run_id, None)
+                self._scenario_waiters_by_run.pop(new_run.run_id, None)
+                self._scenario_history.pop(new_run.run_id, None)
+                if old_run is not None and self._run is old_run:
+                    self._restore_accepting_locked(old_run)
                 raise
-            self._run = new_run
-            self._backend = new_run.backend
-            self._backend_mode = config.crypto_backend
-            self._scenario_tasks_by_run.setdefault(new_run.run_id, set())
-            self._scenario_waiters_by_run.setdefault(new_run.run_id, set())
-            self._scenario_history.setdefault(new_run.run_id, [])
-            if old_run is not None:
+
+            if old_run is None:
+                self._run = new_run
+                self._backend = new_run.backend
+                self._backend_mode = config.crypto_backend
+            else:
+                # Conserver tous les registres jusqu'à la fin des appelants.
                 scenario_tasks, scenario_waiters = (
-                    self._detach_run_work_locked(old_run)
+                    self._capture_run_work_locked(old_run)
                 )
-                # Annulation synchrone avant de rendre la main à la boucle.
                 self._cancel_scenarios_locked(scenario_tasks)
 
         if old_run is not None:
             await self._wait_for_scenarios_and_callers(
                 scenario_tasks, scenario_waiters
             )
+            async with self._lock:
+                self._detach_run_work_locked(old_run)
+                self._run = new_run
+                self._backend = new_run.backend
+                self._backend_mode = config.crypto_backend
             try:
                 _close_run(old_run)
             except Exception as exc:  # noqa: BLE001 - bascule déjà commitée
@@ -688,10 +767,17 @@ class NetworkSimulator:
                     RunCleanupWarning(run_id=old_run.run_id, error=exc)
                 )
 
+    async def _preflight_transition(self) -> None:
+        """Refuse la réentrance avant toute attente du verrou de transition."""
+        async with self._lock:
+            self._ensure_not_reentrant_locked()
+
     async def configure(self, config: SimulatorConfig) -> None:
         """Configure le premier run ; tout appel suivant effectue un reset."""
+        await self._preflight_transition()
         async with self._transition_lock:
             async with self._lock:
+                self._ensure_not_reentrant_locked()
                 if self._closed:
                     raise RuntimeError("simulateur fermé")
                 fresh = self._run is not None
@@ -699,6 +785,7 @@ class NetworkSimulator:
 
     async def reset(self, config: SimulatorConfig) -> None:
         """Alloue toujours un UUID4 neuf, même avec le même objet config."""
+        await self._preflight_transition()
         async with self._transition_lock:
             await self._reset(config, fresh=True)
 
@@ -782,7 +869,7 @@ class NetworkSimulator:
     # --- Routage explicite des votes et des fautes ---------------------------
 
     def set_partition(self, groups: Iterable[Iterable[str]]) -> None:
-        run = self._current
+        run = self._current_accepting
         if isinstance(groups, (str, bytes)):
             raise ValueError("groups doit être une collection de groupes")
         try:
@@ -817,10 +904,10 @@ class NetworkSimulator:
         run.partition = tuple(normalized)
 
     def clear_partition(self) -> None:
-        self._current.partition = None
+        self._current_accepting.partition = None
 
     def set_node_status(self, node_id: str, status: NodeStatus) -> None:
-        run = self._current
+        run = self._current_accepting
         self._validate_node_id(run, node_id)
         if status not in ("healthy", "offline", "compromised"):
             raise ValueError(f"statut de nœud invalide: {status!r}")
@@ -860,7 +947,7 @@ class NetworkSimulator:
         proposal: BlockProposal | None = None,
         checkpoint: Checkpoint | None = None,
     ) -> dict[str, VoteResult]:
-        run = self._current
+        run = self._current_accepting
         self._validate_node_id(run, sender_node_id)
         if not isinstance(vote, Vote):
             raise ValueError("Vote attendu")
@@ -910,6 +997,11 @@ class NetworkSimulator:
         async with self._lock:
             if self._closed:
                 raise RuntimeError("simulateur fermé")
+            run = self._run
+            if run is None:
+                raise RuntimeError("simulateur non configuré")
+            if not run.accepting:
+                raise RuntimeError("run en transition")
             self._scenario_runners[name] = runner
 
     def _start_scenario_locked(
@@ -1002,8 +1094,15 @@ class NetworkSimulator:
     ) -> None:
         async with self._lock:
             registration = self._scenario_tasks.get(scenario_id)
+            run = self._run
+            retiring = (
+                run is not None
+                and run.run_id == run_id
+                and not run.accepting
+            )
             if (
-                registration is not None
+                not retiring
+                and registration is not None
                 and registration.task is asyncio.current_task()
             ):
                 del self._scenario_tasks[scenario_id]
@@ -1130,6 +1229,7 @@ class NetworkSimulator:
         return self.metrics_snapshot()
 
     async def close(self) -> None:
+        await self._preflight_transition()
         async with self._transition_lock:
             async with self._lock:
                 self._ensure_not_reentrant_locked()
@@ -1140,14 +1240,17 @@ class NetworkSimulator:
                 scenario_tasks: set[asyncio.Task[Any]] = set()
                 scenario_waiters: set[asyncio.Task[Any]] = set()
                 if run is not None:
+                    run.accepting = False
                     scenario_tasks, scenario_waiters = (
-                        self._detach_run_work_locked(run)
+                        self._capture_run_work_locked(run)
                     )
                     self._cancel_scenarios_locked(scenario_tasks)
             await self._wait_for_scenarios_and_callers(
                 scenario_tasks, scenario_waiters
             )
             if run is not None:
+                async with self._lock:
+                    self._detach_run_work_locked(run)
                 _close_run(run)
 
 

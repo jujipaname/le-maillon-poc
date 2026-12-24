@@ -8,7 +8,7 @@ import os
 import sqlite3
 import uuid
 import warnings
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -161,6 +161,18 @@ def run_task_names(run_id: str) -> set[str]:
         for task in asyncio.all_tasks()
         if task.get_name().startswith(prefix)
     }
+
+
+async def _cancel_tasks(*tasks) -> None:
+    """Nettoie aussi les tâches laissées bloquées par un RED attendu."""
+    current = asyncio.current_task()
+    selected = {
+        task for task in tasks if task is not None and task is not current
+    }
+    for task in selected:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*selected, return_exceptions=True)
 
 
 # --- Configuration, rôles, genèse et comité ---------------------------------
@@ -1090,6 +1102,372 @@ async def test_transition_awaits_both_caller_apis_without_double_cancellation(
         if handle is not None:
             assert handle.done() and handle.cancelled()
         assert not run_task_names(old_run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["scenario", "caller"])
+@pytest.mark.parametrize("outer_operation", ["reset", "close"])
+@pytest.mark.parametrize("inner_operation", ["reset", "close", "configure"])
+async def test_cleanup_transition_is_rejected_before_transition_lock(
+    tmp_path, source, outer_operation, inner_operation
+):
+    """I2 : le préflight précède le verrou déjà détenu par la transition externe."""
+    config = make_config()
+    simulator = NetworkSimulator(
+        var_root=tmp_path,
+        backend=simulated_backend(),
+        clock=SimulatedClock(),
+    )
+    await simulator.configure(config)
+    old_run_id = simulator.run_id
+    started = asyncio.Event()
+    observed = {}
+    outer_task = None
+    caller = None
+    scenario_task = None
+
+    async def reentrant_transition():
+        try:
+            if inner_operation == "reset":
+                await simulator.reset(config)
+            elif inner_operation == "close":
+                await simulator.close()
+            else:
+                await simulator.configure(config)
+        except RuntimeError as exc:
+            observed["error"] = str(exc)
+            observed["run_id"] = simulator.run_id
+            observed["accepting"] = (
+                simulator._run.accepting if simulator._run is not None else None
+            )
+
+    async def blocking_scenario(sim, scenario_config):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            if source == "scenario":
+                await reentrant_transition()
+
+    try:
+        if source == "scenario":
+            handle = await simulator.start_scenario(
+                "blocking", config, runner=blocking_scenario
+            )
+            scenario_task = handle._task
+        else:
+            async def call_scenario():
+                try:
+                    return await simulator.run_scenario(
+                        "blocking", config, runner=blocking_scenario
+                    )
+                finally:
+                    await reentrant_transition()
+
+            caller = asyncio.create_task(call_scenario())
+
+        await asyncio.wait_for(started.wait(), timeout=1)
+        if scenario_task is None:
+            scenario_task = next(
+                iter(simulator._scenario_tasks_by_run[old_run_id])
+            )
+        await asyncio.sleep(0)
+
+        if outer_operation == "reset":
+            outer_task = asyncio.create_task(simulator.reset(config))
+        else:
+            outer_task = asyncio.create_task(simulator.close())
+        await asyncio.wait_for(outer_task, timeout=1)
+
+        assert "réentrante" in observed["error"]
+        assert observed["run_id"] == old_run_id
+        assert observed["accepting"] is False
+        assert not run_task_names(old_run_id)
+        if outer_operation == "reset":
+            assert simulator.run_id != old_run_id
+            assert not simulator._closed
+            assert not run_task_names(simulator.run_id)
+            acceptance = await simulator.submit_transaction(
+                signed_tx(simulator), node_id="rpi-01"
+            )
+            assert acceptance.status == "accepted"
+        else:
+            assert simulator._closed
+    finally:
+        await _cancel_tasks(outer_task, caller, scenario_task)
+        with suppress(Exception):
+            await asyncio.wait_for(simulator.close(), timeout=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["reset", "close"])
+@pytest.mark.parametrize("phase", ["during", "after"])
+async def test_late_scenario_handle_is_obsolete_during_and_after_transition(
+    tmp_path, operation, phase
+):
+    """I3 : un handle non enregistré ne doit jamais attendre l'ancienne tâche."""
+    config = make_config()
+    simulator = NetworkSimulator(
+        var_root=tmp_path,
+        backend=simulated_backend(),
+        clock=SimulatedClock(),
+    )
+    await simulator.configure(config)
+    old_run_id = simulator.run_id
+    started = asyncio.Event()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    transition_task = None
+    late_caller = None
+    scenario_task = None
+
+    async def blocking_scenario(sim, scenario_config):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cleanup_started.set()
+            await release_cleanup.wait()
+            raise
+
+    async def await_late_handle(handle):
+        try:
+            return await handle
+        except RuntimeError as exc:
+            return str(exc)
+        except asyncio.CancelledError:
+            return "cancelled"
+
+    try:
+        handle = await simulator.start_scenario(
+            "blocking", config, runner=blocking_scenario
+        )
+        scenario_task = handle._task
+        await asyncio.wait_for(started.wait(), timeout=1)
+        if operation == "reset":
+            transition_task = asyncio.create_task(simulator.reset(config))
+        else:
+            transition_task = asyncio.create_task(simulator.close())
+        await asyncio.wait_for(cleanup_started.wait(), timeout=1)
+
+        if phase == "after":
+            release_cleanup.set()
+            await asyncio.wait_for(transition_task, timeout=1)
+
+        late_caller = asyncio.create_task(await_late_handle(handle))
+        outcome = await asyncio.wait_for(
+            asyncio.shield(late_caller), timeout=1
+        )
+        assert "run de scénario obsolète" in outcome
+
+        if phase == "during":
+            assert not transition_task.done()
+            assert simulator.run_id == old_run_id
+            assert not simulator._run.accepting
+            release_cleanup.set()
+            await asyncio.wait_for(transition_task, timeout=1)
+        assert not run_task_names(old_run_id)
+    finally:
+        release_cleanup.set()
+        await _cancel_tasks(late_caller, transition_task, scenario_task)
+        with suppress(Exception):
+            await asyncio.wait_for(simulator.close(), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_reset_keeps_old_run_retiring_until_tracked_caller_cleanup(
+    tmp_path,
+):
+    """Le nouvel run reste invisible et un awaiter suivi n'est pas reconduit."""
+    config = make_config()
+    simulator = NetworkSimulator(
+        var_root=tmp_path,
+        backend=simulated_backend(),
+        clock=SimulatedClock(),
+    )
+    await simulator.configure(config)
+    old_run_id = simulator.run_id
+    started = asyncio.Event()
+    scenario_cleanup_started = asyncio.Event()
+    release_scenario = asyncio.Event()
+    caller_cleanup_started = asyncio.Event()
+    release_caller = asyncio.Event()
+    reset_task = None
+    caller = None
+    scenario_task = None
+
+    async def blocking_scenario(sim, scenario_config):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            scenario_cleanup_started.set()
+            await release_scenario.wait()
+            raise
+
+    async def await_handle(handle):
+        try:
+            return await handle
+        except asyncio.CancelledError:
+            caller_cleanup_started.set()
+            await release_caller.wait()
+            raise
+
+    try:
+        handle = await simulator.start_scenario(
+            "blocking", config, runner=blocking_scenario
+        )
+        scenario_task = handle._task
+        caller = asyncio.create_task(await_handle(handle))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert caller in simulator._scenario_waiters_by_run[old_run_id]
+
+        reset_task = asyncio.create_task(simulator.reset(config))
+        await asyncio.wait_for(scenario_cleanup_started.wait(), timeout=1)
+
+        assert simulator.run_id == old_run_id
+        assert not simulator._run.accepting
+        assert scenario_task in simulator._scenario_tasks_by_run[old_run_id]
+        assert caller in simulator._scenario_waiters_by_run[old_run_id]
+        current_during_cleanup = (tmp_path / "current").read_text().strip()
+        assert current_during_cleanup != old_run_id
+        assert not reset_task.done()
+
+        release_scenario.set()
+        await asyncio.wait_for(caller_cleanup_started.wait(), timeout=1)
+        assert not reset_task.done()
+        assert simulator.run_id == old_run_id
+        assert caller.cancelling() == 0
+
+        release_caller.set()
+        await asyncio.wait_for(reset_task, timeout=1)
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        assert caller.cancelling() == 0
+        assert simulator.run_id != old_run_id
+        assert (tmp_path / "current").read_text().strip() == simulator.run_id
+        assert old_run_id not in simulator._scenario_tasks_by_run
+        assert old_run_id not in simulator._scenario_waiters_by_run
+        assert old_run_id in simulator._scenario_history
+        assert not run_task_names(old_run_id)
+        assert not run_task_names(simulator.run_id)
+    finally:
+        release_scenario.set()
+        release_caller.set()
+        await _cancel_tasks(reset_task, caller, scenario_task)
+        with suppress(Exception):
+            await asyncio.wait_for(simulator.close(), timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_old_runner_cleanup_cannot_mutate_or_create_work_in_replacement(
+    tmp_path,
+):
+    """N1 : toutes les mutations du cleanup restent confinées à l'ancien run."""
+    config = make_config()
+    simulator = NetworkSimulator(
+        var_root=tmp_path,
+        backend=simulated_backend(),
+        clock=SimulatedClock(),
+    )
+    await simulator.configure(config)
+    old_run_id = simulator.run_id
+    started = asyncio.Event()
+    observed = {}
+    scenario_task = None
+
+    async def late_runner(sim, scenario_config):
+        await asyncio.Event().wait()
+
+    async def old_scenario(sim, scenario_config):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            try:
+                await sim.register_scenario("late-registered", late_runner)
+                observed["register"] = "returned"
+            except Exception as exc:  # noqa: BLE001 - observation du RED
+                observed["register"] = exc
+            try:
+                late_handle = await sim.start_scenario(
+                    "late", runner=late_runner
+                )
+                observed["start"] = "returned"
+                observed["late_handle"] = late_handle
+            except Exception as exc:  # noqa: BLE001 - observation du RED
+                observed["start"] = exc
+
+            acceptance = await sim.submit_transaction(
+                signed_tx(sim), node_id="rpi-01"
+            )
+            observed["submit"] = acceptance
+
+            mutations = {
+                "status": lambda: sim.set_node_status("rpi-04", "offline"),
+                "partition": lambda: sim.set_partition(
+                    tuple((node.node_id,) for node in sim.nodes)
+                ),
+            }
+            proposal = make_proposal()
+            target = compute_block_hash(proposal)
+            vote = make_node_vote(sim, "rpi-01", "prepare", target)
+            mutations["vote"] = lambda: sim.broadcast_vote(
+                vote,
+                sender_node_id="rpi-01",
+                proposal=proposal,
+            )
+            mutations["clear"] = sim.clear_partition
+            observed["target"] = target
+            for name, mutation in mutations.items():
+                try:
+                    mutation()
+                    observed[name] = "returned"
+                except Exception as exc:  # noqa: BLE001 - observation du RED
+                    observed[name] = exc
+
+    try:
+        handle = await simulator.start_scenario(
+            "old", config, runner=old_scenario
+        )
+        scenario_task = handle._task
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.wait_for(simulator.reset(config), timeout=1)
+
+        for name in ("register", "start", "status", "partition", "vote", "clear"):
+            assert isinstance(observed[name], RuntimeError), (name, observed[name])
+            assert "transition" in str(observed[name])
+        acceptance = observed["submit"]
+        assert acceptance.status == "rejected"
+        assert "transition" in acceptance.reason
+        assert "late_handle" not in observed
+        assert "late-registered" not in simulator._scenario_runners
+
+        new_run_id = simulator.run_id
+        assert new_run_id != old_run_id
+        assert not run_task_names(old_run_id)
+        assert not run_task_names(new_run_id)
+        assert simulator.scenario_tasks == {}
+        assert simulator._run.partition is None
+        assert all(node.status == "healthy" for node in simulator.nodes)
+        assert all(
+            simulator.ledger_for(node.node_id).balance("citizen-demo") == 0
+            for node in simulator.nodes
+        )
+        assert all(
+            simulator.consensus_for(node.node_id)
+            .state(0, "prepare", observed["target"])
+            .valid_votes
+            == 0
+            for node in simulator.nodes
+        )
+    finally:
+        late_handle = observed.get("late_handle")
+        late_task = late_handle._task if late_handle is not None else None
+        await _cancel_tasks(scenario_task, late_task)
+        with suppress(Exception):
+            await asyncio.wait_for(simulator.close(), timeout=1)
 
 
 @pytest.mark.asyncio
