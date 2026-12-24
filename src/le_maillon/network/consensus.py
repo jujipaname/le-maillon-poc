@@ -421,43 +421,72 @@ class ConsensusEngine:
                 )
 
         # Toutes les validations ont réussi : mutation atomique de l'état.
-        view.locks[lock_key] = target
-        if proposal_to_store is not None and target not in view.proposals:
-            view.proposals[target] = proposal_to_store
-        if checkpoint_to_store is not None and target not in view.checkpoints:
-            view.checkpoints[target] = checkpoint_to_store
-        voters = view.votes.setdefault((round_name, target), {})
-        voters[vote.voter_id] = vote
-        count = len(voters)
-        event: str | None = None
-        if round_name == "prepare":
-            if count >= view.quorum and view.prepared_target is None:
-                view.prepared_target = target
-        elif round_name == "commit":
+        locks_before = dict(view.locks)
+        votes_before = {
+            key: dict(value) for key, value in view.votes.items()
+        }
+        proposals_before = dict(view.proposals)
+        checkpoints_before = dict(view.checkpoints)
+        prepared_before = view.prepared_target
+        finalized_before = view.finalized_target
+        checkpoint_finalized_before = view.checkpoint_finalized_target
+        events_len = len(self._events)
+        try:
+            view.locks[lock_key] = target
+            if proposal_to_store is not None and target not in view.proposals:
+                view.proposals[target] = proposal_to_store
             if (
-                count >= view.quorum
-                and target == view.prepared_target
-                and view.finalized_target is None
+                checkpoint_to_store is not None
+                and target not in view.checkpoints
             ):
-                view.finalized_target = target
-                event = "BLOCK_FINALIZED"
-                self._events.append(event)
-                self._append_finalized_block(view, target)
-        else:
-            if (
-                count >= view.quorum
-                and view.checkpoint_finalized_target is None
-            ):
-                view.checkpoint_finalized_target = target
-                event = "CHECKPOINT_FINALIZED"
-                self._events.append(event)
-        return VoteResult(
-            accepted=True,
-            counted=True,
-            event=event,
-            reason=None,
-            state=self._round_state(view, round_name, target),
-        )
+                view.checkpoints[target] = checkpoint_to_store
+            voters = view.votes.setdefault((round_name, target), {})
+            voters[vote.voter_id] = vote
+            count = len(voters)
+            event: str | None = None
+            if round_name == "prepare":
+                if count >= view.quorum and view.prepared_target is None:
+                    view.prepared_target = target
+            elif round_name == "commit":
+                if (
+                    count >= view.quorum
+                    and target == view.prepared_target
+                    and view.finalized_target is None
+                ):
+                    # Le stockage est validé avant de déclarer la finalité.
+                    self._append_finalized_block(view, target)
+                    view.finalized_target = target
+                    event = "BLOCK_FINALIZED"
+                    self._events.append(event)
+            else:
+                if (
+                    count >= view.quorum
+                    and view.checkpoint_finalized_target is None
+                ):
+                    view.checkpoint_finalized_target = target
+                    event = "CHECKPOINT_FINALIZED"
+                    self._events.append(event)
+            return VoteResult(
+                accepted=True,
+                counted=True,
+                event=event,
+                reason=None,
+                state=self._round_state(view, round_name, target),
+            )
+        except Exception:
+            view.locks.clear()
+            view.locks.update(locks_before)
+            view.votes.clear()
+            view.votes.update(votes_before)
+            view.proposals.clear()
+            view.proposals.update(proposals_before)
+            view.checkpoints.clear()
+            view.checkpoints.update(checkpoints_before)
+            view.prepared_target = prepared_before
+            view.finalized_target = finalized_before
+            view.checkpoint_finalized_target = checkpoint_finalized_before
+            del self._events[events_len:]
+            raise
 
     def _append_finalized_block(
         self,

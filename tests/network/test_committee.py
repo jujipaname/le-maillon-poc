@@ -94,19 +94,39 @@ def test_select_committee_uses_subset_when_requested_smaller_than_pool():
 def test_select_committee_exclusion_applies_to_next_selection_only():
     current = select_committee(NODES, 0, 8, 4)
     excluded_id = current.member_ids[1]
+    with pytest.raises(ValueError, match="éligibles|minimum|4"):
+        select_committee(
+            NODES,
+            1,
+            8,
+            4,
+            excluded=frozenset({excluded_id}),
+        )
+    # Le comité courant n'est pas recalculé/modifié par l'exclusion.
+    assert select_committee(NODES, 0, 8, 4) == current
+    assert excluded_id in current.member_ids
+
+
+def test_select_committee_exclusion_keeps_four_eligible_and_orders_them():
+    pool = ("node-4", *NODES)
+    current = select_committee(pool, 0, 8, 4)
+    excluded_id = current.member_ids[1]
     following = select_committee(
-        NODES,
+        pool,
         1,
         8,
         4,
         excluded=frozenset({excluded_id}),
     )
     assert excluded_id not in following.member_ids
-    assert len(following.member_ids) == 3
-    assert following.quorum == required_quorum(3) == 3
-    # Le comité courant n'est pas recalculé/modifié par l'exclusion.
-    assert select_committee(NODES, 0, 8, 4) == current
-    assert excluded_id in current.member_ids
+    assert len(following.member_ids) == 4
+    assert following.quorum == required_quorum(4) == 3
+    assert following.member_ids == select_committee(
+        tuple(node for node in pool if node != excluded_id),
+        1,
+        8,
+        4,
+    ).member_ids
 
 
 @pytest.mark.parametrize(

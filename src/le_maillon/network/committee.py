@@ -79,6 +79,10 @@ def select_committee(
 
     ordered = sorted(eligible, key=order_key)
     effective = min(size, len(eligible))
+    if effective < MIN_NODE_COUNT:
+        raise ValueError(
+            f"comité effectif invalide: {effective} éligibles, minimum {MIN_NODE_COUNT}"
+        )
     members = tuple(ordered[:effective])
     return Committee(
         height=height_value,

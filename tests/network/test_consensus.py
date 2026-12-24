@@ -335,7 +335,12 @@ def test_double_vote_equivocation_fraud_and_exclusion_only_next_committee(
     db_path = tmp_path / "node.db"
 
     with ActiveNodeStorage(db_path) as storage:
-        engine = ConsensusEngine(committee, backend, storage)
+        engine = ConsensusEngine(
+            committee,
+            backend,
+            storage,
+            node_ids=ALL_NODE_IDS,
+        )
         engine.propose(committee.proposer_id, proposal_a)
 
         voter = "node-1"
@@ -408,7 +413,7 @@ def test_double_vote_equivocation_fraud_and_exclusion_only_next_committee(
         assert next_committee.height == 1
         assert voter not in next_committee.member_ids
         assert next_committee.member_ids == select_committee(
-            COMMITTEE_NODE_IDS,
+            ALL_NODE_IDS,
             1,
             committee.seed,
             4,
@@ -471,6 +476,70 @@ def test_concurrent_hashes_never_both_finalized(crypto_env, tmp_path):
         assert len(blocks) == 1
         assert blocks[0].proposal == proposal_a
         assert engine.drain_events() == ["BLOCK_FINALIZED"]
+
+
+def test_storage_failure_on_final_commit_rolls_back_vote_and_state(crypto_env):
+    backend, _ = crypto_env
+    committee = make_committee()
+    proposal = make_proposal(height=0)
+    block_hash = compute_block_hash(proposal)
+    members = list(committee.member_ids)
+
+    class FlakyStorage:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.appended = []
+
+        def append_block(self, block) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("panne SQLite simulée")
+            self.appended.append(block)
+
+    flaky = FlakyStorage()
+    engine = ConsensusEngine(committee, backend, flaky)
+    engine.propose(committee.proposer_id, proposal)
+    for voter in members[:3]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "prepare", block_hash)
+        ).counted
+    assert engine.state(0, "prepare", block_hash).prepared is True
+    for voter in members[:2]:
+        assert engine.submit_vote(
+            make_vote(crypto_env, voter, 0, "commit", block_hash)
+        ).counted
+    assert engine.state(0, "commit", block_hash).valid_votes == 2
+
+    with pytest.raises(RuntimeError, match="panne SQLite"):
+        engine.submit_vote(
+            make_vote(crypto_env, members[2], 0, "commit", block_hash)
+        )
+
+    state = engine.state(0, "commit", block_hash)
+    assert state.valid_votes == 2
+    assert state.finalized is False
+    assert engine.drain_events() == []
+    assert engine._view.locks.get(("commit", members[2])) is None
+
+    # Remplacement par un stockage sain : le même troisième commit réussit.
+    healthy = ActiveNodeStorage(":memory:")
+    try:
+        engine._storage = healthy
+        replayed = engine.submit_vote(
+            make_vote(crypto_env, members[2], 0, "commit", block_hash)
+        )
+        assert replayed.accepted is True
+        assert replayed.counted is True
+        assert replayed.event == "BLOCK_FINALIZED"
+        state = engine.state(0, "commit", block_hash)
+        assert state.valid_votes == 3
+        assert state.finalized is True
+        assert engine.drain_events() == ["BLOCK_FINALIZED"]
+        stored = healthy.read_block(0)
+        assert stored.proposal == proposal
+        assert len(stored.commit_votes) == 3
+    finally:
+        healthy.close()
 
 
 def test_prepare_for_other_hash_refused_after_prepare_quorum(crypto_env):
