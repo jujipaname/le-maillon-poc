@@ -254,6 +254,14 @@ def decode_proof(
         message = bytes(decoded_message)
         if len(message) != validated_manifest.k:
             raise FraudDetectedError("message Reed–Solomon invalide")
+        expected_codeword = bytes(codec.encode(message))
+        if len(expected_codeword) != validated_manifest.m:
+            raise FraudDetectedError("codeword Reed–Solomon invalide")
+        for index in by_index:
+            if codeword[index] != expected_codeword[index]:
+                raise FraudDetectedError(
+                    "fragment Reed–Solomon incohérent"
+                )
         for index in range(validated_manifest.k):
             chunks[index].append(message[index])
 

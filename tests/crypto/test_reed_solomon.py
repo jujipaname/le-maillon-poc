@@ -47,6 +47,47 @@ def _fragment_hash(
     ).digest()
 
 
+def _forge_manifest(
+    proof: bytes,
+    k: int,
+    m: int,
+    altered_index: int,
+    *,
+    missing_indices: tuple[int, ...] = (),
+) -> tuple[tuple[ProofFragment, ...], ProofManifest]:
+    """Encode, altère un fragment puis reconstruit un manifeste cohérent en surface."""
+    bundle = encode_proof(proof, k, m)
+    manifest = bundle.manifest
+    fragments = list(bundle.fragments)
+    altered = fragments[altered_index]
+    forged_payload = _flip(altered.payload)
+    forged_hash = _fragment_hash(
+        manifest.original_proof_hash,
+        altered_index,
+        manifest.k,
+        manifest.m,
+        forged_payload,
+    )
+    fragments[altered_index] = dataclasses.replace(
+        altered,
+        payload=forged_payload,
+        fragment_hash=forged_hash,
+    )
+    forged_hashes = list(manifest.fragment_hashes)
+    forged_hashes[altered_index] = forged_hash
+    forged_manifest = dataclasses.replace(
+        manifest,
+        fragment_hashes=tuple(forged_hashes),
+        merkle_root=merkle_root(tuple(forged_hashes)),
+    )
+    supplied = tuple(
+        fragment
+        for index, fragment in enumerate(fragments)
+        if index not in missing_indices
+    )
+    return supplied, forged_manifest
+
+
 def test_encode_proof_systematic_chunks_manifest_and_fragment_hashes():
     proof = _proof(10)
     k, m = 3, 4
@@ -335,6 +376,46 @@ def test_decode_rejects_forged_manifest_root_and_inconsistent_payloads():
     assert forged_manifest.merkle_root == merkle_root(forged_manifest.fragment_hashes)
     with pytest.raises(FraudDetectedError) as error:
         decode_proof(tuple(fragments), forged_manifest)
+    assert error.value.code == "FRAUD_DETECTED"
+
+
+@pytest.mark.parametrize(
+    ("k", "m", "altered_index"),
+    [(3, 5, 0), (3, 5, 4), (4, 7, 0)],
+)
+def test_decode_rejects_forged_manifest_with_all_fragments_correctable(
+    k, m, altered_index
+):
+    proof = _proof(64)
+    supplied, forged_manifest = _forge_manifest(proof, k, m, altered_index)
+    assert len(supplied) == m
+    assert forged_manifest.merkle_root == merkle_root(
+        forged_manifest.fragment_hashes
+    )
+    with pytest.raises(FraudDetectedError) as error:
+        decode_proof(supplied, forged_manifest)
+    assert error.value.code == "FRAUD_DETECTED"
+    assert str(error.value) == "fragment Reed–Solomon incohérent"
+
+
+def test_decode_rejects_forged_manifest_with_one_erasure_and_correctable_error():
+    supplied, forged_manifest = _forge_manifest(
+        _proof(64), 4, 7, 0, missing_indices=(6,)
+    )
+    assert len(supplied) == 6
+    with pytest.raises(FraudDetectedError) as error:
+        decode_proof(supplied, forged_manifest)
+    assert error.value.code == "FRAUD_DETECTED"
+    assert str(error.value) == "fragment Reed–Solomon incohérent"
+
+
+def test_decode_rejects_forged_manifest_beyond_erasure_error_capacity():
+    supplied, forged_manifest = _forge_manifest(
+        _proof(64), 3, 5, 0, missing_indices=(4,)
+    )
+    assert len(supplied) == 4
+    with pytest.raises(FraudDetectedError) as error:
+        decode_proof(supplied, forged_manifest)
     assert error.value.code == "FRAUD_DETECTED"
 
 
