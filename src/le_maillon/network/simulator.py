@@ -27,22 +27,36 @@ from le_maillon.domain.ledger import Ledger, LedgerError
 from le_maillon.domain.models import (
     PUBLIC_KEY_BYTES,
     SIGNATURE_BYTES,
+    Block,
     BlockProposal,
     Checkpoint,
     Committee,
+    PruneResult,
+    ResyncResult,
     ScenarioResult,
     Transaction,
     TxAcceptance,
     Vote,
 )
 from le_maillon.network.committee import select_committee
-from le_maillon.network.consensus import ConsensusEngine, VoteResult
+from le_maillon.network.consensus import (
+    ConsensusEngine,
+    VoteResult,
+    vote_signing_payload,
+)
 from le_maillon.network.node import NodeStatus, VirtualNode
 from le_maillon.storage.active_node import ActiveNodeStorage
-from le_maillon.storage.archive import ArchiveStorage
+from le_maillon.storage.archive import ArchiveStorage, iter_archive_blocks
 from le_maillon.storage.metrics import StorageMetrics
 from le_maillon.util.clock import Clock, SimulatedClock
-from le_maillon.util.ids import compute_tx_id
+from le_maillon.util.ids import (
+    compute_block_hash,
+    compute_checkpoint_target_hash,
+    compute_transactions_root,
+    compute_tx_id,
+    decode_block,
+    encode_block,
+)
 
 ScenarioRunner = Callable[
     ["NetworkSimulator", SimulatorConfig],
@@ -85,6 +99,60 @@ class RunCleanupWarning:
 
     run_id: str
     error: Exception
+
+
+class ReplayClock:
+    """Horloge du simulateur, remplacée par ``created_at_ms`` pendant un apply."""
+
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._replay_ms: int | None = None
+
+    def now_ms(self) -> int:
+        if self._replay_ms is not None:
+            return self._replay_ms
+        return self._clock.now_ms()
+
+    def set_replay_ms(self, value: int | None) -> None:
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int)
+        ):
+            raise ValueError("horloge de replay invalide")
+        self._replay_ms = value
+
+
+@dataclass(frozen=True)
+class _ReplayedArchive:
+    ledger: Ledger
+    next_committee: Committee
+    restored_blocks: int
+    restored_transactions: int
+    checkpoint_height: int
+    state_root: bytes
+
+
+def _exact_file_hashes(paths: Iterable[Path]) -> dict[str, str | None]:
+    """Hash les seuls fichiers désignés, en rendant aussi leur absence visible."""
+    result: dict[str, str | None] = {}
+    for path in paths:
+        try:
+            result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            result[str(path)] = None
+    return result
+
+
+def _sqlite_sidecars(path: Path) -> tuple[Path, Path]:
+    return Path(f"{path}-wal"), Path(f"{path}-shm")
+
+
+def _unlink_exact(paths: Iterable[Path]) -> None:
+    """Supprime uniquement des chemins explicites créés par une opération."""
+    for path in paths:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 class ScenarioHandle:
@@ -444,6 +512,7 @@ class NetworkSimulator:
                     run_root / "nodes" / node_id / "node.db"
                 )
                 storage = ActiveNodeStorage(storage_path)
+                storage.retention_blocks = config.pruning.retention_blocks
                 active_storages[node_id] = storage
             archive_storage = ArchiveStorage(run_root / "archive")
             nodes = tuple(
@@ -1162,6 +1231,500 @@ class NetworkSimulator:
             )
         await self._finish_scenario(run_id, scenario_id, result)
         return result
+
+    # --- Purge et resynchronisation validée -----------------------------------
+
+    def prune_through_checkpoint(
+        self, node_id: str, height: int
+    ) -> PruneResult:
+        """Expose la purge checkpointée pour la telemetry du run courant."""
+        run = self._current_accepting
+        self._validate_node_id(run, node_id)
+        return run.consensuses[node_id].prune_through_checkpoint(height)
+
+    @staticmethod
+    def _archive_hash_paths(run: _RunState) -> tuple[Path, ...]:
+        index_path = run.archive_storage.index_path
+        return (
+            run.archive_storage.blocks_path,
+            index_path,
+            *_sqlite_sidecars(index_path),
+        )
+
+    @staticmethod
+    def _new_consensus(
+        run: _RunState,
+        storage: ActiveNodeStorage,
+        committee: Committee,
+    ) -> ConsensusEngine:
+        node_ids = tuple(run.active_storages)
+        return ConsensusEngine(
+            committee,
+            run.backend,
+            storage,
+            member_keys={
+                node_id: keypair.public_key
+                for node_id, keypair in run.validator_keypairs.items()
+            },
+            node_ids=node_ids,
+            requested_size=run.config.network.committee_size,
+        )
+
+    @staticmethod
+    def _validate_replay_vote(
+        run: _RunState,
+        vote: Vote,
+        *,
+        height: int,
+        round_name: str,
+        committee: Committee,
+        expected_target: bytes,
+        allow_equivocation: bool,
+    ) -> bool:
+        """Valide un vote et indique s'il vise la cible canonique du bloc."""
+        if not isinstance(vote, Vote):
+            raise ValueError("Vote d'archive attendu")
+        if type(vote.height) is not int or vote.height != height:
+            raise ValueError("hauteur de vote d'archive incorrecte")
+        if vote.round != round_name:
+            raise ValueError("tour de vote d'archive incorrect")
+        if vote.voter_id not in committee.member_ids:
+            raise ValueError("votant d'archive hors comité")
+        keypair = run.validator_keypairs.get(vote.voter_id)
+        if keypair is None or type(vote.public_key) is not bytes:
+            raise ValueError("clé de votant d'archive non enregistrée")
+        if not hmac.compare_digest(vote.public_key, keypair.public_key):
+            raise ValueError("clé publique de votant d'archive incorrecte")
+        is_canonical_target = vote.target_hash == expected_target
+        if not is_canonical_target and not allow_equivocation:
+            raise ValueError("cible de vote d'archive incorrecte")
+        try:
+            payload = vote_signing_payload(vote)
+            verified = run.backend.verify(
+                vote.public_key, payload, vote.signature
+            )
+        except Exception as exc:
+            raise ValueError("signature de vote d'archive invalide") from exc
+        if verified is not True:
+            raise ValueError("signature de vote d'archive invalide")
+        return is_canonical_target
+
+    def _replay_archive_into(
+        self,
+        run: _RunState,
+        blocks: list[Block],
+        storage: ActiveNodeStorage,
+    ) -> _ReplayedArchive:
+        """Valide et rejoue toute l'archive dans une base encore temporaire."""
+        if not blocks:
+            raise ValueError("archive vide : genèse absente")
+        node_ids = tuple(run.active_storages)
+        requested_size = run.config.network.committee_size
+        seed = run.config.seed
+        interval = run.config.pruning.checkpoint_interval
+        replay_clock = ReplayClock(self.clock)
+        ledger = Ledger(
+            replay_clock,
+            treasury_id="association-demo",
+            exit_fee_bps=percentage_to_bps(
+                run.config.economy.exit_fee_pct, "exit_fee_pct"
+            ),
+            quota_bps=(
+                run.config.economy.monthly_reconversion_quota_pct * 100
+            ),
+        )
+        for account_id, role in _DEMO_ACCOUNTS[1:]:
+            ledger.register_account(account_id, role)
+
+        equivocators: dict[int, set[str]] = {}
+        expected_previous = b"\x00" * 32
+        restored_transactions = 0
+        last_checkpoint_height: int | None = None
+
+        for expected_height, block in enumerate(blocks):
+            if not isinstance(block, Block):
+                raise ValueError("Block d'archive attendu")
+            # L'iterator archive décode déjà strictement ; ce second contrôle
+            # explicite interdit tout objet mutable non canonique injecté.
+            if decode_block(encode_block(block)) != block:
+                raise ValueError("encodage canonique de bloc invalide")
+            proposal = block.proposal
+            header = proposal.header
+            height = header.height
+            if height != expected_height:
+                raise ValueError("hauteur d'archive non contiguë")
+            if header.previous_hash != expected_previous:
+                raise ValueError("previous_hash d'archive invalide")
+            committee = select_committee(
+                node_ids,
+                height,
+                seed,
+                requested_size,
+                excluded=equivocators.get(height - 1, frozenset()),
+            )
+            storage.register_committee(committee)
+            block_hash = compute_block_hash(proposal)
+            if header.transactions_root != compute_transactions_root(
+                proposal.transactions
+            ):
+                raise ValueError("transactions_root d'archive invalide")
+
+            height_equivocators: set[str] = set()
+            for round_name, votes in (
+                ("prepare", block.prepare_votes),
+                ("commit", block.commit_votes),
+            ):
+                canonical_voters: set[str] = set()
+                seen_votes: set[tuple[str, bytes]] = set()
+                targets_by_voter: dict[str, set[bytes]] = {}
+                for vote in votes:
+                    canonical_target = self._validate_replay_vote(
+                        run,
+                        vote,
+                        height=height,
+                        round_name=round_name,
+                        committee=committee,
+                        expected_target=block_hash,
+                        allow_equivocation=True,
+                    )
+                    vote_key = (vote.voter_id, vote.target_hash)
+                    if vote_key in seen_votes:
+                        raise ValueError("vote d'archive dupliqué")
+                    seen_votes.add(vote_key)
+                    targets_by_voter.setdefault(vote.voter_id, set()).add(
+                        vote.target_hash
+                    )
+                    if canonical_target:
+                        canonical_voters.add(vote.voter_id)
+                for voter_id, targets in targets_by_voter.items():
+                    if len(targets) > 1:
+                        height_equivocators.add(voter_id)
+                if len(canonical_voters) < committee.quorum:
+                    raise ValueError(
+                        f"quorum {round_name} insuffisant à la hauteur {height}"
+                    )
+            if height_equivocators:
+                equivocators[height] = height_equivocators
+
+            checkpoint = block.checkpoint
+            checkpoint_required = height > 0 and height % interval == 0
+            if checkpoint_required != (checkpoint is not None):
+                raise ValueError(
+                    f"checkpoint requis/interdit à la hauteur {height}"
+                )
+            if checkpoint is not None:
+                if (
+                    checkpoint.height != height
+                    or checkpoint.block_hash != block_hash
+                    or checkpoint.state_root != header.state_root
+                ):
+                    raise ValueError("champs de checkpoint d'archive invalides")
+                checkpoint_target = compute_checkpoint_target_hash(
+                    height, block_hash, header.state_root
+                )
+                checkpoint_voters: set[str] = set()
+                for vote in checkpoint.votes:
+                    self._validate_replay_vote(
+                        run,
+                        vote,
+                        height=height,
+                        round_name="checkpoint",
+                        committee=committee,
+                        expected_target=checkpoint_target,
+                        allow_equivocation=False,
+                    )
+                    if vote.voter_id in checkpoint_voters:
+                        raise ValueError("votant de checkpoint dupliqué")
+                    checkpoint_voters.add(vote.voter_id)
+                if len(checkpoint_voters) < committee.quorum:
+                    raise ValueError(
+                        f"quorum checkpoint insuffisant à la hauteur {height}"
+                    )
+                last_checkpoint_height = height
+
+            effects = []
+            for transaction in proposal.transactions:
+                try:
+                    transaction_id_valid = (
+                        compute_tx_id(transaction) == transaction.tx_id
+                    )
+                    payload = transaction.canonical_payload()
+                except Exception as exc:
+                    raise ValueError("transaction d'archive non canonique") from exc
+                if not transaction_id_valid:
+                    raise ValueError("tx_id d'archive incohérent")
+                expected_key = run.account_public_keys.get(transaction.sender)
+                if expected_key is None or type(transaction.public_key) is not bytes:
+                    raise ValueError("clé expéditeur d'archive non enregistrée")
+                if not hmac.compare_digest(
+                    transaction.public_key, expected_key
+                ):
+                    raise ValueError("clé publique expéditeur incorrecte")
+                try:
+                    verified = run.backend.verify(
+                        transaction.public_key, payload, transaction.signature
+                    )
+                except Exception as exc:
+                    raise ValueError("signature de transaction invalide") from exc
+                if verified is not True:
+                    raise ValueError("signature de transaction invalide")
+                replay_clock.set_replay_ms(transaction.created_at_ms)
+                try:
+                    effects.append(
+                        ledger.apply(transaction, block_height=height)
+                    )
+                finally:
+                    replay_clock.set_replay_ms(None)
+
+            restored_transactions += len(proposal.transactions)
+            replayed_entries = tuple(
+                entry
+                for effect in effects
+                for entry in effect.treasury_entries
+            )
+            if replayed_entries != proposal.treasury_entries:
+                raise ValueError("entrées treasury du replay incohérentes")
+            if effects and effects[-1].state_root != header.state_root:
+                raise ValueError("LedgerEffect.state_root incohérent avec le header")
+            if ledger.state_root() != header.state_root:
+                raise ValueError("state_root du replay incohérent avec le header")
+
+            storage.append_block(block)
+            expected_previous = block_hash
+
+        final_height = len(blocks) - 1
+        next_committee = select_committee(
+            node_ids,
+            final_height + 1,
+            seed,
+            requested_size,
+            excluded=equivocators.get(final_height, frozenset()),
+        )
+        storage.register_committee(next_committee)
+        storage.replace_ledger_state(ledger.snapshot())
+        if last_checkpoint_height is None:
+            raise ValueError("archive sans checkpoint utilisable pour la purge")
+        if ledger.state_root() != blocks[-1].proposal.header.state_root:
+            raise ValueError("state_root final du replay incohérent")
+        return _ReplayedArchive(
+            ledger=ledger,
+            next_committee=next_committee,
+            restored_blocks=len(blocks),
+            restored_transactions=restored_transactions,
+            checkpoint_height=last_checkpoint_height,
+            state_root=ledger.state_root(),
+        )
+
+    @staticmethod
+    def _verify_replayed_window(
+        storage: ActiveNodeStorage,
+        *,
+        final_height: int,
+        purged_through_height: int,
+        expected_state_root: bytes,
+        ledger: Ledger,
+    ) -> tuple[int, int]:
+        heights = tuple(
+            block.proposal.header.height for block in storage.iter_blocks()
+        )
+        expected_start = max(0, purged_through_height + 1)
+        expected_heights = tuple(range(expected_start, final_height + 1))
+        if heights != expected_heights or not heights:
+            raise ValueError("fenêtre active reconstruite incohérente")
+        if ledger.state_root() != expected_state_root:
+            raise ValueError("state_root reconstruit incohérent")
+        return heights[0], heights[-1]
+
+    async def resync_from_archive(
+        self, node_id: str, *, run_id: str | None = None
+    ) -> ResyncResult:
+        """Reconstruit un nœud depuis l'archive RO puis bascule atomiquement."""
+        await self._preflight_transition()
+        async with self._transition_lock:
+            async with self._lock:
+                self._ensure_not_reentrant_locked()
+                if self._closed:
+                    raise RuntimeError("simulateur fermé")
+                run = self._run
+                if run is None:
+                    raise RuntimeError("simulateur non configuré")
+                if run_id is not None and run_id != run.run_id:
+                    raise ValueError("run_id obsolète")
+                self._validate_node_id(run, node_id)
+                if not run.accepting:
+                    raise RuntimeError("run déjà en transition")
+                previous_accepting = run.accepting
+                old_storage = run.active_storages[node_id]
+                virtual_node = next(
+                    node for node in run.nodes if node.node_id == node_id
+                )
+                active_path = virtual_node.storage_path
+                if active_path is None or old_storage.path != active_path:
+                    raise RuntimeError("chemin de stockage actif incohérent")
+                # Toutes les opérations pouvant échouer avant la construction
+                # précèdent la pause ; le verrou empêcher tout submit concurrent.
+                disk_bytes_before = old_storage.disk_bytes()
+                archive_paths = self._archive_hash_paths(run)
+                archive_hashes_before = _exact_file_hashes(archive_paths)
+                run.accepting = False
+
+            temporary_path: Path | None = None
+            temporary_storage: ActiveNodeStorage | None = None
+            try:
+                # Aucun ArchiveStorage n'est instancié ici : seul blocks.bin est
+                # ouvert en ``rb`` et aucun index/répertoire n'est créé ou écrit.
+                blocks = list(iter_archive_blocks(run.archive_storage.blocks_path))
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f".{node_id}.resync-",
+                    suffix=".db",
+                    dir=active_path.parent,
+                )
+                os.close(descriptor)
+                temporary_path = Path(temporary_name)
+                temporary_storage = ActiveNodeStorage(temporary_path)
+                temporary_storage.retention_blocks = (
+                    run.config.pruning.retention_blocks
+                )
+                replayed = self._replay_archive_into(
+                    run, blocks, temporary_storage
+                )
+                temporary_engine = self._new_consensus(
+                    run, temporary_storage, replayed.next_committee
+                )
+                prune = temporary_engine.prune_through_checkpoint(
+                    replayed.checkpoint_height
+                )
+                final_height = len(blocks) - 1
+                active_start, active_end = self._verify_replayed_window(
+                    temporary_storage,
+                    final_height=final_height,
+                    purged_through_height=prune.purged_through_height,
+                    expected_state_root=replayed.state_root,
+                    ledger=replayed.ledger,
+                )
+                temporary_storage.close()
+                temporary_storage = None
+                if _exact_file_hashes(archive_paths) != archive_hashes_before:
+                    raise RuntimeError("archive modifiée pendant la resynchronisation")
+            except Exception as exc:
+                cleanup_error: Exception | None = None
+                try:
+                    if temporary_storage is not None:
+                        temporary_storage.close()
+                    if temporary_path is not None:
+                        _unlink_exact(
+                            (temporary_path, *_sqlite_sidecars(temporary_path))
+                        )
+                except Exception as exc_cleanup:
+                    cleanup_error = exc_cleanup
+                async with self._lock:
+                    if self._run is run:
+                        run.accepting = previous_accepting
+                if cleanup_error is not None:
+                    raise RuntimeError(
+                        "échec de construction et de nettoyage de la resynchronisation"
+                    ) from exc
+                raise
+
+            assert temporary_path is not None
+            backup_path: Path | None = None
+            new_storage: ActiveNodeStorage | None = None
+            old_close_attempted = False
+            backup_moved = False
+            new_moved = False
+            committed = False
+            try:
+                async with self._lock:
+                    if self._closed or self._run is not run:
+                        raise RuntimeError("run obsolète pendant la resynchronisation")
+                    descriptor, backup_name = tempfile.mkstemp(
+                        prefix=f".{node_id}.resync-backup-",
+                        suffix=".db",
+                        dir=active_path.parent,
+                    )
+                    os.close(descriptor)
+                    backup_path = Path(backup_name)
+                    backup_path.unlink()
+
+                    old_close_attempted = True
+                    old_storage.close()
+                    os.replace(active_path, backup_path)
+                    backup_moved = True
+                    os.replace(temporary_path, active_path)
+                    new_moved = True
+
+                    new_storage = ActiveNodeStorage(active_path)
+                    new_storage.retention_blocks = (
+                        run.config.pruning.retention_blocks
+                    )
+                    new_engine = self._new_consensus(
+                        run, new_storage, replayed.next_committee
+                    )
+                    active_start, active_end = self._verify_replayed_window(
+                        new_storage,
+                        final_height=final_height,
+                        purged_through_height=prune.purged_through_height,
+                        expected_state_root=replayed.state_root,
+                        ledger=replayed.ledger,
+                    )
+                    if new_engine._view.votes:
+                        raise RuntimeError("vue consensus reconstruite non fraîche")
+                    if _exact_file_hashes(archive_paths) != archive_hashes_before:
+                        raise RuntimeError(
+                            "archive modifiée pendant le swap de resynchronisation"
+                        )
+                    disk_bytes_after = new_storage.disk_bytes()
+
+                    result = ResyncResult(
+                        node_id=node_id,
+                        restored_blocks=replayed.restored_blocks,
+                        restored_transactions=replayed.restored_transactions,
+                        checkpoint_height=prune.checkpoint_height,
+                        purged_through_height=prune.purged_through_height,
+                        active_window_start=active_start,
+                        active_window_end=active_end,
+                        state_root=replayed.state_root,
+                        disk_bytes_before=disk_bytes_before,
+                        disk_bytes_after=disk_bytes_after,
+                    )
+                    # Aucun objet du run n'est remplacé avant la fin de toutes
+                    # les validations du nouveau stockage.
+                    run.active_storages[node_id] = new_storage
+                    run.ledgers[node_id] = replayed.ledger
+                    run.consensuses[node_id] = new_engine
+                    virtual_node.storage = new_storage
+                    committed = True
+            except Exception as exc:
+                try:
+                    if new_storage is not None:
+                        new_storage.close()
+                    if new_moved:
+                        os.replace(active_path, temporary_path)
+                        new_moved = False
+                    if backup_moved:
+                        os.replace(backup_path, active_path)
+                        backup_moved = False
+                    if old_close_attempted:
+                        old_storage.reopen()
+                except Exception as restoration_exc:
+                    raise RuntimeError(
+                        "échec de resynchronisation et restauration incomplète ; "
+                        f"copie de secours conservée ({restoration_exc})"
+                    ) from exc
+                raise
+            finally:
+                async with self._lock:
+                    if self._run is run:
+                        run.accepting = previous_accepting
+                cleanup_paths = [temporary_path, *_sqlite_sidecars(temporary_path)]
+                if backup_path is not None and (committed or not backup_moved):
+                    cleanup_paths.extend(
+                        (backup_path, *_sqlite_sidecars(backup_path))
+                    )
+                _unlink_exact(cleanup_paths)
+
+            # Les appelants réacquièrent ledger_for/consensus_for après succès.
+            return result
 
     # --- Métriques et fermeture ----------------------------------------------
 

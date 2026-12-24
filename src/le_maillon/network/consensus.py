@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from le_maillon.crypto.base import KeyPair, SignatureBackend
 from le_maillon.crypto.hashing import HASH_BYTES
@@ -16,6 +16,7 @@ from le_maillon.domain.models import (
     BlockProposal,
     Checkpoint,
     Committee,
+    PruneResult,
     RoundState,
     Vote,
 )
@@ -302,6 +303,9 @@ class ConsensusEngine:
         }
         self._equivocators_by_height: dict[int, set[str]] = {}
         self._events: list[str] = []
+        register_committee = getattr(self._storage, "register_committee", None)
+        if callable(register_committee):
+            register_committee(committee)
 
     @property
     def _view(self) -> _HeightState:
@@ -510,11 +514,33 @@ class ConsensusEngine:
     def _finalize_checkpoint_if_quorum(
         self, view: _HeightState, target: bytes
     ) -> str | None:
-        count = len(view.votes.get(("checkpoint", target), {}))
-        if (
-            count >= view.quorum
-            and view.checkpoint_finalized_target is None
-        ):
+        votes = view.votes.get(("checkpoint", target), {})
+        count = len(votes)
+        if count >= view.quorum and view.checkpoint_finalized_target is None:
+            checkpoint = view.checkpoints.get(target)
+            if checkpoint is None:
+                raise ValueError("checkpoint inconnu au quorum")
+            embedded_order = [vote.voter_id for vote in checkpoint.votes]
+            ordered_votes = [
+                votes[voter_id]
+                for voter_id in embedded_order
+                if voter_id in votes
+            ]
+            ordered_votes.extend(
+                vote
+                for voter_id, vote in sorted(votes.items())
+                if voter_id not in embedded_order
+            )
+            canonical = replace(checkpoint, votes=tuple(ordered_votes))
+            view.checkpoints[target] = canonical
+            if self._storage is not None:
+                attach_checkpoint = getattr(
+                    self._storage, "attach_checkpoint", None
+                )
+                if callable(attach_checkpoint):
+                    # False signifie que le bloc n'est pas encore finalisé ;
+                    # _append_finalized_block l'inclura dans ce cas.
+                    attach_checkpoint(view.height, canonical)
             view.checkpoint_finalized_target = target
             self._events.append("CHECKPOINT_FINALIZED")
             return "CHECKPOINT_FINALIZED"
@@ -829,13 +855,30 @@ class ConsensusEngine:
                 key=lambda item: item.voter_id,
             )
         )
+        checkpoint = None
+        checkpoint_target = view.checkpoint_finalized_target
+        if checkpoint_target is not None:
+            candidate = view.checkpoints.get(checkpoint_target)
+            if candidate is not None and candidate.block_hash == target:
+                checkpoint = candidate
         block = Block(
             proposal=proposal,
             prepare_votes=prepare_votes,
             commit_votes=commit_votes,
-            checkpoint=None,
+            checkpoint=checkpoint,
         )
         self._storage.append_block(block)
+
+    def prune_through_checkpoint(self, height: int) -> PruneResult:
+        """Délègue la purge et n'émet l'événement qu'après compactage réussi."""
+        if self._storage is None:
+            raise RuntimeError("stockage actif requis pour la purge")
+        prune = getattr(self._storage, "prune_through_checkpoint", None)
+        if not callable(prune):
+            raise RuntimeError("stockage actif sans purge par checkpoint")
+        result = prune(height)
+        self._events.append("PRUNING_COMPLETED")
+        return result
 
     def advance_height(self) -> Committee:
         view = self._view
@@ -852,6 +895,12 @@ class ConsensusEngine:
             self._requested_size,
             excluded=excluded,
         )
+        if self._storage is not None:
+            register_committee = getattr(
+                self._storage, "register_committee", None
+            )
+            if callable(register_committee):
+                register_committee(next_committee)
         self.committee = next_committee
         self._views[next_height] = _HeightState(
             next_height,

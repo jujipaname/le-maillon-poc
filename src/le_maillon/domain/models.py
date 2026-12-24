@@ -330,6 +330,23 @@ class PruneResult:
     removed_transactions: int
     removed_votes: int
     removed_bytes: int
+    disk_bytes_before: int = 0
+    disk_bytes_after: int = 0
+    prune_log_id: int | None = None
+
+
+@dataclass(frozen=True)
+class ResyncResult:
+    node_id: str
+    restored_blocks: int
+    restored_transactions: int
+    checkpoint_height: int
+    purged_through_height: int
+    active_window_start: int
+    active_window_end: int
+    state_root: bytes
+    disk_bytes_before: int
+    disk_bytes_after: int
 
 
 @dataclass(frozen=True)

@@ -66,7 +66,16 @@ CREATE TABLE IF NOT EXISTS prune_log (
     purged_through_height INTEGER NOT NULL,
     removed_transactions INTEGER NOT NULL,
     removed_votes INTEGER NOT NULL,
-    removed_bytes INTEGER NOT NULL
+    removed_bytes INTEGER NOT NULL,
+    disk_bytes_before INTEGER,
+    disk_bytes_after INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS committees (
+    height INTEGER PRIMARY KEY,
+    member_ids TEXT NOT NULL,
+    quorum INTEGER NOT NULL,
+    seed INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_block_height
