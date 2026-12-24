@@ -8,11 +8,17 @@ from le_maillon.scenarios.first_payment import (
     ensure_demo_funds,
     finalize_proposal,
 )
+from le_maillon.scenarios.load_test import (
+    LoadTestParameters,
+    LoadTestScenario,
+)
 
 __all__ = [
     "DemoFundsResult",
     "FinalizedProposal",
     "FirstPaymentScenario",
+    "LoadTestParameters",
+    "LoadTestScenario",
     "Scenario",
     "ensure_demo_funds",
     "finalize_proposal",

@@ -1204,7 +1204,7 @@ class NetworkSimulator:
                 result = ScenarioResult(
                     scenario_id=scenario_id,
                     requested_name=name,
-                    canonical_name=name,
+                    canonical_name=raw_result.canonical_name,
                     status=raw_result.status,
                     result=dict(raw_result.result),
                     error=raw_result.error,
