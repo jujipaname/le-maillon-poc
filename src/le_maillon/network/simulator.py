@@ -1198,6 +1198,13 @@ class NetworkSimulator:
         config: SimulatorConfig,
         runner: ScenarioRunner,
     ) -> ScenarioResult:
+        runner_owner = getattr(runner, "__self__", None)
+        owner_canonical_name = getattr(runner_owner, "canonical_name", None)
+        error_canonical_name = (
+            owner_canonical_name
+            if isinstance(owner_canonical_name, str) and owner_canonical_name
+            else name
+        )
         try:
             raw_result = await runner(self, config)
             if isinstance(raw_result, ScenarioResult):
@@ -1226,7 +1233,7 @@ class NetworkSimulator:
                 ScenarioResult(
                     scenario_id=scenario_id,
                     requested_name=name,
-                    canonical_name=name,
+                    canonical_name=error_canonical_name,
                     status="failed",
                     result={},
                     error="scénario annulé",
@@ -1237,7 +1244,7 @@ class NetworkSimulator:
             result = ScenarioResult(
                 scenario_id=scenario_id,
                 requested_name=name,
-                canonical_name=name,
+                canonical_name=error_canonical_name,
                 status="failed",
                 result={},
                 error=str(exc),

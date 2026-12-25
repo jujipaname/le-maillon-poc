@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import warnings
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,15 @@ from le_maillon.util.ids import (
 CHECKPOINT_HEIGHTS = (5, 10, 15, 20, 25, 30)
 START_MS = 1_700_000_000_000
 EXPECTED_NODES = ("rpi-01", "rpi-02", "rpi-03", "rpi-04")
+
+
+def _scenario_task_names(run_id: str) -> set[str]:
+    prefix = f"le-maillon:scenario:{run_id}:"
+    return {
+        task.get_name()
+        for task in asyncio.all_tasks()
+        if task.get_name().startswith(prefix)
+    }
 
 
 def _load_test_module():
@@ -309,7 +319,13 @@ async def test_load_scenario_end_to_end_counters_pruning_metrics_and_secrets(
             storage = simulator.active_storages[node_id]
             headers = list(storage.iter_headers())
             assert [header.height for header in headers] == list(range(31))
+            assert headers == [block.proposal.header for block in archive]
             assert headers[0].transactions_root == compute_transactions_root(())
+            assert headers[0].previous_hash == b"\x00" * 32
+            for height in range(1, 31):
+                assert headers[height].previous_hash == compute_block_hash(
+                    archive[height - 1].proposal
+                )
             active_blocks = list(storage.iter_blocks())
             assert [
                 block.proposal.header.height for block in active_blocks
@@ -588,6 +604,158 @@ def test_load_test_parameters_are_strictly_bounded():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("block_count", "burst_size"),
+    [
+        (1, 1),
+        (19, 5),
+        (20, 1),
+        (21, 5),
+        (24, 1),
+        (25, 5),
+        (26, 1),
+        (30, 1),
+    ],
+)
+async def test_accepted_bounds_transitions_windows_counters_and_burst_yields(
+    tmp_path, monkeypatch, block_count, burst_size
+):
+    load_test = _load_test_module()
+    sleep_calls = []
+    real_sleep = asyncio.sleep
+
+    async def sleep_spy(delay, *args, **kwargs):
+        sleep_calls.append(delay)
+        return await real_sleep(delay, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_spy)
+    async with _running_simulator(tmp_path) as (simulator, _backend):
+        scenario = load_test.LoadTestScenario(
+            block_count=block_count, burst_size=burst_size
+        )
+        result = await simulator.run_scenario(
+            "load_ramp", runner=scenario.run
+        )
+        assert result.status == "completed", result.error
+        assert result.requested_name == "load_ramp"
+        assert result.canonical_name == "load_test"
+        summary = result.result
+
+        expected_checkpoints = [
+            height for height in CHECKPOINT_HEIGHTS if height <= block_count
+        ]
+        last_purged = (
+            expected_checkpoints[-1] - load_test.RETENTION_BLOCKS
+            if expected_checkpoints
+            else -1
+        )
+        active_start = max(0, last_purged + 1)
+        expected_active_heights = list(
+            range(active_start, block_count + 1)
+        )
+        expected_active_transactions = sum(
+            2 for height in expected_active_heights if height > 0
+        )
+        expected_transactions = block_count * 2
+        expected_purged_transactions = (
+            expected_transactions - expected_active_transactions
+        )
+        expected_burst_count = (
+            block_count + burst_size - 1
+        ) // burst_size
+
+        assert summary["final_height"] == block_count
+        assert summary["parameters"] == {
+            "block_count": block_count,
+            "tx_per_block": 2,
+            "burst_size": burst_size,
+            "max_burst_blocks": 5,
+            "total_transactions": expected_transactions,
+            "burst_count": expected_burst_count,
+            "checkpoint_heights": expected_checkpoints,
+            "checkpoint_interval": 5,
+            "retention_blocks": 20,
+        }
+        assert summary["archive"]["block_count"] == block_count + 1
+        assert summary["archive"]["header_count"] == block_count + 1
+        assert summary["archive"]["transaction_count"] == expected_transactions
+        assert summary["archive"]["checkpoint_heights"] == expected_checkpoints
+        assert summary["metrics"]["finalization_count"] == block_count + 1
+        assert summary["metrics"]["transactions"] == expected_transactions
+        assert sleep_calls == [0] * (expected_burst_count - 1)
+
+        archive = list(simulator.archive_storage.iter_blocks())
+        archive_headers = [block.proposal.header for block in archive]
+        assert [header.height for header in archive_headers] == list(
+            range(block_count + 1)
+        )
+        for node_id in EXPECTED_NODES:
+            storage = simulator.active_storages[node_id]
+            headers = list(storage.iter_headers())
+            assert headers == archive_headers
+            active_blocks = list(storage.iter_blocks())
+            assert [
+                block.proposal.header.height for block in active_blocks
+            ] == expected_active_heights
+            assert sum(
+                len(block.proposal.transactions) for block in active_blocks
+            ) == expected_active_transactions
+            assert [
+                checkpoint.height
+                for checkpoint in storage.iter_checkpoints()
+            ] == expected_checkpoints
+            for purged_height in range(active_start):
+                with pytest.raises(PrunedBlockError):
+                    storage.read_block(purged_height)
+
+            active = summary["active"][node_id]
+            assert active["block_count"] == len(expected_active_heights)
+            assert active["header_count"] == block_count + 1
+            assert active["transaction_count"] == expected_active_transactions
+            assert (
+                active["purged_transaction_count"]
+                == expected_purged_transactions
+            )
+            assert active["checkpoint_count"] == len(expected_checkpoints)
+            assert active["active_heights"] == expected_active_heights
+            assert active["header_heights"] == list(range(block_count + 1))
+            assert active["checkpoint_heights"] == expected_checkpoints
+            pruning = summary["pruning"][node_id]
+            assert pruning["removed_transactions"] == expected_purged_transactions
+            assert [
+                event["checkpoint_height"] for event in pruning["events"]
+            ] == expected_checkpoints
+
+        progress = summary["progress"]
+        assert [event["height"] for event in progress] == list(
+            range(block_count + 1)
+        )
+        assert [event["blocks_completed"] for event in progress] == list(
+            range(1, block_count + 2)
+        )
+        assert [
+            event["transactions_completed"] for event in progress
+        ] == [height * 2 for height in range(block_count + 1)]
+        assert [event["event_id"] for event in progress] == [
+            f"{simulator.run_id}:load_test:{height:04d}"
+            for height in range(block_count + 1)
+        ]
+        assert all(event["scenario"] == "load_test" for event in progress)
+        assert all(
+            event["run_id"] == simulator.run_id for event in progress
+        )
+        for event in progress:
+            if event["height"] in expected_checkpoints:
+                assert event["checkpoint"]["height"] == event["height"]
+                assert set(event["pruning"]) == set(EXPECTED_NODES)
+            else:
+                assert event["checkpoint"] is None
+                assert event["pruning"] is None
+        assert simulator.scenario_tasks == {}
+        assert not _scenario_task_names(simulator.run_id)
+
+
+@pytest.mark.asyncio
 async def test_progress_callback_is_ordered_unique_stable_and_bursts_yield(
     tmp_path, monkeypatch
 ):
@@ -649,15 +817,212 @@ async def test_progress_callback_is_ordered_unique_stable_and_bursts_yield(
 
 
 @pytest.mark.asyncio
-async def test_economic_refusal_stops_without_mutating_configuration(tmp_path):
+async def test_validation_detects_real_sqlite_corruption_of_purged_header(
+    tmp_path, monkeypatch
+):
+    load_test = _load_test_module()
+    async with _running_simulator(tmp_path) as (simulator, _backend):
+        scenario = load_test.LoadTestScenario(
+            block_count=25, burst_size=5
+        )
+        original_collect = scenario._collect_result
+
+        def corrupt_purged_header_then_collect(**kwargs):
+            storage = simulator.active_storages["rpi-01"]
+            assert storage.path is not None and storage.path.is_file()
+            with pytest.raises(PrunedBlockError):
+                storage.read_block(5)
+            header = storage.read_header(5)
+            corrupted = replace(
+                header,
+                state_root=(
+                    bytes([header.state_root[0] ^ 0xFF])
+                    + header.state_root[1:]
+                ),
+            )
+            connection = storage._require_conn()
+            connection.execute(
+                "UPDATE headers SET header = ? WHERE height = 5",
+                (corrupted.canonical_payload(),),
+            )
+            assert storage.read_header(5) == corrupted
+            return original_collect(**kwargs)
+
+        monkeypatch.setattr(
+            scenario, "_collect_result", corrupt_purged_header_then_collect
+        )
+        result = await simulator.run_scenario(
+            "load_test", runner=scenario.run
+        )
+
+        assert result.status == "failed"
+        assert result.requested_name == result.canonical_name == "load_test"
+        assert "en-tête actif divergent de l'archive" in (result.error or "")
+        assert "rpi-01" in (result.error or "")
+        assert "hauteur 5" in (result.error or "")
+
+
+@pytest.mark.asyncio
+async def test_archive_height_error_uses_actual_final_height(
+    tmp_path, monkeypatch
+):
+    load_test = _load_test_module()
+    async with _running_simulator(tmp_path) as (simulator, _backend):
+        scenario = load_test.LoadTestScenario(
+            block_count=1, burst_size=1
+        )
+        original_collect = scenario._collect_result
+
+        def truncate_archive_then_collect(**kwargs):
+            blocks = list(simulator.archive_storage.iter_blocks())
+            assert [block.proposal.header.height for block in blocks] == [0, 1]
+            monkeypatch.setattr(
+                simulator.archive_storage,
+                "iter_blocks",
+                lambda: iter(blocks[:-1]),
+            )
+            return original_collect(**kwargs)
+
+        monkeypatch.setattr(
+            scenario, "_collect_result", truncate_archive_then_collect
+        )
+        result = await simulator.run_scenario(
+            "load_test", runner=scenario.run
+        )
+
+        assert result.status == "failed"
+        assert result.error == "hauteurs d'archive non contiguës 0..1"
+
+
+@pytest.mark.asyncio
+async def test_load_ramp_cancellation_records_canonical_alias_without_orphan(
+    tmp_path, monkeypatch
+):
+    load_test = _load_test_module()
+    async with _running_simulator(tmp_path) as (simulator, _backend):
+        registry = importlib.import_module("le_maillon.scenarios.registry")
+        await registry.register_scenarios(simulator)
+        run_id = simulator.run_id
+        yielded = asyncio.Event()
+        real_sleep = asyncio.sleep
+
+        async def sleep_spy(delay, *args, **kwargs):
+            if delay == 0:
+                yielded.set()
+            return await real_sleep(delay, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep_spy)
+        handle = await simulator.start_scenario("load_ramp")
+        await asyncio.wait_for(yielded.wait(), timeout=1)
+        assert handle.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await handle._task
+
+        assert handle.done() and handle.cancelled()
+        assert simulator.scenario_tasks == {}
+        assert not _scenario_task_names(run_id)
+        history = simulator._scenario_history[run_id]
+        assert len(history) == 1
+        cancelled = history[0]
+        assert cancelled.status == "failed"
+        assert cancelled.requested_name == "load_ramp"
+        assert cancelled.canonical_name == "load_test"
+        assert cancelled.error == "scénario annulé"
+        assert simulator.scenario_results == (cancelled,)
+        assert load_test.LoadTestScenario.canonical_name == "load_test"
+
+
+@pytest.mark.asyncio
+async def test_reset_during_load_ramp_yield_preserves_new_run_and_alias_history(
+    tmp_path, monkeypatch
+):
+    load_test = _load_test_module()
+    async with _running_simulator(tmp_path) as (simulator, _backend):
+        registry = importlib.import_module("le_maillon.scenarios.registry")
+        await registry.register_scenarios(simulator)
+        old_run_id = simulator.run_id
+        yielded = asyncio.Event()
+        real_sleep = asyncio.sleep
+
+        async def sleep_spy(delay, *args, **kwargs):
+            if delay == 0:
+                yielded.set()
+            return await real_sleep(delay, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep_spy)
+        handle = await simulator.start_scenario("load_ramp")
+        await asyncio.wait_for(yielded.wait(), timeout=1)
+        old_task = handle._task
+        await simulator.reset(simulator.config)
+        new_run_id = simulator.run_id
+
+        assert new_run_id != old_run_id
+        assert old_task.done() and old_task.cancelled()
+        assert not _scenario_task_names(old_run_id)
+        assert not _scenario_task_names(new_run_id)
+        assert simulator.scenario_tasks == {}
+        old_history = simulator._scenario_history[old_run_id]
+        assert len(old_history) == 1
+        assert old_history[0].status == "failed"
+        assert old_history[0].requested_name == "load_ramp"
+        assert old_history[0].canonical_name == "load_test"
+        assert old_history[0].error == "scénario annulé"
+
+        new_scenario = load_test.LoadTestScenario(
+            block_count=1, burst_size=1
+        )
+        new_result = await simulator.run_scenario(
+            "load_ramp", runner=new_scenario.run
+        )
+        assert new_result.status == "completed", new_result.error
+        assert new_result.requested_name == "load_ramp"
+        assert new_result.canonical_name == "load_test"
+        assert new_result.result["final_height"] == 1
+        assert simulator.run_id == new_run_id
+        assert simulator.scenario_results == (new_result,)
+        assert simulator._scenario_history[old_run_id] == old_history
+        assert simulator.scenario_tasks == {}
+        assert not _scenario_task_names(old_run_id)
+        assert not _scenario_task_names(new_run_id)
+
+
+@pytest.mark.asyncio
+async def test_economic_refusal_preserves_configuration_and_documents_partial_effects(
+    tmp_path,
+):
     economy = EconomyConfig(lock_duration_days=0, exit_fee_pct=2)
     async with _running_simulator(
         tmp_path, economy=economy
     ) as (simulator, _backend):
         registry = importlib.import_module("le_maillon.scenarios.registry")
         await registry.register_scenarios(simulator)
-        result = await simulator.run_scenario("load_test")
+        configuration_before = simulator.config.economy.model_copy(deep=True)
+        result = await simulator.run_scenario("load_ramp")
+
         assert result.status == "failed"
+        assert result.requested_name == "load_ramp"
+        assert result.canonical_name == "load_test"
         assert "fee_amount/net_amount incohérents" in (result.error or "")
+        assert result.result == {}
+        assert simulator.config.economy == configuration_before
         assert simulator.config.economy.exit_fee_pct == 2
         assert simulator.config.economy.lock_duration_days == 0
+
+        # Option A : le refus n'est pas atomique. La genèse et l'avance
+        # d'horloge précèdent volontairement l'échec de la hauteur 1.
+        archive = list(simulator.archive_storage.iter_blocks())
+        assert [block.proposal.header.height for block in archive] == [0]
+        assert archive[0].proposal.transactions == ()
+        assert simulator.clock.now_ms() == START_MS + 1000
+        genesis_hash = compute_block_hash(archive[0].proposal)
+        for node in simulator.nodes:
+            storage = simulator.active_storages[node.node_id]
+            assert [
+                block.proposal.header.height
+                for block in storage.iter_blocks()
+            ] == [0]
+            assert [header.height for header in storage.iter_headers()] == [0]
+            engine = simulator.consensus_for(node.node_id)
+            assert engine.state(0, "prepare", genesis_hash).prepared is True
+            assert engine.state(0, "commit", genesis_hash).finalized is True
+        assert simulator.scenario_tasks == {}

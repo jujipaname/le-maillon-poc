@@ -373,12 +373,15 @@ class LoadTestScenario:
         ]
 
         archive_blocks = list(simulator.archive_storage.iter_blocks())
-        if [
-            block.proposal.header.height for block in archive_blocks
-        ] != expected_heights:
-            raise RuntimeError("hauteurs d'archive non contiguës 0..30")
+        archive_headers = [block.proposal.header for block in archive_blocks]
+        if [header.height for header in archive_headers] != expected_heights:
+            raise RuntimeError(
+                f"hauteurs d'archive non contiguës 0..{final_height}"
+            )
         if archive_blocks[0].proposal.transactions != ():
             raise RuntimeError("genèse d'archive non vide")
+        if archive_headers[0].previous_hash != b"\x00" * 32:
+            raise RuntimeError("previous_hash de genèse d'archive incohérent")
         archive_transactions = sum(
             len(block.proposal.transactions) for block in archive_blocks
         )
@@ -405,10 +408,31 @@ class LoadTestScenario:
                 raise RuntimeError(
                     f"en-têtes actifs incomplets sur {node_id}"
                 )
+            for height, (header, archive_header) in enumerate(
+                zip(headers, archive_headers)
+            ):
+                if header != archive_header:
+                    raise RuntimeError(
+                        f"en-tête actif divergent de l'archive sur {node_id} "
+                        f"à la hauteur {height}"
+                    )
             if headers[0].transactions_root != _EMPTY_TX_ROOT:
                 raise RuntimeError(
                     f"en-tête de genèse non vide sur {node_id}"
                 )
+            if headers[0].previous_hash != b"\x00" * 32:
+                raise RuntimeError(
+                    f"previous_hash de genèse incohérent sur {node_id}"
+                )
+            for height in range(1, final_height + 1):
+                expected_previous_hash = compute_block_hash(
+                    archive_blocks[height - 1].proposal
+                )
+                if headers[height].previous_hash != expected_previous_hash:
+                    raise RuntimeError(
+                        f"chaînage previous_hash incohérent sur {node_id} "
+                        f"à la hauteur {height}"
+                    )
             active_blocks = list(storage.iter_blocks())
             node_pruning = pruning_by_node.get(node_id, [])
             last_purged = (

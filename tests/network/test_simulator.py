@@ -24,6 +24,7 @@ from le_maillon.domain.models import (
     Block,
     BlockHeader,
     BlockProposal,
+    ScenarioResult,
     Transaction,
 )
 from le_maillon.network.committee import select_committee
@@ -1641,6 +1642,76 @@ async def test_scenario_results_history_is_separate_from_active_tasks(tmp_path):
         assert result.result == {"value": 42}
         assert simulator.scenario_tasks == {}
         assert simulator.scenario_results == (result,)
+
+
+@pytest.mark.asyncio
+async def test_scenario_result_keeps_its_own_canonical_name_on_alias_success(
+    tmp_path,
+):
+    async with running_simulator(tmp_path) as simulator:
+        class Runner:
+            canonical_name = "owner-canonical"
+
+            async def run(self, sim, config):
+                return ScenarioResult(
+                    scenario_id="raw-id",
+                    requested_name="raw-requested",
+                    canonical_name="raw-canonical",
+                    status="completed",
+                    result={"value": 42},
+                )
+
+        result = await simulator.run_scenario(
+            "public-alias", simulator.config, runner=Runner().run
+        )
+        assert result.status == "completed"
+        assert result.requested_name == "public-alias"
+        assert result.canonical_name == "raw-canonical"
+        assert result.result == {"value": 42}
+
+
+@pytest.mark.asyncio
+async def test_mapping_success_keeps_requested_name_as_canonical_on_alias(
+    tmp_path,
+):
+    async with running_simulator(tmp_path) as simulator:
+        class Runner:
+            canonical_name = "owner-canonical"
+
+            async def run(self, sim, config):
+                return {"value": 42, "canonical_name": "mapping-value"}
+
+        result = await simulator.run_scenario(
+            "public-alias", simulator.config, runner=Runner().run
+        )
+        assert result.status == "completed"
+        assert result.requested_name == result.canonical_name == "public-alias"
+        assert result.result == {
+            "value": 42,
+            "canonical_name": "mapping-value",
+        }
+
+
+@pytest.mark.asyncio
+async def test_scenario_error_uses_runner_owner_canonical_name_on_alias(tmp_path):
+    async with running_simulator(tmp_path) as simulator:
+        class Runner:
+            canonical_name = "owner-canonical"
+
+            async def run(self, sim, config):
+                raise RuntimeError("échec injecté")
+
+        result = await simulator.run_scenario(
+            "public-alias", simulator.config, runner=Runner().run
+        )
+        assert result.status == "failed"
+        assert result.requested_name == "public-alias"
+        assert result.canonical_name == "owner-canonical"
+        assert result.error == "échec injecté"
+
+        missing = await simulator.run_scenario("missing")
+        assert missing.status == "failed"
+        assert missing.requested_name == missing.canonical_name == "missing"
 
 
 @pytest.mark.asyncio
