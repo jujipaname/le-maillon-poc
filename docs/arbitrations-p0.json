@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T17:06:04Z",
+  "updated_at": "2026-12-25T17:18:09Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -314,6 +314,22 @@
             ".superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md",
             ".superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md",
             ".superpowers/sdd/PLAN_P0/task-18-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T17:18:09Z",
+          "verdict": "KO",
+          "findings": [
+            "task-18-shutdown-deadlock-active-finalization-retry",
+            "task-18-waiter-cancellation-propagates-to-shared-singleflight"
+          ],
+          "decision": "PAUSE obligatoire : troisième KO consécutif ; arbitrage explicite Flo requis avant tout correctif.",
+          "commits": [
+            "5a8f245e696e618ce80c9d191ef85428432a88d8"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a1-review-report.md"
           ],
           "close": false
         }

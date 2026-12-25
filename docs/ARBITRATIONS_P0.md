@@ -82,7 +82,7 @@ Commit initial : `11eb252d965de12c83172da96142fcbd42f9c72e`.
 
 Les rapports de chaque cycle sont référencés dans le JSON. Les limites acceptées sont dans `docs/TELEMETRY_LIMITS.md` ; la clôture est prouvée par `.superpowers/sdd/PLAN_P0/task-17-closure-review-report.md`.
 
-### Task 18 — deux KO, A1 implémenté mais non revu
+### Task 18 — trois KO, pause sur le cycle de vie A1
 
 Commit initial : `31deb92bc08fa2669ba66e6b71eaebbfdb381b9e`.
 
@@ -90,10 +90,11 @@ Commit initial : `31deb92bc08fa2669ba66e6b71eaebbfdb381b9e`.
 |---|---|---|---|
 | Revue initiale | KO, **7 Important + 4 Minor** | **A complète avec fault injection**. | `f2fe9362dd94cff58a5be5ceb775c567a4d92deb`, `ad466ff6e7e4df58f5210d132aa01be9171df3f6` |
 | Contre-revue A/B | KO, seulement **A1 restant** | **A1 ciblé** sur `_archived_heights`, `ready` à la création, atomicité et `wait_for_flush`, avec test du vrai chemin sans appel archive manuel tardif. | `5a8f245e696e618ce80c9d191ef85428432a88d8` |
+| Contre-revue A1 | KO, **2 Important** | **PAUSE détecteur** : deadlock de shutdown pendant un retry et annulation propagée aux tâches single-flight. Arbitrage explicite de Flo requis avant tout correctif. | Aucun correctif post-revue |
 
-La cause racine du second cycle reçoit l’ID `task-18-delayed-finalization-events-lost-or-after-completion`. Elle est distincte de `task-18-finalization-transient-measurement-lost` du premier cycle : réutiliser le même ID pour ces défauts différents créerait un faux doublon et une pause indue.
+La cause racine du second cycle reçoit l’ID `task-18-delayed-finalization-events-lost-or-after-completion`. Elle est distincte de `task-18-finalization-transient-measurement-lost` du premier cycle : réutiliser le même ID pour ces défauts différents créerait un faux doublon et une pause indue. Le troisième cycle utilise les IDs précis `task-18-shutdown-deadlock-active-finalization-retry` et `task-18-waiter-cancellation-propagates-to-shared-singleflight`.
 
-Preuves : `.superpowers/sdd/PLAN_P0/task-18-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md` et `.superpowers/sdd/PLAN_P0/task-18-report.md`. Les tests GREEN du job A1 ne constituent pas sa revue indépendante.
+**État actuel : paused à trois KO consécutifs.** Preuves : `.superpowers/sdd/PLAN_P0/task-18-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md` et `.superpowers/sdd/PLAN_P0/task-18-report.md`. Les tests GREEN du job A1 ne constituent pas sa revue indépendante.
 
 ## Politique de détection de boucles
 

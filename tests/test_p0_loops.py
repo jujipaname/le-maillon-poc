@@ -129,17 +129,20 @@ def test_task_17_is_green_after_five_kos_then_explicit_ok_close(tmp_path: Path) 
     assert rows[0]["consecutive_provider_failures"] == 0
 
 
-def test_delivered_register_has_task_18_watch_and_task_17_green() -> None:
+def test_delivered_register_is_consistent_and_task_17_green() -> None:
     result, rows = run_check(ROOT / "docs" / "arbitrations-p0.json")
 
     print(result.stdout, end="")
     print(f"CHECK_EXIT={result.returncode}")
-    assert result.returncode == 0, result.stderr
+    expected_exit = 2 if any(row["state"] == "paused" for row in rows) else 0
+    assert result.returncode == expected_exit, result.stderr
     by_task = {row["task"]: row for row in rows}
-    assert by_task["task-18"]["state"] == "watch"
-    assert by_task["task-18"]["consecutive_kos"] == 2
-    assert by_task["task-18"]["total_kos"] == 2
-    assert by_task["task-18"]["recurring_findings"] == []
+    task_18 = by_task["task-18"]
+    assert task_18["total_kos"] >= 2
+    assert 0 <= task_18["consecutive_kos"] <= task_18["total_kos"]
+    if task_18["consecutive_kos"] >= 3:
+        assert task_18["state"] == "paused"
+        assert "pause_consecutive_kos" in task_18["reasons"]
     assert by_task["task-17"]["state"] == "green"
     assert by_task["task-17"]["consecutive_kos"] == 0
     assert by_task["task-17"]["total_kos"] == 5
@@ -148,14 +151,20 @@ def test_delivered_register_has_task_18_watch_and_task_17_green() -> None:
 
 
 def test_third_consecutive_ko_pauses_and_check_exits_2(tmp_path: Path) -> None:
-    register = json.loads(
-        (ROOT / "docs" / "arbitrations-p0.json").read_text(encoding="utf-8")
-    )
+    register = make_register()
+    register["tasks"]["task-18"]["cycles"] = [
+        make_cycle(
+            "KO",
+            findings=(f"root-cause-{index}",),
+            decision="Correctif consigné",
+        )
+        for index in range(2)
+    ]
     register["tasks"]["task-18"]["cycles"].append(
         make_cycle(
             "KO",
             findings=("task-18-temporary-third-ko-proof",),
-            decision="Fixture temporaire : troisième KO sur le registre livré",
+            decision="Fixture temporaire : troisième KO",
         )
     )
     path = tmp_path / "register.json"
