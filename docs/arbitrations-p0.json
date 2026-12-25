@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T22:01:20Z",
+  "updated_at": "2026-12-25T22:04:22Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -529,6 +529,15 @@
         "expired_at": "2026-12-25T21:50:48Z",
         "expiry_reason": "new_cycle_recorded"
       }
+    },
+    "task-20": {
+      "title": "Guide utilisateur, scripts et préparation P1",
+      "status": "in_progress",
+      "review": {
+        "state": "pending",
+        "finding_id": "task-20-operation-p1-guides"
+      },
+      "cycles": []
     }
   },
   "standing_decisions": [
@@ -571,6 +580,10 @@
     {
       "id": "task-19-html-contract-option1-v2",
       "decision": "Flo valide l’option 1 pour Task 19 : nouvel original Downloads/Le maillon (5).html de 206591 octets, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89, avec le miroir interne .superpowers/sdd/PLAN_P0/Le maillon v2.html comme source de copie privilégiée. Le SHA 19cb2205…1987 n’est pas utilisé comme original ou source ; il est seulement l’empreinte dérivée de la copie après retrait du beacon. Reprise scopée task-19-html-contract-option1-v2 avec mammouth/mistral-5-flash#max et preflight ses_d511db1f3ffei8mnFS4wIi1NQB ; seule la raison exacte immediate_pause:task-19-html-missing-three-p0-scenarios est levée, toutes les autres pauses sont conservées et tout record_cycle expire la levée. Aucun push ou merge."
+    },
+    {
+      "id": "task-20-operation-p1-guides-launch",
+      "decision": "Task 20 autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 : scripts dev.sh/verify.sh et tests, push-all.sh testé uniquement avec un faux git jamais contre les remotes, README réel, docs/P1_PORTING.md, docs/API_P0.md et VERSION, avec exécution réelle de scripts/verify.sh. DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. Aucun push, merge, installation implicite ou changement réseau/firewall. Task 13 reste ouverte pour sa revue indépendante."
     }
   ]
 }

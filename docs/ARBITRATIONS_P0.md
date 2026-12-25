@@ -130,6 +130,14 @@ Les sorties post-arrêt fraîches sont conservées dans `.superpowers/sdd/PLAN_P
 
 Le cycle **OK close** est enregistré à `2026-12-25T22:01:20Z` avec le commit `24f68bffc755f8723e55b8fda11279921e6b1dca` et les rapports de revue, recovery, post-arrêt et live. État détecteur : **green**, `reasons=[]`, aucun pending, **5 KO historiques conservés**, zéro KO consécutif et zéro erreur provider consécutive. Vérifications fraîches avant clôture : **2 tests recovery passed in 0.18s**, **47 tests p0_loops**, **1330 passed, 8 skipped in 46.50s**, original Mac toujours au SHA `2e948c9c…f89`. Gemma reste arrêté et aucun push n’a été effectué.
 
+### Task 20 — Guide utilisateur, scripts et préparation P1
+
+**État initial : in_progress, pending `task-20-operation-p1-guides`, zéro cycle.** Task 20 est autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 dans `992b53aa7cf33b459b323512f13c1cc9ff676982`. Plane : Task 20 **In Progress**, commentaire de démarrage `aa0ca3a3-2e69-431e-89c3-fa1f3e6375c9` ; pointeur Task 19 clos avec commentaire `22131d8a-48e8-4136-b09b-cac8094ecb14` ; nouveau pointeur `next-step-task-20` créé et relu `be929c51-721e-41f1-8ca7-7915b057af36`.
+
+Périmètre du plan lignes 848–879 : créer `scripts/dev.sh`, `scripts/verify.sh` et `docs/P1_PORTING.md` avec leurs tests ; modifier `README.md`, `docs/API_P0.md` et `VERSION`. Tester `push-all.sh` uniquement avec un faux exécutable `git` dans un `PATH` temporaire qui journalise les arguments, jamais contre les vrais remotes, en conservant l’ordre origin puis gitea et l’arrêt si le premier push échoue. `dev.sh` utilise le venv V3 et le port 8000 ; `verify.sh` exécute les tests sans installation ni modification réseau. Le README doit documenter prérequis, avertissement « réseau local de confiance, sans authentification », installation validée, tmux, URLs HTTP/WebSocket, ouverture MacBook, scénarios, limites, fallback simulé, mesures hôte, conservation des runs et dépannage sans modification firewall. `P1_PORTING.md` documente formats canoniques, entiers, domaines, vecteurs BLAKE3/Merkle/ML-DSA, machines prepare/commit/checkpoint, hash sans cercle, archive et interfaces Rust/Rattle, sans implémenter P1. Exécution réelle de `scripts/verify.sh` requise avant revue et clôture.
+
+Routage : DeepSeek free après preflight, Mistral 5 Flash `#max` Mammouth en repli, Haiku Mammouth `#max` seulement si Mistral échoue, jamais Gemma 4. Aucun push, merge, installation implicite ou changement réseau/firewall. Task 13 reste ouverte pour sa revue indépendante. Gemma reste arrêté.
+
 ## Politique de détection de boucles
 
 Les seuils sont dans `loop_policy` et ne sont modifiables que par une nouvelle décision consignée.
