@@ -116,8 +116,8 @@ Un verdict **OK** réinitialise les KO consécutifs et les échecs provider cons
 ### Vérifier sans écrire
 
 ```bash
-python scripts/p0_loops.py check --register docs/arbitrations-p0.json
-python scripts/p0_loops.py check --register docs/arbitrations-p0.json --task task-18
+.venv/bin/python scripts/p0_loops.py check --register docs/arbitrations-p0.json
+.venv/bin/python scripts/p0_loops.py check --register docs/arbitrations-p0.json --task task-18
 ```
 
 `check` affiche **un objet JSON par ligne et par tâche**, avec `task`, `state`, `reasons`, `consecutive_kos`, `total_kos`, `consecutive_provider_failures` et `recurring_findings`.
@@ -129,7 +129,7 @@ python scripts/p0_loops.py check --register docs/arbitrations-p0.json --task tas
 ### Enregistrer une décision avant exécution
 
 ```bash
-python scripts/p0_loops.py record \
+.venv/bin/python scripts/p0_loops.py record \
   --register docs/arbitrations-p0.json \
   --task task-18 \
   --verdict KO \
