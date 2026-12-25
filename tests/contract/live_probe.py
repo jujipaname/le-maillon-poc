@@ -38,13 +38,33 @@ DEFAULT_RESULTS = (
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 SCENARIO_ORDER = (
     "first_payment",
-    "load_test",
-    "load_ramp",
     "attack_corrupt_node",
     "attack_sybil_flood",
     "byzantine_attack",
+    "load_test",
+    "load_ramp",
     "network_partition",
 )
+ATTACK_SCENARIOS = {
+    "attack_corrupt_node",
+    "attack_sybil_flood",
+    "byzantine_attack",
+}
+RESET_REASONS = {
+    "reset_initial": (
+        "Run initial : genèse vide, hauteur 0 et archive 0 requises par la sonde"
+    ),
+    "reset_before_load_test": (
+        "Genèse vide à la hauteur 0 requise par load_test.py"
+    ),
+    "reset_before_load_ramp": (
+        "Genèse vide à la hauteur 0 requise par load_test.py pour load_ramp"
+    ),
+    "reset_before_network_partition": (
+        "Hauteur 0, stockages actifs et archive vides requis par partition.py"
+    ),
+    "reset_final": "Nettoyage final sans rejeu des scénarios",
+}
 ECONOMY_FIELDS = {
     "monthly_injection_eurc": "injection",
     "exit_fee_pct": "fee",
@@ -586,6 +606,54 @@ def _height(frame: Any) -> int:
     return metrics["block_height"]
 
 
+def _archive_block_count(frame: Any) -> int:
+    storage = _telemetry(frame).get("storage")
+    archive = storage.get("archive") if isinstance(storage, dict) else None
+    if not isinstance(archive, dict) or not isinstance(archive.get("block_count"), int):
+        raise ProbeError("archive.block_count absent de la télémétrie")
+    return archive["block_count"]
+
+
+def _storage_is_empty(frame: Any) -> bool:
+    storage = _telemetry(frame).get("storage")
+    if not isinstance(storage, dict):
+        return False
+    archive = storage.get("archive")
+    if not isinstance(archive, dict):
+        return False
+    fields = ("block_count", "canonical_bytes", "crypto_raw_bytes")
+    return all(storage.get(field) == 0 for field in fields) and all(
+        archive.get(field) == 0 for field in fields
+    )
+
+
+def _state_evidence(frame: Any) -> dict[str, Any]:
+    return {
+        "run_id": _run_id(frame),
+        "height": _height(frame),
+        "archive_block_count": _archive_block_count(frame),
+    }
+
+
+def _attack_setup_checks(frame: Any) -> list[dict[str, Any]]:
+    height = _height(frame)
+    archive_block_count = _archive_block_count(frame)
+    return [
+        {
+            "check": "setup_height",
+            "actual": height,
+            "expected": ">= 2",
+            "ok": height >= 2,
+        },
+        {
+            "check": "setup_archive_block_count",
+            "actual": archive_block_count,
+            "expected": ">= 3",
+            "ok": archive_block_count >= 3,
+        },
+    ]
+
+
 def _event(frame: Any) -> dict[str, Any] | None:
     if not isinstance(frame, dict):
         return None
@@ -617,22 +685,40 @@ def _snapshot_signature(frame: Any) -> dict[str, Any]:
     }
 
 
-def _oracle_checks(name: str, result: dict[str, Any], frame: Any) -> list[dict[str, Any]]:
+def _oracle_checks(
+    name: str,
+    result: dict[str, Any],
+    frame: Any,
+    *,
+    before_frame: Any = None,
+    after_frame: Any = None,
+) -> list[dict[str, Any]]:
     """Reprend les oracles publics des tests de scénarios, sans nouvelle règle."""
     checks: list[dict[str, Any]] = []
 
     def check(label: str, actual: Any, expected: Any) -> None:
-        checks.append({"check": label, "actual": actual, "expected": expected, "ok": actual == expected})
+        checks.append(
+            {
+                "check": label,
+                "actual": actual,
+                "expected": expected,
+                "ok": actual == expected,
+            }
+        )
 
     payload = result.get("result")
     if not isinstance(payload, dict):
         payload = {}
     if name == "first_payment":
-        check("balances", payload.get("balances"), {
-            "citizen-demo": 87_500_000,
-            "merchant-demo": 7_500_000,
-            "supplier-demo": 5_000_000,
-        })
+        check(
+            "balances",
+            payload.get("balances"),
+            {
+                "citizen-demo": 87_500_000,
+                "merchant-demo": 7_500_000,
+                "supplier-demo": 5_000_000,
+            },
+        )
         check("minted_total", payload.get("minted_total"), 100_000_000)
         check("burned_total", payload.get("burned_total"), 0)
         check("height_after_first_payment", _height(frame), 2)
@@ -643,47 +729,93 @@ def _oracle_checks(name: str, result: dict[str, Any], frame: Any) -> list[dict[s
         check("parameters.block_count", parameters.get("block_count"), 30)
         check("parameters.tx_per_block", parameters.get("tx_per_block"), 2)
         burst_size = parameters.get("burst_size")
-        checks.append({
-            "check": "parameters.burst_size",
-            "actual": burst_size,
-            "expected": "entier entre 1 et 5",
-            "ok": isinstance(burst_size, int) and not isinstance(burst_size, bool) and 1 <= burst_size <= 5,
-        })
+        checks.append(
+            {
+                "check": "parameters.burst_size",
+                "actual": burst_size,
+                "expected": "entier entre 1 et 5",
+                "ok": isinstance(burst_size, int)
+                and not isinstance(burst_size, bool)
+                and 1 <= burst_size <= 5,
+            }
+        )
         check("parameters.max_burst_blocks", parameters.get("max_burst_blocks"), 5)
         check("parameters.total_transactions", parameters.get("total_transactions"), 60)
-        check("parameters.burst_count", parameters.get("burst_count"), (30 + burst_size - 1) // burst_size if isinstance(burst_size, int) and not isinstance(burst_size, bool) and burst_size > 0 else None)
-        check("parameters.checkpoint_heights", parameters.get("checkpoint_heights"), [0, 5, 10, 15, 20, 25, 30])
+        expected_burst_count = (
+            (30 + burst_size - 1) // burst_size
+            if isinstance(burst_size, int)
+            and not isinstance(burst_size, bool)
+            and burst_size > 0
+            else None
+        )
+        check("parameters.burst_count", parameters.get("burst_count"), expected_burst_count)
+        check(
+            "parameters.checkpoint_heights",
+            parameters.get("checkpoint_heights"),
+            [0, 5, 10, 15, 20, 25, 30],
+        )
         check("parameters.checkpoint_interval", parameters.get("checkpoint_interval"), 5)
         check("parameters.retention_blocks", parameters.get("retention_blocks"), 20)
         archive = payload.get("archive")
-        check("archive.block_count", archive.get("block_count") if isinstance(archive, dict) else None, 31)
-        check("archive.transaction_count", archive.get("transaction_count") if isinstance(archive, dict) else None, 60)
-    elif name == "attack_corrupt_node":
-        check("fraud_alerts", payload.get("fraud_alerts"), 2)
-        check("height_before", payload.get("height_before"), 2)
-        check("height_after", payload.get("height_after"), 2)
-        check("archive_block_count_before", payload.get("archive_block_count_before"), 3)
-        check("archive_block_count_after", payload.get("archive_block_count_after"), 3)
-        check("archive_intact", payload.get("archive_intact"), True)
-        check("ledger_unchanged", payload.get("ledger_unchanged"), True)
-    elif name == "attack_sybil_flood":
-        check("fraud_alerts", payload.get("fraud_alerts"), 2)
-        check("spam_attempts", payload.get("spam_attempts"), 20)
-        check("spam_rejected", payload.get("spam_rejected"), 20)
-        check("height_before", payload.get("height_before"), 2)
-        check("height_after", payload.get("height_after"), 2)
-        check("quorum_lost", payload.get("quorum_lost"), True)
-        check("archive_intact", payload.get("archive_intact"), True)
-    elif name == "byzantine_attack":
-        check("fraud_alerts", payload.get("fraud_alerts"), 4)
-        check("rejected_transactions", payload.get("rejected_transactions"), 20)
-        check("height_before", payload.get("height_before"), 2)
-        check("height_after", payload.get("height_after"), 2)
-        check("archive_intact", payload.get("archive_intact"), True)
-        check("ledger_unchanged", payload.get("ledger_unchanged"), True)
+        check(
+            "archive.block_count",
+            archive.get("block_count") if isinstance(archive, dict) else None,
+            31,
+        )
+        check(
+            "archive.transaction_count",
+            archive.get("transaction_count") if isinstance(archive, dict) else None,
+            60,
+        )
+    elif name in ATTACK_SCENARIOS:
+        if before_frame is None or after_frame is None:
+            raise ProbeError(f"snapshots avant/après requis pour {name}")
+        before_height = _height(before_frame)
+        after_height = _height(after_frame)
+        before_archive = _archive_block_count(before_frame)
+        after_archive = _archive_block_count(after_frame)
+        checks.extend(_attack_setup_checks(before_frame))
+        check("telemetry_run_id_unchanged", _run_id(after_frame), _run_id(before_frame))
+        check("telemetry_height_unchanged", after_height, before_height)
+        check(
+            "telemetry_archive_block_count_unchanged",
+            after_archive,
+            before_archive,
+        )
+        check("height_before", payload.get("height_before"), before_height)
+        check("height_after", payload.get("height_after"), after_height)
+        check(
+            "archive_block_count_before",
+            payload.get("archive_block_count_before"),
+            before_archive,
+        )
+        check(
+            "archive_block_count_after",
+            payload.get("archive_block_count_after"),
+            after_archive,
+        )
+        if name == "attack_corrupt_node":
+            check("fraud_alerts", payload.get("fraud_alerts"), 2)
+            check("archive_intact", payload.get("archive_intact"), True)
+            check("ledger_unchanged", payload.get("ledger_unchanged"), True)
+        elif name == "attack_sybil_flood":
+            check("fraud_alerts", payload.get("fraud_alerts"), 2)
+            check("spam_attempts", payload.get("spam_attempts"), 20)
+            check("spam_rejected", payload.get("spam_rejected"), 20)
+            check("quorum_lost", payload.get("quorum_lost"), True)
+            check("archive_intact", payload.get("archive_intact"), True)
+        else:
+            check("fraud_alerts", payload.get("fraud_alerts"), 4)
+            check("rejected_transactions", payload.get("rejected_transactions"), 20)
+            check("archive_intact", payload.get("archive_intact"), True)
+            check("ledger_unchanged", payload.get("ledger_unchanged"), True)
     elif name == "network_partition":
         check("attempts", payload.get("attempts"), 3)
-        check("groups", payload.get("groups"), [["rpi-01", "rpi-02"], ["rpi-03", "rpi-04"]])
+        check(
+            "groups",
+            payload.get("groups"),
+            [["rpi-01", "rpi-02"], ["rpi-03", "rpi-04"]],
+        )
         check("quorum_required", payload.get("quorum_required"), 3)
         check("archive_block_count", payload.get("archive_block_count"), 1)
         check("archive_heights_after", payload.get("archive_heights_after"), [0])
@@ -718,6 +850,7 @@ class LiveProbe:
             "http": [],
             "websocket": {},
             "scenarios": [],
+            "reset_events": [],
             "failures": [],
             "final_reset": None,
         }
@@ -775,7 +908,9 @@ class LiveProbe:
             "first_frame": _safe_evidence(first),
             "run_id": run_id,
             "block_height": _height(first),
+            "archive_block_count": _archive_block_count(first),
             "metrics": _safe_evidence(telemetry.get("metrics")),
+            "storage": _safe_evidence(telemetry.get("storage")),
         }
         self.results["websocket"][label] = proof
         return first
@@ -836,53 +971,150 @@ class LiveProbe:
             ),
         }
         self.results["scenarios"].append(record)
+        before_frame: dict[str, Any] | None = None
+        after_frame: dict[str, Any] | None = None
         try:
             if self.ws is None:
                 self.connect_ws(f"scenario_{name}_pre_post")
+            if name in ATTACK_SCENARIOS:
+                before_frame = self._auxiliary_snapshot()
+                record["before_snapshot"] = _state_evidence(before_frame)
+                if _run_id(before_frame) != self.current_run_id:
+                    self.fail(
+                        "run_id du snapshot d'attaque différent du run courant",
+                        scenario=name,
+                        expected=self.current_run_id,
+                        actual=_run_id(before_frame),
+                    )
+                setup_checks = _attack_setup_checks(before_frame)
+                record["setup_checks"] = setup_checks
+                failed_setup = [item for item in setup_checks if not item["ok"]]
+                if failed_setup:
+                    self.fail(
+                        "préconditions d'attaque absentes avant le POST",
+                        scenario=name,
+                        checks=failed_setup,
+                    )
+
             payload = {"scenario": name, "config": self.contract.config}
-            response = self.request(f"scenario_{name}_post", "POST", f"/scenario/{name}", payload=payload, timeout=30)
+            response = self.request(
+                f"scenario_{name}_post",
+                "POST",
+                f"/scenario/{name}",
+                payload=payload,
+                timeout=30,
+            )
             record["post_status"] = response.status
             if response.status != 202:
-                self.fail("POST scénario sans 202", scenario=name, status=response.status, body=response.body)
+                self.fail(
+                    "POST scénario sans 202",
+                    scenario=name,
+                    status=response.status,
+                    body=response.body,
+                )
             body = response.body
             if not isinstance(body, dict):
                 self.fail("réponse scénario JSON invalide", scenario=name)
             scenario_id = body.get("scenario_id")
             run_id = _run_id(body)
-            record.update({"scenario_id": scenario_id, "run_id": run_id, "response": _safe_evidence(body)})
+            record.update(
+                {
+                    "scenario_id": scenario_id,
+                    "run_id": run_id,
+                    "response": _safe_evidence(body),
+                }
+            )
             if not isinstance(scenario_id, str) or not scenario_id:
                 self.fail("scenario_id absent", scenario=name)
-            if body.get("name") != name or body.get("status") != "running" or body.get("telemetry_capture") != "pre_start":
-                self.fail("métadonnées de démarrage scénario inattendues", scenario=name, body=body)
+            if (
+                body.get("name") != name
+                or body.get("status") != "running"
+                or body.get("telemetry_capture") != "pre_start"
+            ):
+                self.fail(
+                    "métadonnées de démarrage scénario inattendues",
+                    scenario=name,
+                    body=body,
+                )
             if run_id != self.current_run_id:
-                self.fail("run_id du scénario différent du run courant", scenario=name, expected=self.current_run_id, actual=run_id)
+                self.fail(
+                    "run_id du scénario différent du run courant",
+                    scenario=name,
+                    expected=self.current_run_id,
+                    actual=run_id,
+                )
             frame, result = self.wait_scenario(name, scenario_id, run_id)
+            if name in ATTACK_SCENARIOS:
+                after_frame = self._auxiliary_snapshot()
+                record["after_snapshot"] = _state_evidence(after_frame)
+                if _run_id(after_frame) != run_id:
+                    self.fail(
+                        "run_id du snapshot après attaque incorrect",
+                        scenario=name,
+                        expected=run_id,
+                        actual=_run_id(after_frame),
+                    )
             record["duration_s"] = time.monotonic() - started
             record["result_metadata"] = {
                 key: result.get(key)
-                for key in ("scenario_id", "requested_name", "canonical_name", "status", "error")
+                for key in (
+                    "scenario_id",
+                    "requested_name",
+                    "canonical_name",
+                    "status",
+                    "error",
+                )
             }
-            if result.get("scenario_id") != scenario_id or result.get("requested_name") != name:
-                self.fail("rattachement du résultat scénario incorrect", scenario=name, result=result)
+            if (
+                result.get("scenario_id") != scenario_id
+                or result.get("requested_name") != name
+            ):
+                self.fail(
+                    "rattachement du résultat scénario incorrect",
+                    scenario=name,
+                    result=result,
+                )
             expected_canonical = "load_test" if name == "load_ramp" else name
             if result.get("canonical_name") != expected_canonical:
-                self.fail("nom canonique scénario incorrect", scenario=name, expected=expected_canonical, actual=result.get("canonical_name"))
+                self.fail(
+                    "nom canonique scénario incorrect",
+                    scenario=name,
+                    expected=expected_canonical,
+                    actual=result.get("canonical_name"),
+                )
             if result.get("status") != "completed":
-                self.fail("scénario FAILED", scenario=name, error=result.get("error"))
-            checks = _oracle_checks(name, result, frame)
+                self.fail(
+                    "scénario FAILED",
+                    scenario=name,
+                    error=result.get("error"),
+                )
+            checks = _oracle_checks(
+                name,
+                result,
+                frame,
+                before_frame=before_frame,
+                after_frame=after_frame,
+            )
             record["oracle_checks"] = _safe_evidence(checks)
             failed_checks = [item for item in checks if not item["ok"]]
             if failed_checks:
-                self.fail("oracle métier du scénario en écart", scenario=name, checks=failed_checks)
+                self.fail(
+                    "oracle métier du scénario en écart",
+                    scenario=name,
+                    checks=failed_checks,
+                )
             record["ok"] = True
         except Exception as exc:
             record["ok"] = False
             record["error"] = f"{type(exc).__name__}: {exc}"
             record["duration_s"] = time.monotonic() - started
-            if not any(item.get("scenario") == name for item in self.results["failures"]):
-                self.results["failures"].append({"scenario": name, "message": str(exc)})
-            # Ne pas réinitialiser : les scénarios suivants sont tout de même
-            # tentés dans l'ordre pour rendre les incompatibilités visibles.
+            if not any(
+                item.get("scenario") == name for item in self.results["failures"]
+            ):
+                self.results["failures"].append(
+                    {"scenario": name, "message": str(exc)}
+                )
+            # Aucun reset caché ici : les resets du parcours sont explicites.
 
     def _auxiliary_snapshot(self) -> dict[str, Any]:
         """Lit un snapshot immédiat sans configurer ni réinitialiser le run."""
@@ -937,6 +1169,84 @@ class LiveProbe:
                     self.fail("hauteur de la réponse /tx incohérente", label=label)
         return response
 
+    def reset(
+        self,
+        label: str,
+        snapshot_label: str,
+        *,
+        require_empty_storage: bool = False,
+    ) -> dict[str, Any]:
+        """Réinitialise explicitement un run et vérifie sa nouvelle snapshot WS."""
+        previous_run = self.current_run_id
+        response = self.request(
+            label,
+            "POST",
+            "/reset",
+            payload={
+                "node_count": self.contract.reset_node_count,
+                "config": self.contract.config,
+            },
+            timeout=60,
+        )
+        event: dict[str, Any] = {
+            "execution_order": len(self.results["reset_events"]) + 1,
+            "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "label": label,
+            "reason": RESET_REASONS[label],
+            "status": response.status,
+            "previous_run_id": previous_run,
+            "new_run_id": None,
+            "height": None,
+            "archive_block_count": None,
+            "snapshot_label": snapshot_label,
+            "ok": False,
+        }
+        self.results["reset_events"].append(event)
+        if response.status != 200:
+            self.fail(
+                f"POST {label} sans 200",
+                status=response.status,
+                body=response.body,
+            )
+        new_run = _run_id(response.body)
+        event["new_run_id"] = new_run
+        if new_run == previous_run:
+            self.fail(f"{label} n'a pas créé de nouveau run")
+        if _height(response.body) != 0:
+            self.fail(
+                f"hauteur après {label} non nulle",
+                height=_height(response.body),
+            )
+        if _archive_block_count(response.body) != 0:
+            self.fail(
+                f"archive après {label} non vide",
+                archive_block_count=_archive_block_count(response.body),
+            )
+
+        self.current_run_id = new_run
+        self.close_ws()
+        first = self.connect_ws(snapshot_label)
+        if _run_id(first) != new_run:
+            self.fail(
+                f"run_id de la snapshot après {label} incorrect",
+                expected=new_run,
+                actual=_run_id(first),
+            )
+        if _height(first) != 0 or _archive_block_count(first) != 0:
+            self.fail(
+                f"snapshot après {label} non vide",
+                height=_height(first),
+                archive_block_count=_archive_block_count(first),
+            )
+        if require_empty_storage and not _storage_is_empty(first):
+            self.fail(f"stockages actifs non vides après {label}")
+        event.update(
+            height=_height(first),
+            archive_block_count=_archive_block_count(first),
+            ok=True,
+        )
+        return event
+
     def run(self) -> dict[str, Any]:
         try:
             openapi = self.request("openapi", "GET", "/openapi.json", timeout=15)
@@ -967,21 +1277,8 @@ class LiveProbe:
             configured_run = _run_id(configured.body)
             if configured_run == initial_run:
                 self.fail("/config n'a pas créé de nouveau run")
-            reset = self.request(
-                "reset_initial",
-                "POST",
-                "/reset",
-                payload={"node_count": self.contract.reset_node_count, "config": self.contract.config},
-                timeout=60,
-            )
-            if reset.status != 200:
-                self.fail("POST /reset initial sans 200", status=reset.status, body=reset.body)
-            reset_run = _run_id(reset.body)
-            if reset_run == configured_run:
-                self.fail("/reset initial n'a pas créé de nouveau run")
-            if _height(reset.body) != 0:
-                self.fail("hauteur initiale après reset non nulle", height=_height(reset.body))
-            self.current_run_id = reset_run
+            self.current_run_id = configured_run
+            self.reset("reset_initial", "after_initial_reset")
 
             self.manual_tx("tx_before_first_payment", 409)
             invalid_tx = dict(self.contract.tx)
@@ -990,7 +1287,19 @@ class LiveProbe:
                 "tx_too_many_decimals", 422, payload=invalid_tx
             )
 
+            resets_before = {
+                "load_test": ("reset_before_load_test", False),
+                "load_ramp": ("reset_before_load_ramp", False),
+                "network_partition": ("reset_before_network_partition", True),
+            }
             for name in SCENARIO_ORDER:
+                if name in resets_before:
+                    label, require_empty_storage = resets_before[name]
+                    self.reset(
+                        label,
+                        f"after_{label}",
+                        require_empty_storage=require_empty_storage,
+                    )
                 self.run_scenario(name)
                 if name == "first_payment":
                     try:
@@ -1021,7 +1330,28 @@ class LiveProbe:
         finally:
             self.close_ws()
             self.results["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            self.results["ok"] = not self.results["failures"]
+            scenarios_ok = (
+                [item.get("name") for item in self.results["scenarios"]]
+                == list(SCENARIO_ORDER)
+                and all(item.get("ok") is True for item in self.results["scenarios"])
+            )
+            resets_ok = (
+                len(self.results["reset_events"]) == 5
+                and all(
+                    item.get("ok") is True
+                    for item in self.results["reset_events"]
+                )
+            )
+            self.results["ok"] = (
+                not self.results["failures"]
+                and scenarios_ok
+                and resets_ok
+                and self.final_reset_done
+            )
+            if not self.results["ok"] and not self.results["failures"]:
+                self.results["failures"].append(
+                    {"message": "parcours, resets ou reset final incomplet"}
+                )
             self.results_path.parent.mkdir(parents=True, exist_ok=True)
             self.results_path.write_text(
                 json.dumps(self.results, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n",
@@ -1035,45 +1365,46 @@ class LiveProbe:
         if self.final_reset_done or self.final_reset_attempted:
             return
         self.final_reset_attempted = True
-        previous_run = self.current_run_id
-        response = self.request(
-            "reset_final",
-            "POST",
-            "/reset",
-            payload={"node_count": self.contract.reset_node_count, "config": self.contract.config},
-            timeout=60,
-        )
-        if response.status != 200:
-            self.fail("POST /reset final sans 200", status=response.status, body=response.body)
-        new_run = _run_id(response.body)
-        if new_run == previous_run:
-            self.fail("/reset final n'a pas créé de nouveau run")
-        if _height(response.body) != 0:
-            self.fail("hauteur finale après reset non nulle", height=_height(response.body))
-        self.current_run_id = new_run
-        self.close_ws()
-        first = self.connect_ws("after_final_reset")
-        if _run_id(first) != new_run or _height(first) != 0:
-            self.fail("snapshot final WS incorrect")
+        reset_event = self.reset("reset_final", "after_final_reset")
+        previous_run = reset_event["previous_run_id"]
+        new_run = reset_event["new_run_id"]
         observed: list[dict[str, Any]] = []
-        deadline = time.monotonic() + self.observe_seconds
-        assert self.ws is not None
-        while time.monotonic() < deadline:
-            try:
-                frame = self.ws.receive_json(timeout=max(0.01, deadline - time.monotonic()))
-            except WebSocketTimeout:
-                break
-            event = _event(frame)
-            if event is not None:
-                observed.append(_safe_evidence(event))
-                if event.get("type") in {"SCENARIO_COMPLETED", "SCENARIO_FAILED"}:
-                    self.fail("ancien événement de completion rejoué après reset", event=event)
-                if event.get("run_id") == previous_run:
-                    self.fail("événement de l'ancien run rejoué après reset", event=event)
+        try:
+            deadline = time.monotonic() + self.observe_seconds
+            assert self.ws is not None
+            while time.monotonic() < deadline:
+                try:
+                    frame = self.ws.receive_json(
+                        timeout=max(0.01, deadline - time.monotonic())
+                    )
+                except WebSocketTimeout:
+                    break
+                event = _event(frame)
+                if event is not None:
+                    observed.append(_safe_evidence(event))
+                    if event.get("type") in {
+                        "SCENARIO_COMPLETED",
+                        "SCENARIO_FAILED",
+                    }:
+                        self.fail(
+                            "ancien événement de completion rejoué après reset",
+                            event=event,
+                        )
+                    if event.get("run_id") == previous_run:
+                        self.fail(
+                            "événement de l'ancien run rejoué après reset",
+                            event=event,
+                        )
+        except Exception:
+            reset_event["ok"] = False
+            raise
         self.results["final_reset"] = {
             "previous_run_id": previous_run,
             "new_run_id": new_run,
-            "height": _height(response.body),
+            "status": reset_event["status"],
+            "reason": reset_event["reason"],
+            "height": reset_event["height"],
+            "archive_block_count": reset_event["archive_block_count"],
             "observed_events_during_window": observed,
             "observation_seconds": self.observe_seconds,
             "ok": True,
