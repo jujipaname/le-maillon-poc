@@ -12,6 +12,16 @@ from le_maillon.scenarios.first_payment import FirstPaymentScenario
 from le_maillon.scenarios.load_test import LoadTestScenario
 from le_maillon.scenarios.partition import NetworkPartitionScenario
 
+PUBLIC_SCENARIO_NAMES = (
+    "first_payment",
+    "load_test",
+    "attack_corrupt_node",
+    "attack_sybil_flood",
+    "load_ramp",
+    "byzantine_attack",
+    "network_partition",
+)
+
 
 async def register_scenarios(simulator: NetworkSimulator) -> ScenarioRunner:
     """Enregistre les scénarios publics et l'alias explicite ``load_ramp``."""
@@ -35,4 +45,4 @@ async def register_scenarios(simulator: NetworkSimulator) -> ScenarioRunner:
     return runner
 
 
-__all__ = ["register_scenarios"]
+__all__ = ["PUBLIC_SCENARIO_NAMES", "register_scenarios"]

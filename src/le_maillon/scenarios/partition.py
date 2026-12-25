@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from typing import Any
 
 from le_maillon.config import SimulatorConfig
@@ -205,6 +206,7 @@ async def _network_partition(
     if archive_before["block_count"] != 0:
         raise ValueError("network_partition exige une archive vide")
 
+    proposition_ns = simulator._finalization_started(config.run_id)
     proposal = _make_genesis_proposal(simulator)
     target = _propose_to_all(
         simulator, committee_before.proposer_id, proposal
@@ -460,6 +462,13 @@ async def _network_partition(
     run.committee = next_committee
     rotated = next_committee != committee_before
 
+    simulator._finalization_succeeded(
+        config.run_id,
+        finalized_block,
+        proposition_ns,
+        time.monotonic_ns(),
+        events,
+    )
     synchronize_archive(simulator, (finalized_block,), run_id=config.run_id)
     archive_after = _archive_snapshot(simulator)
     synchronize_archive(simulator, (finalized_block,), run_id=config.run_id)

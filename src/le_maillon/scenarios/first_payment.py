@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import itertools
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
@@ -311,6 +312,7 @@ async def finalize_proposal(
     height: int | None = None,
     proof_target_tx_id: str | None = None,
     run_id: str | None = None,
+    proposition_ns: int | None = None,
 ) -> FinalizedProposal:
     """Finalise sur des forks puis expose atomiquement bloc et ``LedgerState``.
 
@@ -350,6 +352,8 @@ async def finalize_proposal(
     if existing is not None:
         return existing
 
+    if proposition_ns is None:
+        proposition_ns = simulator._finalization_started(run.run_id)
     engines = {node_id: run.consensuses[node_id] for node_id in healthy_ids}
     committees = {engine.committee for engine in engines.values()}
     if len(committees) != 1:
@@ -563,12 +567,20 @@ async def finalize_proposal(
         for node_id in healthy_ids:
             engines[node_id].set_block_state_provider(None)
             run.active_storages[node_id].end_deferred_block_commits()
-        return FinalizedProposal(
+        finalized = FinalizedProposal(
             block=finalized_blocks[0],
             events=tuple(events),
             light_proof=first_proof,
             proof_bundle=first_bundle,
         )
+        simulator._finalization_succeeded(
+            run.run_id,
+            finalized.block,
+            proposition_ns,
+            time.monotonic_ns(),
+            finalized.events,
+        )
+        return finalized
     except Exception as exc:
         if commits_started:
             # Un commit SQLite déjà réussi ne peut pas être défait proprement.
@@ -644,6 +656,7 @@ def synchronize_archive(
             )
     for block in missing:
         archive.append_block(block)
+    simulator._archive_synchronized(run.run_id, candidates)
     return candidates
 
 

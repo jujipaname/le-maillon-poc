@@ -84,6 +84,7 @@ class _RunState:
     archive_storage: ArchiveStorage
     ledgers: dict[str, Ledger]
     backend: SignatureBackend
+    raw_backend: SignatureBackend
     validator_keypairs: dict[str, KeyPair]
     account_keypairs: dict[str, KeyPair]
     account_public_keys: dict[str, bytes]
@@ -176,10 +177,17 @@ class ScenarioHandle:
         simulator: NetworkSimulator,
         task: asyncio.Task[ScenarioResult],
         run_id: str,
+        scenario_id: str,
     ) -> None:
         self._simulator = simulator
         self._task = task
         self._run_id = run_id
+        self._scenario_id = scenario_id
+
+    @property
+    def scenario_id(self) -> str:
+        """Identifiant réel partagé avec la tâche et le résultat."""
+        return self._scenario_id
 
     async def _wait(self) -> ScenarioResult:
         waiter = asyncio.current_task()
@@ -282,8 +290,76 @@ class NetworkSimulator:
         self._scenario_runners: dict[str, ScenarioRunner] = dict(
             scenario_runners or {}
         )
+        self._instrumentation: Any | None = None
         if config is not None:
             self._activate_initial(config)
+
+    def set_instrumentation(self, instrumentation: Any | None) -> None:
+        """Installe un observateur local, sans monkeypatch global.
+
+        L'observer enveloppe le backend du run courant et sera appliqué aux
+        prochains runs. Le backend brut reste conservé pour respecter le mode
+        ``crypto_backend`` lors des resets et pour la génération déterministe
+        des clés du fallback.
+        """
+        if instrumentation is self._instrumentation:
+            return
+        if self._instrumentation is not None:
+            raise RuntimeError("instrumentation du simulateur déjà installée")
+        required = (
+            "wrap_backend",
+            "finalization_started",
+            "finalization_succeeded",
+            "archive_synchronized",
+        )
+        if instrumentation is not None and any(
+            not callable(getattr(instrumentation, name, None))
+            for name in required
+        ):
+            raise TypeError("instrumentation de simulateur incomplète")
+        self._instrumentation = instrumentation
+        run = self._run
+        if run is not None and instrumentation is not None:
+            run.backend = instrumentation.wrap_backend(
+                run.raw_backend, run.run_id
+            )
+            for engine in run.consensuses.values():
+                engine._backend = run.backend
+
+    def _wrap_backend(
+        self, backend: SignatureBackend, run_id: str
+    ) -> SignatureBackend:
+        if self._instrumentation is None:
+            return backend
+        return self._instrumentation.wrap_backend(backend, run_id)
+
+    def _finalization_started(self, run_id: str) -> int | None:
+        if self._instrumentation is None:
+            return None
+        return self._instrumentation.finalization_started(run_id)
+
+    def _finalization_succeeded(
+        self,
+        run_id: str,
+        block: Block,
+        proposition_ns: int | None,
+        commit_ns: int,
+        events: Iterable[str],
+    ) -> None:
+        if self._instrumentation is not None:
+            self._instrumentation.finalization_succeeded(
+                run_id,
+                block,
+                proposition_ns,
+                commit_ns,
+                tuple(events),
+            )
+
+    def _archive_synchronized(
+        self, run_id: str, blocks: Iterable[Block]
+    ) -> None:
+        if self._instrumentation is not None:
+            self._instrumentation.archive_synchronized(run_id, tuple(blocks))
 
     # --- Interfaces en lecture du run courant --------------------------------
 
@@ -463,19 +539,20 @@ class NetworkSimulator:
         active_storages: dict[str, ActiveNodeStorage] = {}
         archive_storage: ArchiveStorage | None = None
         try:
-            backend = self._backend_for(config)
+            raw_backend = self._backend_for(config)
+            backend = self._wrap_backend(raw_backend, run_id)
             node_ids = tuple(
                 f"rpi-{index:02d}" for index in range(1, config.node_count + 1)
             )
             validator_keypairs = {
                 node_id: self._generate_keypair(
-                    backend, config, run_id, "validator", index
+                    raw_backend, config, run_id, "validator", index
                 )
                 for index, node_id in enumerate(node_ids)
             }
             account_keypairs = {
                 account_id: self._generate_keypair(
-                    backend, config, run_id, "account", index
+                    raw_backend, config, run_id, "account", index
                 )
                 for index, (account_id, _) in enumerate(_DEMO_ACCOUNTS)
             }
@@ -563,6 +640,7 @@ class NetworkSimulator:
                 archive_storage=archive_storage,
                 ledgers=ledgers,
                 backend=backend,
+                raw_backend=raw_backend,
                 validator_keypairs=validator_keypairs,
                 account_keypairs=account_keypairs,
                 account_public_keys=account_public_keys,
@@ -638,7 +716,7 @@ class NetworkSimulator:
                 pass
             raise
         self._run = new_run
-        self._backend = new_run.backend
+        self._backend = new_run.raw_backend
         self._backend_mode = config.crypto_backend
         self._scenario_tasks_by_run.setdefault(new_run.run_id, set())
         self._scenario_waiters_by_run.setdefault(new_run.run_id, set())
@@ -824,7 +902,7 @@ class NetworkSimulator:
 
             if old_run is None:
                 self._run = new_run
-                self._backend = new_run.backend
+                self._backend = new_run.raw_backend
                 self._backend_mode = config.crypto_backend
             else:
                 # Conserver tous les registres jusqu'à la fin des appelants.
@@ -840,7 +918,7 @@ class NetworkSimulator:
             async with self._lock:
                 self._detach_run_work_locked(old_run)
                 self._run = new_run
-                self._backend = new_run.backend
+                self._backend = new_run.raw_backend
                 self._backend_mode = config.crypto_backend
             try:
                 _close_run(old_run)
@@ -1132,7 +1210,7 @@ class NetworkSimulator:
             ),
             name=f"le-maillon:scenario:{run.run_id}:{scenario_id}",
         )
-        handle = ScenarioHandle(self, task, run.run_id)
+        handle = ScenarioHandle(self, task, run.run_id, scenario_id)
         registration = _ScenarioRegistration(
             task=task, run_id=run.run_id, handle=handle
         )
