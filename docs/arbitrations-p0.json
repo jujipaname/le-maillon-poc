@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T18:27:00Z",
+  "updated_at": "2026-12-25T18:48:47Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -262,7 +262,7 @@
     },
     "task-18": {
       "title": "API FastAPI, CORS et WebSocket",
-      "status": "in_progress",
+      "status": "closed",
       "initial_commit": "31deb92bc08fa2669ba66e6b71eaebbfdb381b9e",
       "review": {
         "state": "pending",
@@ -332,15 +332,30 @@
             ".superpowers/sdd/PLAN_P0/task-18-fix-a1-review-report.md"
           ],
           "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T18:48:47Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Revue indépendante SPEC OK / QUALITY OK / Ready Yes ; commentaire Plane 2e7ca00e-5d14-499a-9c85-572cdadcbcd4 vérifié avant clôture.",
+          "commits": [
+            "2bd1818cde742f9571014878e72b2ebe291c57a2"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-lifecycle-review-report.md"
+          ],
+          "close": true
         }
       ],
       "pause_lift": {
         "recorded_at": "2026-12-25T18:27:00Z",
         "scope": "task-18-lifecycle-shutdown-singleflight",
         "decision": "autorisation explicite de Flo pour ce troisième chantier A uniquement, avec Mistral `#max`, expiration à la prochaine revue",
-        "active": true,
+        "active": false,
         "model": "mammouth/mistral-5-flash#max",
-        "preflight_session": "ses_d518e7660ffeYheezc4Cs1sRTc"
+        "preflight_session": "ses_d518e7660ffeYheezc4Cs1sRTc",
+        "expired_at": "2026-12-25T18:48:47Z",
+        "expiry_reason": "new_cycle_recorded"
       }
     }
   },
