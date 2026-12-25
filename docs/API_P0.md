@@ -84,7 +84,7 @@ Les sept boutons `data-scenario` et le dispatch `/scenario/{name}` utilisent les
 | 6 | `load_ramp` | `load_test` (alias explicite backend, sans renommage de la requête) |
 | 7 | `network_partition` | `network_partition` |
 
-Le parcours approuvé par Flo conserve le run initial pour `first_payment`, le `/tx` manuel et les trois attaques, avec hauteur et archive lues avant/après et assertion d’absence de variation. Des **`POST /reset` explicites et journalisés** précèdent `load_test`, `load_ramp` et `network_partition`, dont les préconditions exigent une genèse ou une archive vide. Un reset final vérifie l’absence de rejeu. Les cinq resets — initial, trois intermédiaires et final — sont consignés dans `reset_events` avec raison, statut, anciens/nouveaux `run_id`, hauteur et archive. Aucun reset n’est caché et aucun changement backend, économique ou de consensus n’accompagne cette séquence.
+Le parcours approuvé par Flo conserve le run initial pour `first_payment`, le `/tx` manuel et les trois attaques, avec hauteur et archive lues avant/après et assertion d’absence de variation. Des **`POST /reset` explicites et journalisés** précèdent `load_test`, `load_ramp` et `network_partition`, dont les préconditions exigent une genèse ou une archive vide. Un reset final vérifie l’absence de rejeu. Les cinq resets — initial, trois intermédiaires et final — sont consignés dans `reset_events` avec raison, statut, anciens/nouveaux `run_id`, hauteur et archive. Le contrat de preuve attend **cinq `reset_events`** : initial, trois intermédiaires et final. Aucun reset n’est caché et aucun changement backend, économique ou de consensus n’accompagne cette séquence.
 
 ## Télémétrie et WebSocket
 
@@ -167,28 +167,26 @@ Preuves machine : `.superpowers/sdd/PLAN_P0/task-19-live-results.json`, `~/le-ma
 
 ## Reproduction
 
-Tests statiques, avec échec explicite si la variable est absente :
+Le serveur se lance avec `scripts/dev.sh` (défaut `127.0.0.1:8000`, venv existant), puis la sonde se lance dans un second terminal après `GET /openapi.json = 200`. Arrêter ensuite exactement le seul PID créé :
 
 ```bash
-LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
-  .venv/bin/pytest tests/contract/test_html_contract.py -v
-```
-
-Sonde HTTP/WebSocket contre un uvicorn démarré sur un port libre, puis arrêt exact du seul PID créé :
-
-```bash
-.venv/bin/uvicorn le_maillon.api.app:app --host 127.0.0.1 --port 8000
-# Dans un second terminal, après GET /openapi.json = 200 :
+scripts/dev.sh
+# Dans un second terminal :
 LE_MAILLON_BASE_URL=http://127.0.0.1:8000 \
   .venv/bin/python tests/contract/live_probe.py
 ```
 
-Tests unitaires de la sonde et suite complète avec la même source originale :
+`scripts/verify.sh` vérifie la syntaxe des trois scripts Bash, exporte `LE_MAILLON_ORIGINAL_HTML` puis exécute `.venv/bin/python -m pytest -q` depuis la racine, y compris depuis un autre cwd. Il échoue explicitement si Python ou l’original manque, sans installation ni skip, et n’affiche `PASS — suite P0 vérifiée` qu’après un succès réel :
 
 ```bash
-.venv/bin/pytest tests/contract/test_live_probe.py -v
-LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
-  .venv/bin/pytest -q
+scripts/verify.sh
 ```
 
-La sonde WebSocket utilise uniquement la bibliothèque standard côté client : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Côté serveur, `websockets==17.4` est installé dans le `.venv` avec l’autorisation explicite de Flo. Dans la preuve du 2026-12-25, la commande live ci-dessus a retourné **0** avec sept scénarios ; tout écart futur doit retourner **1** et être consigné, jamais masqué par un reset non journalisé.
+Pour un test statique ciblé avec source originale explicite :
+
+```bash
+LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
+  .venv/bin/python -m pytest tests/contract/test_html_contract.py -v
+```
+
+La sonde WebSocket utilise uniquement la bibliothèque standard côté client : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Côté serveur, `websockets==17.4` est installé dans le `.venv` avec l’autorisation explicite de Flo. Pour la sonde live, les **codes de sortie `0/1`** signifient succès complet / tout écart consigné ; dans la preuve du 2026-12-25 elle a retourné **0** avec sept scénarios. Tout écart futur doit retourner **1**, jamais être masqué par un reset non journalisé. `verify.sh` retourne quant à lui le code non nul de pytest en échec et n’affiche jamais `PASS` dans ce cas.
