@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T18:48:47Z",
+  "updated_at": "2026-12-25T18:56:09Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -357,6 +357,15 @@
         "expired_at": "2026-12-25T18:48:47Z",
         "expiry_reason": "new_cycle_recorded"
       }
+    },
+    "task-19": {
+      "title": "Copie HTML et validation du contrat réel",
+      "status": "in_progress",
+      "review": {
+        "state": "pending",
+        "finding_id": "task-19-live-contract"
+      },
+      "cycles": []
     }
   },
   "standing_decisions": [
@@ -391,6 +400,10 @@
     {
       "id": "task-18-third-a-mistral-max-scoped-lift",
       "decision": "Pour le troisième chantier A de Task 18 uniquement, Flo autorise la levée scopée task-18-lifecycle-shutdown-singleflight avec Mistral 5 Flash #max. Le preflight réel mammouth/mistral-5-flash#max avec --thinking a réussi dans la session ses_d518e7660ffeYheezc4Cs1sRTc. Haiku Mammouth est configuré en repli mais reste inutilisé tant que Mistral fonctionne ; OpenCode Go et Gemma 4 ne sont pas utilisés. La levée expire à la prochaine revue ou à tout nouveau record_cycle ; un nouveau KO rétablit la pause."
+    },
+    {
+      "id": "task-19-live-contract-launch",
+      "decision": "Task 19 autorisée dans le cadre Tasks 7–21 : préserver le SHA original a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975, retirer seulement le beacon dans la copie, tests statiques et parcours HTTP/WebSocket réel sur V3 sans installation ni modification firewall. DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. Aucun push ou merge."
     }
   ]
 }
