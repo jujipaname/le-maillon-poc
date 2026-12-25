@@ -167,6 +167,8 @@ class ApiInstrumentation:
         """Attache les retries au lifespan et réveille ceux déjà en file."""
         loop = asyncio.get_running_loop()
         with self._lock:
+            if self._closed:
+                return
             self._loop = loop
             keys = tuple(self._finalization_retries)
         for key in keys:
@@ -578,6 +580,8 @@ class ApiInstrumentation:
         """Partage une même tâche bornée entre tous les appelants du couple."""
         key = (run_id, event_id)
         with self._lock:
+            if self._closed:
+                return EmissionStatus.CLOSED
             if key in self._failed_emissions:
                 return EmissionStatus.RETRYABLE
             task = self._emission_inflight.get(key)
@@ -614,10 +618,17 @@ class ApiInstrumentation:
 
     async def flush_ready(self, run_id: str) -> FlushResult:
         """Publie les événements prêts et conserve tout échec retryable."""
+        if self._closed:
+            return FlushResult(completed=False)
         self.bind_loop()
+        with self._lock:
+            if self._closed:
+                return FlushResult(completed=False)
         current = asyncio.current_task()
         while True:
             with self._lock:
+                if self._closed:
+                    return FlushResult(completed=False)
                 candidates = [
                     (key, pending)
                     for key, pending in self._pending.items()
@@ -631,56 +642,102 @@ class ApiInstrumentation:
             if not candidates:
                 return FlushResult(completed=True)
             for key, pending in candidates:
+                with self._lock:
+                    if self._closed:
+                        return FlushResult(completed=False)
                 event = pending.event
-                status = await self._emit(
-                    event.run_id,
-                    event.event_id,
-                    event.type,
-                    event.message,
-                )
+                try:
+                    status = await self._emit(
+                        event.run_id,
+                        event.event_id,
+                        event.type,
+                        event.message,
+                    )
+                except asyncio.CancelledError:
+                    with self._lock:
+                        closed = self._closed
+                    if closed:
+                        return FlushResult(completed=False)
+                    raise
+                with self._lock:
+                    if self._closed:
+                        return FlushResult(completed=False)
                 if status not in _TERMINAL_EMISSION_STATUSES:
                     return FlushResult(completed=False, retryable=True)
                 with self._lock:
+                    if self._closed:
+                        return FlushResult(completed=False)
                     if self._pending.get(key) is pending:
                         self._pending.pop(key, None)
 
     async def wait_for_flush(self, run_id: str) -> FlushResult:
         """Attend les retries du run puis rend l'état réel de sa file prête."""
+        if self._closed:
+            return FlushResult(completed=False)
         self.bind_loop()
+        with self._lock:
+            if self._closed:
+                return FlushResult(completed=False)
         current = asyncio.current_task()
+
+        def tasks_locked() -> set[asyncio.Task[Any]]:
+            tasks = {
+                task
+                for (task_run_id, _), task in (
+                    self._finalization_retry_tasks.items()
+                )
+                if task_run_id == run_id and task is not current
+            }
+            tasks.update(
+                task
+                for (task_run_id, _), task in self._emission_inflight.items()
+                if task_run_id == run_id and task is not current
+            )
+            return tasks
+
+        def active_locked() -> bool:
+            return any(
+                key[0] == run_id
+                for key in (
+                    *self._finalization_retries,
+                    *self._finalization_inflight,
+                )
+            ) or any(
+                task_run_id == run_id and task is not current
+                for (task_run_id, _), task in self._emission_inflight.items()
+            )
+
         while True:
             with self._lock:
-                tasks = {
-                    task
-                    for (task_run_id, _), task in (
-                        self._finalization_retry_tasks.items()
-                    )
-                    if task_run_id == run_id and task is not current
-                }
-                tasks.update(
-                    task
-                    for (task_run_id, _), task in (
-                        self._emission_inflight.items()
-                    )
-                    if task_run_id == run_id and task is not current
-                )
+                if self._closed:
+                    return FlushResult(completed=False)
+                tasks = tasks_locked()
             if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+                try:
+                    # Chaque waiter possède son gather ; shield isole les tâches
+                    # partagées de l'annulation d'un seul appelant.
+                    await asyncio.shield(
+                        asyncio.gather(*tasks, return_exceptions=True)
+                    )
+                except asyncio.CancelledError:
+                    with self._lock:
+                        closed = self._closed
+                    if closed:
+                        return FlushResult(completed=False)
+                    raise
                 continue
-            result = await self.flush_ready(run_id)
+            try:
+                result = await self.flush_ready(run_id)
+            except asyncio.CancelledError:
+                with self._lock:
+                    closed = self._closed
+                if closed:
+                    return FlushResult(completed=False)
+                raise
             with self._lock:
-                active = any(
-                    key[0] == run_id
-                    for key in (
-                        *self._finalization_retries,
-                        *self._finalization_inflight,
-                    )
-                ) or any(
-                    task_run_id == run_id and task is not current
-                    for (task_run_id, _), task in (
-                        self._emission_inflight.items()
-                    )
-                )
+                if self._closed:
+                    return FlushResult(completed=False)
+                active = active_locked()
                 failed = any(
                     key[0] == run_id for key in self.failed_finalizations
                 )
@@ -688,7 +745,22 @@ class ApiInstrumentation:
                     key[0] == run_id and pending.ready
                     for key, pending in self._pending.items()
                 )
+                tasks = tasks_locked()
             if active:
+                # Toute branche active yield, même si une tâche vient d'apparaître.
+                await asyncio.sleep(0)
+                with self._lock:
+                    if self._closed:
+                        return FlushResult(completed=False)
+                    tasks = tasks_locked()
+                    active = active_locked()
+                if tasks:
+                    continue
+                if active:
+                    # Une clé active sans tâche ne doit jamais provoquer un spin.
+                    return FlushResult(completed=False, retryable=True)
+                continue
+            if tasks:
                 continue
             if failed:
                 return FlushResult(completed=False)
@@ -712,6 +784,7 @@ class ApiInstrumentation:
         with self._lock:
             self._retry_tasks.clear()
             self._finalization_retry_tasks.clear()
+            self._finalization_retries.clear()
             self._emission_inflight.clear()
             self._finalization_inflight.clear()
 
@@ -743,6 +816,8 @@ class ApiInstrumentation:
         # Les événements de résultat sont ready immédiatement ; ceux dérivés des
         # blocs restent soumis au hook archive dans finalization_succeeded.
         with self._lock:
+            if self._closed:
+                return
             progress = data.get("progress")
             if isinstance(progress, (list, tuple)):
                 for item in progress:
@@ -825,6 +900,8 @@ class ApiInstrumentation:
             f"{'terminé' if completed else 'en échec'}"
         )
         with self._lock:
+            if self._closed:
+                return
             self._queue_event_locked(
                 run_id,
                 f"{run_id}:{scenario_id}:{suffix}",

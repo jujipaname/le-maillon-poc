@@ -1709,3 +1709,379 @@ async def test_simulated_backend_emits_fallback_exactly_once_per_run(tmp_path):
             f"{old_run_id}:CRYPTO_FALLBACK_ACTIVE"
         ]
         assert not instrumentation.errors
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_shutdown_retry_active_cleans_and_is_terminal(
+    tmp_path, monkeypatch
+):
+    import time
+
+    from le_maillon.domain.models import ScenarioResult
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        retry_started = asyncio.Event()
+        retry_release = asyncio.Event()
+
+        async def blocked_retry(key):
+            retry_started.set()
+            await retry_release.wait()
+
+        def fail_record(*args, **kwargs):
+            raise RuntimeError("retry bloqué pour le shutdown")
+
+        monkeypatch.setattr(instrumentation, "_retry_finalization", blocked_retry)
+        monkeypatch.setattr(collector, "record_finalized", fail_record)
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            _telemetry_block(),
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        await asyncio.wait_for(retry_started.wait(), timeout=1)
+        key = (run_id, 0)
+        assert key in instrumentation._finalization_retries
+
+        try:
+            await asyncio.wait_for(instrumentation.aclose(), timeout=1)
+            assert instrumentation._finalization_retries == {}
+            assert instrumentation._finalization_retry_tasks == {}
+            assert instrumentation._finalization_inflight == set()
+            assert instrumentation._retry_tasks == set()
+            assert instrumentation._emission_inflight == {}
+
+            settled = await asyncio.wait_for(
+                instrumentation.wait_for_flush(run_id), timeout=1
+            )
+            assert not settled.completed
+            await asyncio.wait_for(instrumentation.aclose(), timeout=1)
+
+            pending_before = dict(instrumentation._pending)
+            flushed = await asyncio.wait_for(
+                instrumentation.flush_ready(run_id), timeout=1
+            )
+            assert not flushed.completed
+            await instrumentation.emit_scenario_result(
+                run_id,
+                "scenario-after-close",
+                ScenarioResult(
+                    scenario_id="scenario-after-close",
+                    requested_name="first_payment",
+                    canonical_name="first_payment",
+                    status="completed",
+                    result={"events": ["BUSINESS_EVENT"]},
+                ),
+            )
+            assert instrumentation._pending == pending_before
+            assert instrumentation._emission_inflight == {}
+        finally:
+            retry_release.set()
+            with instrumentation._lock:
+                instrumentation._finalization_retries.clear()
+                instrumentation._finalization_inflight.clear()
+            await instrumentation.aclose()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_active_key_without_task_is_retryable(
+    tmp_path, monkeypatch
+):
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+
+        def fail_record(*args, **kwargs):
+            raise RuntimeError("retry sans tâche planifiée")
+
+        monkeypatch.setattr(collector, "record_finalized", fail_record)
+        monkeypatch.setattr(
+            instrumentation, "_schedule_finalization_retry", lambda key: None
+        )
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            _telemetry_block(),
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        key = (run_id, 0)
+        assert key in instrumentation._finalization_retries
+        assert key not in instrumentation._finalization_retry_tasks
+
+        try:
+            settled = await asyncio.wait_for(
+                instrumentation.wait_for_flush(run_id), timeout=0.25
+            )
+            assert not settled.completed
+            assert settled.retryable
+        finally:
+            with instrumentation._lock:
+                instrumentation._finalization_retries.clear()
+                instrumentation._finalization_inflight.clear()
+            await instrumentation.aclose()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_waiter_cancellation_preserves_shared_emission(
+    tmp_path, monkeypatch
+):
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        hub = app.state.telemetry_hub
+        instrumentation = app.state.instrumentation
+        block = _telemetry_block()
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            block,
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        instrumentation.archive_synchronized(run_id, (block,))
+        event_id = f"{run_id}:0:BLOCK_FINALIZED"
+        original_snapshot = collector.snapshot_async
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def gated_snapshot(event=None):
+            if event is not None and event.event_id == event_id:
+                started.set()
+                await release.wait()
+            return await original_snapshot(event)
+
+        broadcasts = []
+        original_broadcast = hub._broadcast
+
+        def broadcast_spy(frame):
+            event = frame.get("event")
+            if event is not None and event.get("event_id") == event_id:
+                broadcasts.append(event["event_id"])
+            return original_broadcast(frame)
+
+        monkeypatch.setattr(collector, "snapshot_async", gated_snapshot)
+        monkeypatch.setattr(hub, "_broadcast", broadcast_spy)
+        first = asyncio.create_task(instrumentation.wait_for_flush(run_id))
+        second = None
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            second = asyncio.create_task(instrumentation.wait_for_flush(run_id))
+            await asyncio.sleep(0.05)
+            assert not second.done()
+            second.cancel()
+            cancelled = await asyncio.wait_for(
+                asyncio.gather(second, return_exceptions=True), timeout=1
+            )
+            assert isinstance(cancelled[0], asyncio.CancelledError)
+            release.set()
+            settled = await asyncio.wait_for(first, timeout=2)
+            assert settled.completed
+            assert broadcasts == [event_id]
+            assert len(
+                [
+                    event
+                    for event in instrumentation.emitted_events(run_id)
+                    if event.event_id == event_id
+                ]
+            ) == 1
+            await _wait_for_condition(
+                lambda: not instrumentation._emission_inflight,
+                timeout=1,
+            )
+            assert not [
+                task
+                for task in instrumentation._retry_tasks
+                if not task.done()
+            ]
+        finally:
+            release.set()
+            for waiter in (first, second):
+                if waiter is not None and not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(
+                *(waiter for waiter in (first, second) if waiter is not None),
+                return_exceptions=True,
+            )
+            await instrumentation.aclose()
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_closed_flush_and_scenario_start_no_work(
+    tmp_path, monkeypatch
+):
+    from le_maillon.domain.models import ScenarioResult
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        instrumentation = app.state.instrumentation
+        event_id = f"{run_id}:closed:BLOCK_FINALIZED"
+        with instrumentation._lock:
+            instrumentation._queue_event_locked(
+                run_id,
+                event_id,
+                "BLOCK_FINALIZED",
+                "Événement prêt avant close",
+                0,
+                ready=True,
+            )
+        await instrumentation.aclose()
+
+        def forbidden_bind():
+            raise AssertionError("bind_loop ne doit pas être appelé après close")
+
+        monkeypatch.setattr(instrumentation, "bind_loop", forbidden_bind)
+        pending_before = dict(instrumentation._pending)
+
+        flushed = await asyncio.wait_for(
+            instrumentation.flush_ready(run_id), timeout=1
+        )
+        assert not flushed.completed
+        assert instrumentation._pending == pending_before
+        assert instrumentation._emission_inflight == {}
+
+        await instrumentation.emit_scenario_result(
+            run_id,
+            "scenario-closed",
+            ScenarioResult(
+                scenario_id="scenario-closed",
+                requested_name="first_payment",
+                canonical_name="first_payment",
+                status="completed",
+                result={"events": ["BUSINESS_EVENT"]},
+            ),
+        )
+        assert instrumentation._pending == pending_before
+        assert instrumentation._emission_inflight == {}
+
+
+def test_lifecycle_testclient_shutdown_with_retry_and_watcher(
+    tmp_path, monkeypatch
+):
+    import threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    app = create_app(var_root=tmp_path, config=simulator_config())
+    collector = app.state.telemetry_collector
+    instrumentation = app.state.instrumentation
+    retry_started = threading.Event()
+
+    async def blocked_retry(key):
+        retry_started.set()
+        await asyncio.Event().wait()
+
+    def fail_record(*args, **kwargs):
+        raise RuntimeError("retry bloqué pendant le lifespan")
+
+    monkeypatch.setattr(instrumentation, "_retry_finalization", blocked_retry)
+    monkeypatch.setattr(collector, "record_finalized", fail_record)
+    ready = threading.Event()
+    close_requested = threading.Event()
+    close_done = threading.Event()
+    state = {}
+
+    def client_worker():
+        try:
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message="Using `httpx` with `starlette.testclient` is deprecated.*",
+                    category=UserWarning,
+                )
+                warnings.filterwarnings(
+                    "ignore",
+                    message="Simulated ML-DSA-65 backend.*",
+                    category=UserWarning,
+                )
+                with TestClient(app):
+                    state["run_id"] = app.state.simulator.run_id
+                    state["loop"] = instrumentation._loop
+                    ready.set()
+                    close_requested.wait(timeout=5)
+        except BaseException as exc:  # noqa: BLE001 - rapport du thread de test
+            state["error"] = exc
+        finally:
+            ready.set()
+            close_done.set()
+
+    worker = threading.Thread(
+        target=client_worker, name="task18-testclient-lifespan", daemon=True
+    )
+    worker.start()
+    assert ready.wait(timeout=2)
+    assert "error" not in state, state.get("error")
+    run_id = state["run_id"]
+    loop = state["loop"]
+    assert loop is not None
+    commit_ns = time.monotonic_ns()
+    instrumentation.finalization_succeeded(
+        run_id,
+        _telemetry_block(),
+        commit_ns - 1_000,
+        commit_ns,
+        ("BLOCK_FINALIZED",),
+    )
+    assert retry_started.wait(timeout=2)
+    waiter_started = threading.Event()
+    waiter_holder = {}
+
+    async def tracked_waiter():
+        waiter_started.set()
+        return await instrumentation.wait_for_flush(run_id)
+
+    def start_waiter():
+        task = asyncio.create_task(
+            tracked_waiter(),
+            name=f"le-maillon:api-watcher:{run_id}:scenario-lifecycle",
+        )
+        waiter_holder["task"] = task
+        app.state.waiters.add(task)
+        app.state.waiter_runs[task] = (run_id, "scenario-lifecycle")
+
+        def consume(done):
+            if not done.cancelled():
+                try:
+                    done.exception()
+                except asyncio.CancelledError:
+                    pass
+
+        task.add_done_callback(consume)
+
+    loop.call_soon_threadsafe(start_waiter)
+    assert waiter_started.wait(timeout=2)
+    time.sleep(0.05)
+    close_requested.set()
+    closed = close_done.wait(timeout=0.5)
+    try:
+        assert closed, "le shutdown TestClient dépasse son timeout"
+        assert "error" not in state, state.get("error")
+        assert waiter_holder["task"].done()
+        assert app.state.waiters == set()
+        assert app.state.waiter_runs == {}
+        assert instrumentation._finalization_retries == {}
+        assert instrumentation._finalization_retry_tasks == {}
+        assert instrumentation._finalization_inflight == set()
+        assert instrumentation._retry_tasks == set()
+        assert instrumentation._emission_inflight == {}
+    finally:
+        close_requested.set()
+        # Ce nettoyage permet aussi au RED fautif de sortir de sa boucle active.
+        with instrumentation._lock:
+            instrumentation._finalization_retries.clear()
+            instrumentation._finalization_inflight.clear()
+        close_done.wait(timeout=2)
+        worker.join(timeout=2)
+    assert not worker.is_alive()
