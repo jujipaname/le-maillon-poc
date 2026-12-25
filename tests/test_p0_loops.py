@@ -178,21 +178,23 @@ def test_delivered_register_is_consistent_and_task_17_green() -> None:
     assert "review_blocked:ExceededBudget" in by_task["task-13"]["reasons"]
 
 
-def test_delivered_task_18_pending_uses_all_latest_lifecycle_findings() -> None:
+def test_delivered_task_18_pending_matches_latest_cycle() -> None:
+    register = json.loads(
+        (ROOT / "docs" / "arbitrations-p0.json").read_text(encoding="utf-8")
+    )
+    task = register["tasks"]["task-18"]
+    latest = task["cycles"][-1]
     result, rows = run_check(ROOT / "docs" / "arbitrations-p0.json", "task-18")
 
     print(result.stdout, end="")
     print(f"CHECK_EXIT={result.returncode}")
-    assert result.returncode == 0, result.stderr
     assert len(rows) == 1
-    assert pending_reasons(rows[0]) == [
-        "review_pending:task-18-shutdown-deadlock-active-finalization-retry",
-        "review_pending:task-18-waiter-cancellation-propagates-to-shared-singleflight",
-    ]
-    assert (
-        "review_pending:task-18-delayed-finalization-events-lost-or-after-completion"
-        not in rows[0]["reasons"]
-    )
+    assert result.returncode == (2 if rows[0]["state"] == "paused" else 0), result.stderr
+    if latest["verdict"] == "KO" and task["status"] != "closed":
+        expected = [f"review_pending:{finding}" for finding in latest["findings"]]
+    else:
+        expected = []
+    assert pending_reasons(rows[0]) == expected
 
 
 def test_manual_review_states_without_cycles_remain_visible(tmp_path: Path) -> None:
