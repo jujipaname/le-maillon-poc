@@ -12,8 +12,9 @@ Initialisation du dépôt après validation du plan par Flo le 2026-12-23. Le co
 
 - [Artefact `Le maillon.html`](Le%20maillon.html) et [contrat HTTP/WebSocket](docs/API_P0.md) documentés.
 - Original validé : SHA-256 `2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89` (206591 octets). Copie : `19cb2205ac64444e64717281aad2809a22833ce63cabcd91d355aadafc4e1987` (206230 octets). Seule la ligne du beacon Cloudflare et son newline, soit 361 octets, ont été retirées.
-- Les tests statiques, les sept tests unitaires de la sonde WebSocket stdlib et la suite complète passent avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1313 passed, 8 skipped**. Les huit skips concernent uniquement le backend liboqs absent ; le backend réel `pqcrypto-ml-dsa-65` est sélectionné et testé.
-- **Validation live bloquée, Task 19 non green** : OpenAPI et les deux preflights CORS répondent 200, mais le handshake initial `/ws/telemetry` reçoit 404 car uvicorn ne détecte ni `websockets` ni `wsproto`. Conformément au brief, aucun paquet n’a été installé et les étapes métier suivantes n’ont pas été contournées. Le PID uvicorn créé a été arrêté et le port 8000 est libre.
+- Les tests statiques, les **24 tests unitaires de la sonde**, les **30 tests sonde + contrat**, les **47 tests du détecteur** et la suite complète passent avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1330 passed, 8 skipped in 46.46s**. Les huit skips concernent uniquement le backend liboqs absent ; le backend réel `pqcrypto-ml-dsa-65` est sélectionné et testé.
+- **Preuve live verte, revue indépendante encore requise** : `ok:true`, sept scénarios completed, cinq `reset_events` tous 200 à hauteur/archive 0, `/tx` 409/422 sans mutation puis 201 avec hauteur 2 → 3, reset final sans rejeu pendant 1,5 s, `LIVE_PROBE_RETURN=0` et `PROBE_EXIT=0`. La séquence approuvée par Flo utilise des resets explicites journalisés avant `load_test`, `load_ramp` et `network_partition`. `websockets==17.4` a été installé avec son autorisation. Le PID **234133** est arrêté et le port 8000 est libre.
+- Les warnings de snapshots transitoires pendant `load_test`/`load_ramp` sont documentés dans `docs/API_P0.md` et soumis à la revue indépendante ; **Task 19 n’est pas close sur le seul `ok:true`**.
 
 ## Documents de référence
 

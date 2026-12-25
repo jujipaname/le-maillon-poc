@@ -74,17 +74,17 @@ Le corps `/tx` du HTML est précisément :
 
 Les sept boutons `data-scenario` et le dispatch `/scenario/{name}` utilisent les mêmes noms que le backend :
 
-| Ordre du parcours live | `scenario` demandé | Nom canonique du résultat |
+| Ordre du parcours live approuvé | `scenario` demandé | Nom canonique du résultat |
 |---:|---|---|
 | 1 | `first_payment` | `first_payment` |
-| 2 | `load_test` | `load_test` |
-| 3 | `load_ramp` | `load_test` (alias explicite backend, sans renommage de la requête) |
-| 4 | `attack_corrupt_node` | `attack_corrupt_node` |
-| 5 | `attack_sybil_flood` | `attack_sybil_flood` |
-| 6 | `byzantine_attack` | `byzantine_attack` |
+| 2 | `attack_corrupt_node` | `attack_corrupt_node` |
+| 3 | `attack_sybil_flood` | `attack_sybil_flood` |
+| 4 | `byzantine_attack` | `byzantine_attack` |
+| 5 | `load_test` | `load_test` |
+| 6 | `load_ramp` | `load_test` (alias explicite backend, sans renommage de la requête) |
 | 7 | `network_partition` | `network_partition` |
 
-Le parcours live enchaîne ces appels **sans reset intermédiaire**. Toute incompatibilité d’état est consignée comme finding ; elle n’est jamais masquée par un reset ou une modification du HTML.
+Le parcours approuvé par Flo conserve le run initial pour `first_payment`, le `/tx` manuel et les trois attaques, avec hauteur et archive lues avant/après et assertion d’absence de variation. Des **`POST /reset` explicites et journalisés** précèdent `load_test`, `load_ramp` et `network_partition`, dont les préconditions exigent une genèse ou une archive vide. Un reset final vérifie l’absence de rejeu. Les cinq resets — initial, trois intermédiaires et final — sont consignés dans `reset_events` avec raison, statut, anciens/nouveaux `run_id`, hauteur et archive. Aucun reset n’est caché et aucun changement backend, économique ou de consensus n’accompagne cette séquence.
 
 ## Télémétrie et WebSocket
 
@@ -130,33 +130,40 @@ Les origines par défaut incluent `null`, `http://localhost:3000` et `http://127
 
 ## Résultats live réels — 2026-12-25
 
-La sonde a été exécutée contre le vrai uvicorn `le_maillon.api.app:app`, dans la session tmux `le-maillon-task19-uvicorn`, après vérification du port 8000 libre et attente d’OpenAPI 200. **Le parcours s’est arrêté au handshake WebSocket initial ; il ne constitue pas une validation live réussie.**
+Dernière exécution : **2026-12-25T21:47:53Z → 21:48:12Z**, contre le vrai uvicorn `le_maillon.api.app:app`, session `le-maillon-task19-uvicorn-checkpoint-fixed`, PID **234133**. `websockets==17.4` a été installé avec l’autorisation explicite de Flo et vérifié avec Python 3.14.4 / uvicorn 0.58.0. Résultat machine : **`ok:true`, `failures:[]`, sept scénarios, `LIVE_PROBE_RETURN=0` et `PROBE_EXIT=0`**.
 
-| Étape du brief | Résultat réel |
+| Étape | Résultat réel |
 |---|---|
-| `GET /openapi.json` | **200**, corps OpenAPI avec `paths`, durée 0,002079 s |
-| Preflight `Origin: null` | **200**, `access-control-allow-origin: null`, durée 0,001248 s |
-| Preflight `Origin: http://localhost:3000` | **200**, origine renvoyée identique, durée 0,000945 s |
-| Première connexion `ws://127.0.0.1:8000/ws/telemetry` | **Échec du handshake HTTP 404**, aucune frame snapshot reçue, durée 0,001099 s |
-| `/config`, `/reset` initial, les trois `/tx` et les sept scénarios | **Non exécutés** : le brief impose le snapshot WS initial avant ces appels ; aucun statut ou ID n’est inventé |
-| `/reset` final et contrôle de rejeu | **Non exécutés** : aucun run n’avait été créé par le parcours |
-| Code de la sonde | **1**, `ok:false`, un échec `WebSocketError: handshake WebSocket refusé: b'HTTP/1.1 404 Not Found'` |
+| OpenAPI et preflights `Origin: null` / `http://localhost:3000` | **200** |
+| WebSocket `/ws/telemetry` | **Accepté**, snapshots réels reçus |
+| `/tx` avant `first_payment` et montant à sept décimales | **409 / 422**, aucune mutation, hauteur 0 → 0 |
+| `first_payment` | **202**, `SCENARIO_COMPLETED`, 4 oracles verts |
+| `/tx` manuel après `first_payment` | **201**, `accepted`, vrai `tx_id`, hauteur **2 → 3** |
+| `attack_corrupt_node` | **202**, completed, 12 oracles verts, hauteur/archive inchangées |
+| `attack_sybil_flood` | **202**, completed, 14 oracles verts, hauteur/archive inchangées |
+| `byzantine_attack` | **202**, completed, 13 oracles verts, hauteur/archive inchangées |
+| `load_test` après reset explicite | **202**, completed en 7,099 s, 12 oracles verts, hauteur finale 30 et checkpoints `[5,10,15,20,25,30]` |
+| `load_ramp` après reset explicite | **202**, completed en 7,079 s, 12 oracles verts, résultat canonique `load_test` |
+| `network_partition` après reset explicite | **202**, completed, 7 oracles verts |
+| `reset_events` | **5 resets**, tous **200**, hauteur 0/archive 0, raisons et chaîne de `run_id` vérifiées |
+| Reset final | **200**, hauteur 0, nouveau run, **aucun événement pendant 1,5 s** |
+| Crypto | **`pqcrypto-ml-dsa-65` réel**, tailles 1952/4032/3309 octets |
+| Arrêt | PID **234133** terminé proprement, session absente et port 8000 libre |
 
-Le log uvicorn donne la cause explicite : `No supported WebSocket library detected`, avec `websockets` et `wsproto` absents de `.venv`. Conformément au brief, **aucun paquet n’a été installé** et aucune bibliothèque serveur de substitution n’a été ajoutée. Les tests unitaires du client stdlib passent, mais ils ne doivent pas être confondus avec une connexion au vrai serveur.
+### Gates contrôleur associés
 
-La tentative finale a eu lieu à `2026-12-25T20:45:06Z` avec la sonde SHA-256 `3a6b12f15be723494c4cd94502c148d9e32c1ae465778a4042c93ef9292ff909`. Le PID créé, **224191**, a reçu `SIGTERM`, s’est arrêté proprement et la session tmux a disparu. Le port 8000 est redevenu libre. Le log ne contient aucune traceback. Les preuves machine détaillées sont dans :
-
-- `.superpowers/sdd/PLAN_P0/task-19-live-results.json` ;
-- `.superpowers/sdd/PLAN_P0/task-19-server-results.json` ;
-- `~/le-maillon-task19-uvicorn.log` ;
-- `.superpowers/sdd/PLAN_P0/task-19-report.md` (ces fichiers `.superpowers/` sont ignorés par Git).
-
-### Gates locaux associés
-
-- Contrat statique + helper d’environnement + tests unitaires de la sonde : **14 passed**.
+- Tests de la sonde : **24 passed**.
+- Tests sonde + contrat HTML : **30 passed**.
 - `tests/test_p0_loops.py` : **47 passed**.
-- Suite complète avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1313 passed, 8 skipped**. Les huit skips sont ceux de liboqs, absent ; `pqcrypto-ml-dsa-65` est bien réel, sélectionné par `auto` et testé (**19 passed, 8 skipped** dans `tests/crypto/test_mldsa.py`).
-- La sonde live reste en échec comme ci-dessus : le gate « sonde live code 0 » n’est donc **pas satisfait**.
+- Suite complète avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1330 passed, 8 skipped in 46.46s**, code 0. Les huit skips sont ceux de liboqs absent ; le backend réel `pqcrypto-ml-dsa-65` est sélectionné et testé.
+
+### Warnings télémétrie portés à la revue
+
+Pendant `load_test` et `load_ramp`, le log uvicorn contient des messages `snapshot télémétrie shieldé terminé en erreur: contexte simulateur modifié pendant le snapshot` et `tick télémétrie ignoré: contexte simulateur modifié pendant le snapshot`. Le collecteur lève `ConcurrentSnapshotError` lorsque le contexte change pendant une lecture ; le hub journalise puis ignore le tick transitoire. **Aucune traceback n’apparaît**, et les snapshots/oracles finaux sont verts.
+
+Ces warnings ne sont pas nominativement couverts par `docs/TELEMETRY_LIMITS.md`. Ils sont donc explicités pour la revue indépendante, qui devra décider s’ils constituent une observation documentée sans perte de preuve ou un finding supplémentaire. **Task 19 n’est pas close sur le seul `ok:true` : la revue indépendante reste requise.**
+
+Preuves machine : `.superpowers/sdd/PLAN_P0/task-19-live-results.json`, `~/le-maillon-task19-live-checkpoint-fixed-runner.log` et `~/le-maillon-task19-live-checkpoint-fixed-uvicorn.log`. Les résultats précédents sont conservés dans `.superpowers/sdd/PLAN_P0/task-19-live-results-before-checkpoint-fix.json`.
 
 ## Reproduction
 
@@ -170,7 +177,7 @@ LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
 Sonde HTTP/WebSocket contre un uvicorn démarré sur un port libre, puis arrêt exact du seul PID créé :
 
 ```bash
-.venv/bin/uvicorn le_maillon.api.app:app --host 0.0.0.0 --port 8000
+.venv/bin/uvicorn le_maillon.api.app:app --host 127.0.0.1 --port 8000
 # Dans un second terminal, après GET /openapi.json = 200 :
 LE_MAILLON_BASE_URL=http://127.0.0.1:8000 \
   .venv/bin/python tests/contract/live_probe.py
@@ -184,4 +191,4 @@ LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
   .venv/bin/pytest -q
 ```
 
-La sonde WebSocket utilise uniquement la bibliothèque standard : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Aucun package n’est installé. Dans l’environnement actuel, la commande live ci-dessus retourne 1 au handshake initial tant que le serveur uvicorn ne dispose pas de `websockets` ou `wsproto` ; il faut une autorisation explicite pour changer cet environnement avant de pouvoir exécuter les étapes métier.
+La sonde WebSocket utilise uniquement la bibliothèque standard côté client : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Côté serveur, `websockets==17.4` est installé dans le `.venv` avec l’autorisation explicite de Flo. Dans la preuve du 2026-12-25, la commande live ci-dessus a retourné **0** avec sept scénarios ; tout écart futur doit retourner **1** et être consigné, jamais masqué par un reset non journalisé.
