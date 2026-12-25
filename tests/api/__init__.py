@@ -99,6 +99,7 @@ async def running_api(
     backend: str = "simulated",
     config: SimulatorConfig | None = None,
     simulator: Any | None = None,
+    raise_app_exceptions: bool = True,
 ) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     if simulator is None and config is None:
         config = simulator_config(backend)
@@ -110,7 +111,9 @@ async def running_api(
     with warnings.catch_warnings():
         _ignore_simulated_warning(backend)
         async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
+            transport = httpx.ASGITransport(
+                app=app, raise_app_exceptions=raise_app_exceptions
+            )
             async with httpx.AsyncClient(
                 transport=transport, base_url="http://testserver"
             ) as client:

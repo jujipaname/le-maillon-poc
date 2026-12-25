@@ -27,10 +27,11 @@ from le_maillon.domain.models import (
     Transaction,
     TreasuryEntry,
 )
-from le_maillon.network.consensus import sign_vote
+from le_maillon.network.consensus import ConsensusConflictError, sign_vote
 from le_maillon.network.light_client import LightClient
-from le_maillon.network.simulator import NetworkSimulator
+from le_maillon.network.simulator import NetworkSimulator, RunStateError
 from le_maillon.storage.active_node import PrunedBlockError
+from le_maillon.storage.archive import ArchiveIntegrityError
 from le_maillon.util.ids import (
     compute_block_hash,
     compute_checkpoint_target_hash,
@@ -96,9 +97,9 @@ class _DemoProgress:
 def _run_for(simulator: NetworkSimulator, run_id: str | None):
     run = simulator._current
     if run_id is not None and run_id != run.run_id:
-        raise ValueError("run_id obsolète")
+        raise RunStateError("run_id obsolète")
     if not run.accepting:
-        raise RuntimeError("run en transition")
+        raise RunStateError("run en transition")
     return run
 
 
@@ -257,20 +258,26 @@ def _existing_finalized(
     if not present:
         return None
     if len(present) != len(stored):
-        raise ValueError(
+        raise ConsensusConflictError(
             f"présence mixte du bloc à la hauteur {height} : reprise refusée"
         )
     first = present[0]
     expected_ids = tuple(tx.tx_id for tx in transactions)
     for block in present:
         if block.proposal.header.height != height:
-            raise ValueError("hauteur du bloc existant incohérente")
+            raise ConsensusConflictError("hauteur du bloc existant incohérente")
         if tuple(tx.tx_id for tx in block.proposal.transactions) != expected_ids:
-            raise ValueError("transactions du bloc existant différentes")
+            raise ConsensusConflictError(
+                "transactions du bloc existant différentes"
+            )
         if block.proposal.transactions != transactions:
-            raise ValueError("enveloppes signées du bloc existant différentes")
+            raise ConsensusConflictError(
+                "enveloppes signées du bloc existant différentes"
+            )
         if block.proposal != first.proposal:
-            raise ValueError("proposition divergente dans les blocs existants")
+            raise ConsensusConflictError(
+                "proposition divergente dans les blocs existants"
+            )
         _validate_existing_checkpoint(run, block)
     proof = None
     bundle = None
@@ -357,19 +364,21 @@ async def finalize_proposal(
     engines = {node_id: run.consensuses[node_id] for node_id in healthy_ids}
     committees = {engine.committee for engine in engines.values()}
     if len(committees) != 1:
-        raise ValueError("comités sains divergents avant finalisation")
+        raise ConsensusConflictError(
+            "comités sains divergents avant finalisation"
+        )
     committee = engines[healthy_ids[0]].committee
     if committee.height != height:
         raise ValueError(
             f"hauteur du comité {committee.height} différente de {height}"
         )
     if committee.proposer_id not in healthy_ids:
-        raise ValueError("proposeur du comité non sain")
+        raise ConsensusConflictError("proposeur du comité non sain")
     voters = tuple(
         node_id for node_id in committee.member_ids if node_id in healthy_ids
     )
     if len(voters) < committee.quorum:
-        raise ValueError("quorum impossible avec les nœuds sains")
+        raise ConsensusConflictError("quorum impossible avec les nœuds sains")
 
     now_ms = simulator.clock.now_ms()
     if any(tx.created_at_ms != now_ms for tx in txs):
@@ -436,7 +445,9 @@ async def finalize_proposal(
             encode_block_proposal(proposal) != canonical_proposal
             or compute_block_hash(proposal) != target
         ):
-            raise ValueError("proposition divergente entre les forks : votes refusés")
+            raise ConsensusConflictError(
+                "proposition divergente entre les forks : votes refusés"
+            )
 
     first_proof = prepared[0][3]
     first_bundle = prepared[0][4]
@@ -490,21 +501,29 @@ async def finalize_proposal(
                 if set(results) != set(healthy_ids) or any(
                     not result.accepted for result in results.values()
                 ):
-                    raise ValueError(f"vote {round_name} refusé par un nœud")
+                    raise ConsensusConflictError(
+                        f"vote {round_name} refusé par un nœud"
+                    )
 
         broadcast("prepare", target)
         for node_id, engine in engines.items():
             state = engine.state(height, "prepare", target)
             if not state.prepared or state.valid_votes < state.quorum:
-                raise ValueError(f"quorum prepare absent sur {node_id}")
+                raise ConsensusConflictError(
+                    f"quorum prepare absent sur {node_id}"
+                )
         broadcast("commit", target)
         for node_id, engine in engines.items():
             state = engine.state(height, "commit", target)
             if not state.finalized or state.valid_votes < state.quorum:
-                raise ValueError(f"quorum commit absent sur {node_id}")
+                raise ConsensusConflictError(
+                    f"quorum commit absent sur {node_id}"
+                )
             staged = _read_optional_block(run.active_storages[node_id], height)
             if staged is None or compute_block_hash(staged.proposal) != target:
-                raise ValueError(f"bloc+état non stagé sur {node_id}")
+                raise ConsensusConflictError(
+                    f"bloc+état non stagé sur {node_id}"
+                )
 
         if _checkpoint_required(run, height):
             checkpoint_target = compute_checkpoint_target_hash(
@@ -526,17 +545,26 @@ async def finalize_proposal(
                     or stored is None
                     or stored.checkpoint is None
                 ):
-                    raise ValueError(f"checkpoint requis non attaché sur {node_id}")
+                    raise ConsensusConflictError(
+                        f"checkpoint requis non attaché sur {node_id}"
+                    )
 
         staged_blocks = [
             _read_optional_block(run.active_storages[node_id], height)
             for node_id in healthy_ids
         ]
         if any(block is None for block in staged_blocks):
-            raise ValueError("bloc stagé absent avant commit coordonné")
+            raise ConsensusConflictError(
+                "bloc stagé absent avant commit coordonné"
+            )
         canonical_block = encode_block(staged_blocks[0])
-        if any(encode_block(block) != canonical_block for block in staged_blocks[1:]):
-            raise ValueError("blocs stagés divergents avant commit coordonné")
+        if any(
+            encode_block(block) != canonical_block
+            for block in staged_blocks[1:]
+        ):
+            raise ConsensusConflictError(
+                "blocs stagés divergents avant commit coordonné"
+            )
 
         commits_started = True
         for node_id in healthy_ids:
@@ -594,7 +622,7 @@ async def finalize_proposal(
                     engines[node_id].set_block_state_provider(None)
                 except Exception:
                     pass
-            raise RuntimeError(
+            raise RunStateError(
                 "échec pendant/après le commit coordonné : run suspendu, "
                 "artefacts conservés pour inspection"
             ) from exc
@@ -610,7 +638,7 @@ async def finalize_proposal(
                 cleanup_error = restore_exc
                 run.accepting = False
         if cleanup_error is not None:
-            raise RuntimeError(
+            raise RunStateError(
                 f"échec initial et rollback incomplet : {cleanup_error}"
             ) from exc
         raise
@@ -642,7 +670,8 @@ def synchronize_archive(
 
     archive = run.archive_storage
     missing: list[Block] = []
-    # Tous les conflits sont détectés avant la première nouvelle copie.
+    # Tous les conflits sont détectés avant la première nouvelle copie. Chaque
+    # bloc existant identique est confirmé individuellement pour la telemetry.
     for block, encoded in zip(candidates, canonical, strict=True):
         height = block.proposal.header.height
         try:
@@ -651,12 +680,14 @@ def synchronize_archive(
             missing.append(block)
             continue
         if encode_block(existing) != encoded:
-            raise ValueError(
+            raise ArchiveIntegrityError(
                 f"conflit archive à la hauteur {height} : hash/contenu différent"
             )
+        simulator._archive_synchronized(run.run_id, (block,))
     for block in missing:
         archive.append_block(block)
-    simulator._archive_synchronized(run.run_id, candidates)
+        # Un append en échec ne doit jamais rendre son bloc ready.
+        simulator._archive_synchronized(run.run_id, (block,))
     return candidates
 
 
@@ -795,7 +826,7 @@ class FirstPaymentScenario:
         config: SimulatorConfig,
     ) -> ScenarioResult:
         if config.run_id != simulator.run_id:
-            raise ValueError("run_id obsolète")
+            raise RunStateError("run_id obsolète")
         demo = await ensure_demo_funds(simulator, run_id=config.run_id)
         ledger = simulator.ledger_for(simulator.nodes[0].node_id)
         state = ledger.snapshot()

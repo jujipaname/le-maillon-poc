@@ -6,12 +6,24 @@ import asyncio
 import logging
 import math
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 from le_maillon.telemetry.collector import TelemetryCollector
 from le_maillon.telemetry.models import TelemetryEvent
 
 logger = logging.getLogger(__name__)
+
+
+class EmissionStatus(Enum):
+    """Issue explicite d'une tentative de publication applicative."""
+
+    PUBLISHED = "published"
+    ALREADY_PUBLISHED = "already_published"
+    OBSOLETE = "obsolete"
+    CLOSED = "closed"
+    RETRYABLE = "retryable"
+    PARTIAL_STARTED = "partial_started"
 
 
 class BroadcastPartialError(RuntimeError):
@@ -187,6 +199,21 @@ class TelemetryHub:
         }
         self._broadcast(frame)
         return True
+
+    def event_status(self, run_id: str, event_id: str) -> EmissionStatus:
+        """Classe l'état observable sans muter le collecteur ni le hub.
+
+        Seule une clé dont le broadcast a commencé est un doublon publié. Une
+        réservation collector isolée reste ``RETRYABLE`` : elle ne doit jamais
+        être assimilée à un succès par l'appelant.
+        """
+        if self._closed:
+            return EmissionStatus.CLOSED
+        if not self.collector.is_current_run(run_id):
+            return EmissionStatus.OBSOLETE
+        if (run_id, event_id) in self._published_event_ids:
+            return EmissionStatus.ALREADY_PUBLISHED
+        return EmissionStatus.RETRYABLE
 
     async def emit_event(
         self,
@@ -384,4 +411,4 @@ class TelemetryHub:
                 self._connection_tasks.discard(current)
 
 
-__all__ = ["BroadcastPartialError", "TelemetryHub"]
+__all__ = ["BroadcastPartialError", "EmissionStatus", "TelemetryHub"]

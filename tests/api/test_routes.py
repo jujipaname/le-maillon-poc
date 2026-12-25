@@ -613,3 +613,610 @@ async def test_reset_during_blocking_scenario_cancels_and_waits_no_orphan(
         assert snapshot.run_id == simulator.run_id
         assert snapshot.audit["finalized_samples_total"] == 0
         assert snapshot.audit["signature_samples_total"] == 0
+
+
+async def _wait_for_condition(predicate, *, timeout: float = 4.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError("condition non satisfaite avant le délai")
+        await asyncio.sleep(0.01)
+
+
+async def _wait_for_watcher_exit(app, scenario_id: str) -> None:
+    await _wait_for_condition(
+        lambda: all(
+            tracked_scenario_id != scenario_id
+            for _, tracked_scenario_id in app.state.waiter_runs.values()
+        )
+    )
+
+
+async def _scenario_result_from_history(app, scenario_id: str):
+    await _wait_for_condition(
+        lambda: any(
+            result.scenario_id == scenario_id
+            for result in app.state.simulator.scenario_results
+        )
+    )
+    return next(
+        result
+        for result in app.state.simulator.scenario_results
+        if result.scenario_id == scenario_id
+    )
+
+
+def _telemetry_block(height: int = 0):
+    from le_maillon.domain.models import (
+        Block,
+        BlockHeader,
+        BlockProposal,
+    )
+
+    header = BlockHeader(
+        version=1,
+        height=height,
+        timestamp=0,
+        previous_hash=b"\x00" * 32,
+        state_root=b"\x01" * 32,
+        transactions_root=b"\x02" * 32,
+    )
+    return Block(
+        proposal=BlockProposal(
+            header=header,
+            transactions=(),
+            treasury_entries=(),
+            proof_manifest=None,
+        ),
+        prepare_votes=(),
+        commit_votes=(),
+        checkpoint=None,
+    )
+
+
+def _finalized_total(app, run_id: str) -> int:
+    collector = app.state.telemetry_collector
+    with collector._lock:
+        state = collector._states.get(run_id)
+        return state.total_finalized_samples if state is not None else 0
+
+
+@pytest.mark.asyncio
+async def test_finalization_retries_transient_errors_before_success_marker(
+    tmp_path, monkeypatch
+):
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        simulator = app.state.simulator
+        run_id = simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        original = collector.record_finalized
+        calls = 0
+
+        def fail_twice(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise RuntimeError("panne transient de mesure injectée")
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(collector, "record_finalized", fail_twice)
+        block = _telemetry_block()
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            block,
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+
+        await _wait_for_condition(
+            lambda: calls == 3 and _finalized_total(app, run_id) == 1
+        )
+        key = (run_id, 0)
+        assert key in instrumentation._finalized_heights
+        assert not instrumentation.errors
+        instrumentation.archive_synchronized(run_id, (block,))
+        settled = await instrumentation.wait_for_flush(run_id)
+        assert settled.completed
+        block_events = [
+            event
+            for event in instrumentation.emitted_events(run_id)
+            if event.type == "BLOCK_FINALIZED"
+        ]
+        assert len(block_events) == 1
+        assert _finalized_total(app, run_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_finalization_permanent_failure_is_visible_and_bounded(
+    tmp_path, monkeypatch
+):
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        calls = 0
+
+        def always_fail(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("panne permanente de mesure injectée")
+
+        monkeypatch.setattr(collector, "record_finalized", always_fail)
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            _telemetry_block(),
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        key = (run_id, 0)
+        await _wait_for_condition(
+            lambda: calls == 12
+            and key in getattr(instrumentation, "failed_finalizations", {})
+            and not getattr(instrumentation, "_retry_tasks", {None})
+        )
+
+        assert calls == 12
+        assert key not in instrumentation._finalized_heights
+        assert key in instrumentation.failed_finalizations
+        assert instrumentation.errors
+        assert key not in instrumentation._finalization_inflight
+        await instrumentation.aclose()
+        assert instrumentation._retry_tasks == set()
+
+
+@pytest.mark.asyncio
+async def test_finalization_concurrent_calls_record_only_once(
+    tmp_path, monkeypatch
+):
+    import threading
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        original = collector.record_finalized
+        entered = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def blocking_record(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            entered.set()
+            assert release.wait(timeout=2)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(collector, "record_finalized", blocking_record)
+        block = _telemetry_block()
+        commit_ns = time.monotonic_ns()
+
+        def record():
+            instrumentation.finalization_succeeded(
+                run_id,
+                block,
+                commit_ns - 1_000,
+                commit_ns,
+                ("BLOCK_FINALIZED",),
+            )
+
+        first = asyncio.create_task(asyncio.to_thread(record))
+        await asyncio.to_thread(entered.wait)
+        second = asyncio.create_task(asyncio.to_thread(record))
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.gather(first, second)
+        assert calls == 1
+        assert _finalized_total(app, run_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_scenario_emits_real_id_when_current_run_is_suspended(
+    tmp_path,
+):
+    async with running_api(tmp_path) as (app, client):
+        simulator = app.state.simulator
+        started = asyncio.Event()
+        fail = asyncio.Event()
+
+        async def fail_after_commit(sim, config):
+            started.set()
+            await fail.wait()
+            sim._current.accepting = False
+            raise RuntimeError("échec après commit injecté")
+
+        await simulator.register_scenario("first_payment", fail_after_commit)
+        response = await client.post(
+            "/scenario/first_payment",
+            json=scenario_payload("first_payment"),
+        )
+        assert response.status_code == 202, response.text
+        scenario_id = response.json()["scenario_id"]
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.sleep(0.05)
+        fail.set()
+        result = await _scenario_result_from_history(app, scenario_id)
+        assert result.status == "failed"
+        assert simulator._current.accepting is False
+        await _wait_for_watcher_exit(app, scenario_id)
+
+        run_id = simulator.run_id
+        failures = [
+            event
+            for event in app.state.instrumentation.emitted_events(run_id)
+            if event.type == "SCENARIO_FAILED"
+        ]
+        assert len(failures) == 1
+        assert failures[0].event_id == f"{run_id}:{scenario_id}:failed"
+        assert scenario_id in failures[0].message
+
+
+@pytest.mark.asyncio
+async def test_load_test_emits_exactly_24_correctly_dated_prunings(tmp_path):
+    async with running_api(tmp_path) as (app, client):
+        response, result = await run_scenario(app, client, "load_test")
+        assert response.status_code == 202
+        assert result.status == "completed", result.error
+        simulator = app.state.simulator
+        run_id = simulator.run_id
+        prunings = [
+            event
+            for event in app.state.instrumentation.emitted_events(run_id)
+            if event.type == "PRUNING_COMPLETED"
+        ]
+        expected_ids = {
+            f"{run_id}:{height}:PRUNING_COMPLETED:{node.node_id}"
+            for height in (5, 10, 15, 20, 25, 30)
+            for node in simulator.nodes
+        }
+        assert len(prunings) == 24
+        assert {event.event_id for event in prunings} == expected_ids
+        assert all(":event:" not in event.event_id for event in prunings)
+        for event in prunings:
+            height = int(event.event_id.split(":")[1])
+            assert event.message.endswith(f"au bloc {height}")
+
+
+@pytest.mark.asyncio
+async def test_scenario_completion_waits_for_transient_business_event_retry(
+    tmp_path, monkeypatch
+):
+    from le_maillon.domain.models import ScenarioResult
+
+    async with running_api(tmp_path) as (app, client):
+        simulator = app.state.simulator
+
+        async def business_scenario(sim, config):
+            return ScenarioResult(
+                scenario_id="",
+                requested_name="first_payment",
+                canonical_name="first_payment",
+                status="completed",
+                result={"events": ["BUSINESS_EVENT"]},
+            )
+
+        await simulator.register_scenario("first_payment", business_scenario)
+        collector = app.state.telemetry_collector
+        original_snapshot = collector.snapshot_async
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def fail_first_business_snapshot(event=None):
+            nonlocal calls
+            if event is not None and event.type == "BUSINESS_EVENT":
+                calls += 1
+                if calls == 1:
+                    started.set()
+                    await release.wait()
+                    raise RuntimeError("échec avant broadcast injecté")
+            return await original_snapshot(event)
+
+        monkeypatch.setattr(
+            collector, "snapshot_async", fail_first_business_snapshot
+        )
+        response = await client.post(
+            "/scenario/first_payment",
+            json=scenario_payload("first_payment"),
+        )
+        assert response.status_code == 202, response.text
+        scenario_id = response.json()["scenario_id"]
+        await asyncio.wait_for(started.wait(), 2)
+        release.set()
+        await _scenario_result_from_history(app, scenario_id)
+        await _wait_for_watcher_exit(app, scenario_id)
+
+        run_id = simulator.run_id
+        events = app.state.instrumentation.emitted_events(run_id)
+        types = [event.type for event in events]
+        assert calls == 2
+        assert "BUSINESS_EVENT" in types
+        assert types[-1] == "SCENARIO_COMPLETED"
+        assert not app.state.instrumentation.errors
+
+
+@pytest.mark.asyncio
+async def test_permanent_business_event_failure_never_emits_completion(
+    tmp_path, monkeypatch
+):
+    from le_maillon.domain.models import ScenarioResult
+
+    async with running_api(tmp_path) as (app, client):
+        simulator = app.state.simulator
+
+        async def business_scenario(sim, config):
+            return ScenarioResult(
+                scenario_id="",
+                requested_name="first_payment",
+                canonical_name="first_payment",
+                status="completed",
+                result={"events": ["BUSINESS_EVENT"]},
+            )
+
+        await simulator.register_scenario("first_payment", business_scenario)
+        collector = app.state.telemetry_collector
+        original_snapshot = collector.snapshot_async
+        calls = 0
+
+        async def always_fail_business_snapshot(event=None):
+            nonlocal calls
+            if event is not None and event.type == "BUSINESS_EVENT":
+                calls += 1
+                raise RuntimeError("échec permanent avant broadcast injecté")
+            return await original_snapshot(event)
+
+        monkeypatch.setattr(
+            collector, "snapshot_async", always_fail_business_snapshot
+        )
+        response = await client.post(
+            "/scenario/first_payment",
+            json=scenario_payload("first_payment"),
+        )
+        assert response.status_code == 202, response.text
+        scenario_id = response.json()["scenario_id"]
+        await _scenario_result_from_history(app, scenario_id)
+        await _wait_for_watcher_exit(app, scenario_id)
+
+        run_id = simulator.run_id
+        instrumentation = app.state.instrumentation
+        events = instrumentation.emitted_events(run_id)
+        assert calls == 12
+        assert "SCENARIO_COMPLETED" not in {event.type for event in events}
+        assert instrumentation.errors
+        assert any(
+            pending.event.type == "BUSINESS_EVENT"
+            for pending in instrumentation._pending.values()
+        )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_flushes_share_failure_then_retry_one_broadcast(
+    tmp_path, monkeypatch
+):
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        simulator = app.state.simulator
+        run_id = simulator.run_id
+        collector = app.state.telemetry_collector
+        hub = app.state.telemetry_hub
+        instrumentation = app.state.instrumentation
+        block = _telemetry_block()
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            block,
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        instrumentation.archive_synchronized(run_id, (block,))
+        event_id = f"{run_id}:0:BLOCK_FINALIZED"
+        original_snapshot = collector.snapshot_async
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def fail_first_snapshot(event=None):
+            nonlocal calls
+            if event is not None and event.event_id == event_id:
+                calls += 1
+                if calls == 1:
+                    started.set()
+                    await release.wait()
+                    raise RuntimeError("course avant broadcast injectée")
+            return await original_snapshot(event)
+
+        broadcasts = []
+        original_broadcast = hub._broadcast
+
+        def broadcast_spy(frame):
+            event = frame.get("event")
+            if event is not None and event.get("event_id") == event_id:
+                broadcasts.append(event["event_id"])
+            return original_broadcast(frame)
+
+        monkeypatch.setattr(collector, "snapshot_async", fail_first_snapshot)
+        monkeypatch.setattr(hub, "_broadcast", broadcast_spy)
+        first = asyncio.create_task(instrumentation.flush_ready(run_id))
+        await asyncio.wait_for(started.wait(), 2)
+        second = asyncio.create_task(instrumentation.flush_ready(run_id))
+        try:
+            await asyncio.sleep(0.05)
+            assert not second.done(), "le second flush a faussement terminé en doublon"
+        finally:
+            release.set()
+            await asyncio.gather(first, second)
+
+        settled = await instrumentation.wait_for_flush(run_id)
+        assert settled.completed
+        assert calls == 2
+        assert broadcasts == [event_id]
+        assert len(
+            [
+                event
+                for event in instrumentation.emitted_events(run_id)
+                if event.event_id == event_id
+            ]
+        ) == 1
+        assert not instrumentation.errors
+
+
+@pytest.mark.asyncio
+async def test_archive_hook_marks_each_confirmed_block_before_later_failure(
+    tmp_path, monkeypatch
+):
+    from le_maillon.scenarios.first_payment import ensure_demo_funds
+
+    async with running_api(tmp_path) as (app, _client):
+        simulator = app.state.simulator
+        run_id = simulator.run_id
+        instrumentation = app.state.instrumentation
+        archive = simulator.archive_storage
+        original_append = archive.append_block
+        failed = False
+
+        def fail_second_append(block):
+            nonlocal failed
+            if block.proposal.header.height == 1 and not failed:
+                failed = True
+                raise OSError("panne du deuxième append injectée")
+            return original_append(block)
+
+        monkeypatch.setattr(archive, "append_block", fail_second_append)
+        with pytest.raises(OSError, match="deuxième append"):
+            await ensure_demo_funds(simulator)
+        assert failed
+        await instrumentation.wait_for_flush(run_id)
+        emitted = instrumentation.emitted_events(run_id)
+        assert [
+            int(event.event_id.split(":")[1])
+            for event in emitted
+            if event.type == "BLOCK_FINALIZED"
+        ] == [0]
+
+        monkeypatch.setattr(archive, "append_block", original_append)
+        await ensure_demo_funds(simulator)
+        settled = await instrumentation.wait_for_flush(run_id)
+        assert settled.completed
+        block_events = [
+            event
+            for event in instrumentation.emitted_events(run_id)
+            if event.type == "BLOCK_FINALIZED"
+        ]
+        assert [int(event.event_id.split(":")[1]) for event in block_events] == [
+            0,
+            1,
+            2,
+        ]
+        assert len({event.event_id for event in block_events}) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        "vote prepare refusé sans marqueur",
+        "blocs stagés divergents sans marqueur",
+    ],
+)
+async def test_consensus_conflict_status_does_not_depend_on_text(
+    tmp_path, monkeypatch, message
+):
+    from le_maillon.network.consensus import ConsensusConflictError
+
+    async with running_api(
+        tmp_path, raise_app_exceptions=False
+    ) as (app, client):
+        async def refuse(*args, **kwargs):
+            raise ConsensusConflictError(message)
+
+        monkeypatch.setattr("le_maillon.api.routes.finalize_proposal", refuse)
+        response = await client.post("/tx", json=manual_payload())
+        assert response.status_code == 409, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "ledger",
+        "archive",
+        "duplicate",
+        "equivocation",
+        "proof",
+        "run",
+    ],
+)
+async def test_domain_conflicts_have_stable_409_mapping(
+    tmp_path, monkeypatch, kind
+):
+    if kind == "ledger":
+        from le_maillon.domain.ledger import LedgerError
+
+        error = LedgerError("solde refusé")
+    elif kind == "archive":
+        from le_maillon.storage.archive import ArchiveIntegrityError
+
+        error = ArchiveIntegrityError("conflit sans marqueur")
+    elif kind == "duplicate":
+        from le_maillon.storage.active_node import DuplicateBlockError
+
+        error = DuplicateBlockError("doublon sans marqueur")
+    elif kind == "equivocation":
+        from le_maillon.network.consensus import EquivocationError
+
+        error = EquivocationError("rpi-01")
+    elif kind == "proof":
+        from le_maillon.crypto.reed_solomon import ProofError
+
+        error = ProofError("preuve refusée")
+    else:
+        from le_maillon.network.simulator import RunStateError
+
+        error = RunStateError("transition sans marqueur")
+
+    async with running_api(
+        tmp_path, raise_app_exceptions=False
+    ) as (app, client):
+        async def refuse(*args, **kwargs):
+            raise error
+
+        monkeypatch.setattr("le_maillon.api.routes.finalize_proposal", refuse)
+        response = await client.post("/tx", json=manual_payload())
+        assert response.status_code == 409, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("validation", 400), ("unexpected", 500)],
+)
+async def test_validation_and_unexpected_errors_have_distinct_statuses(
+    tmp_path, monkeypatch, caplog, kind, expected
+):
+    import logging
+
+    async with running_api(
+        tmp_path, raise_app_exceptions=False
+    ) as (app, client):
+        async def fail(*args, **kwargs):
+            if kind == "validation":
+                raise ValueError("validation métier manuelle")
+            raise RuntimeError("panne inattendue sans marqueur")
+
+        monkeypatch.setattr("le_maillon.api.routes.finalize_proposal", fail)
+        with caplog.at_level(logging.ERROR, logger="le_maillon.api.app"):
+            response = await client.post("/tx", json=manual_payload())
+        assert response.status_code == expected, response.text
+        if kind == "unexpected":
+            assert "panne inattendue sans marqueur" in caplog.text

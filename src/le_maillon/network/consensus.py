@@ -98,6 +98,10 @@ class VoteResult:
     state: RoundState
 
 
+class ConsensusConflictError(ValueError):
+    """Conflit de votes, de quorum ou d'état stagé du consensus."""
+
+
 class EquivocationError(ValueError):
     """Double signature d'un même votant sur deux cibles checkpoint."""
 
@@ -1013,6 +1017,7 @@ class ConsensusEngine:
 
 
 __all__ = [
+    "ConsensusConflictError",
     "ConsensusEngine",
     "EquivocationError",
     "RoundState",

@@ -98,6 +98,10 @@ class _RunState:
     demo_progress: Any = None
 
 
+class RunStateError(ValueError, RuntimeError):
+    """Transition de run refusée, avec compatibilité des anciens appels."""
+
+
 @dataclass(frozen=True)
 class RunCleanupWarning:
     """Erreur de fermeture survenue après une bascule déjà commitée."""
@@ -196,7 +200,7 @@ class ScenarioHandle:
                 self._run_id, waiter
             )
             if not tracked:
-                raise RuntimeError("run de scénario obsolète")
+                raise RunStateError("run de scénario obsolète")
         try:
             return await self._task
         finally:
@@ -366,14 +370,14 @@ class NetworkSimulator:
     @property
     def _current(self) -> _RunState:
         if self._run is None:
-            raise RuntimeError("simulateur non configuré")
+            raise RunStateError("simulateur non configuré")
         return self._run
 
     @property
     def _current_accepting(self) -> _RunState:
         run = self._current
         if not run.accepting:
-            raise RuntimeError("run en transition")
+            raise RunStateError("run en transition")
         return run
 
     @property
@@ -412,7 +416,7 @@ class NetworkSimulator:
             return self._run.backend
         if self._backend is not None:
             return self._backend
-        raise RuntimeError("simulateur non configuré")
+        raise RunStateError("simulateur non configuré")
 
     @property
     def committee(self) -> Committee:
@@ -703,9 +707,9 @@ class NetworkSimulator:
 
     def _activate_initial(self, config: SimulatorConfig) -> None:
         if self._closed:
-            raise RuntimeError("simulateur fermé")
+            raise RunStateError("simulateur fermé")
         if self._run is not None:
-            raise RuntimeError("le simulateur est déjà configuré")
+            raise RunStateError("le simulateur est déjà configuré")
         new_run = self._build_run(config, config.run_id)
         try:
             self._write_current_atomic(new_run.run_id)
@@ -743,7 +747,7 @@ class NetworkSimulator:
             current in waiters
             for waiters in self._scenario_waiters_by_run.values()
         ):
-            raise RuntimeError(
+            raise RunStateError(
                 "transition réentrante interdite depuis un scénario "
                 "ou un appelant du run"
             )
@@ -854,7 +858,7 @@ class NetworkSimulator:
             raise TypeError("config doit être une instance de SimulatorConfig")
         async with self._lock:
             if self._closed:
-                raise RuntimeError("simulateur fermé")
+                raise RunStateError("simulateur fermé")
             self._ensure_not_reentrant_locked()
             old_run = self._run
             if old_run is not None:
@@ -879,7 +883,7 @@ class NetworkSimulator:
                 try:
                     _close_run(new_run)
                 finally:
-                    raise RuntimeError("simulateur fermé")
+                    raise RunStateError("simulateur fermé")
             try:
                 self._ensure_not_reentrant_locked()
                 self._scenario_tasks_by_run.setdefault(new_run.run_id, set())
@@ -939,7 +943,7 @@ class NetworkSimulator:
             async with self._lock:
                 self._ensure_not_reentrant_locked()
                 if self._closed:
-                    raise RuntimeError("simulateur fermé")
+                    raise RunStateError("simulateur fermé")
                 fresh = self._run is not None
             await self._reset(config, fresh=fresh)
 
@@ -1156,12 +1160,12 @@ class NetworkSimulator:
             raise TypeError("runner de scénario invalide")
         async with self._lock:
             if self._closed:
-                raise RuntimeError("simulateur fermé")
+                raise RunStateError("simulateur fermé")
             run = self._run
             if run is None:
-                raise RuntimeError("simulateur non configuré")
+                raise RunStateError("simulateur non configuré")
             if not run.accepting:
-                raise RuntimeError("run en transition")
+                raise RunStateError("run en transition")
             self._scenario_runners[name] = runner
 
     def _start_scenario_locked(
@@ -1172,14 +1176,14 @@ class NetworkSimulator:
         runner: ScenarioRunner | None,
     ) -> _ScenarioRegistration:
         if self._closed:
-            raise RuntimeError("simulateur fermé")
+            raise RunStateError("simulateur fermé")
         run = self._run
         if run is None:
-            raise RuntimeError("simulateur non configuré")
+            raise RunStateError("simulateur non configuré")
         if run_id is not None and run_id != run.run_id:
-            raise ValueError("run_id obsolète")
+            raise RunStateError("run_id obsolète")
         if not run.accepting:
-            raise RuntimeError("run en transition")
+            raise RunStateError("run en transition")
         if type(name) is not str or not name:
             raise ValueError("nom de scénario invalide")
         if config is None:
@@ -1188,7 +1192,7 @@ class NetworkSimulator:
             if not isinstance(config, SimulatorConfig):
                 raise TypeError("config doit être une instance de SimulatorConfig")
             if config.run_id != run.run_id:
-                raise ValueError("run_id obsolète")
+                raise RunStateError("run_id obsolète")
             scenario_config = config
         selected_runner = runner or self._scenario_runners.get(name)
         if selected_runner is None:
@@ -1665,15 +1669,15 @@ class NetworkSimulator:
             async with self._lock:
                 self._ensure_not_reentrant_locked()
                 if self._closed:
-                    raise RuntimeError("simulateur fermé")
+                    raise RunStateError("simulateur fermé")
                 run = self._run
                 if run is None:
-                    raise RuntimeError("simulateur non configuré")
+                    raise RunStateError("simulateur non configuré")
                 if run_id is not None and run_id != run.run_id:
-                    raise ValueError("run_id obsolète")
+                    raise RunStateError("run_id obsolète")
                 self._validate_node_id(run, node_id)
                 if not run.accepting:
-                    raise RuntimeError("run déjà en transition")
+                    raise RunStateError("run déjà en transition")
                 previous_accepting = run.accepting
                 old_storage = run.active_storages[node_id]
                 virtual_node = next(
@@ -2010,4 +2014,9 @@ class NetworkSimulator:
                 _close_run(run)
 
 
-__all__ = ["NetworkSimulator", "ScenarioHandle", "ScenarioRunner"]
+__all__ = [
+    "NetworkSimulator",
+    "RunStateError",
+    "ScenarioHandle",
+    "ScenarioRunner",
+]

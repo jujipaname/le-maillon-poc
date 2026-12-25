@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import threading
 import time
@@ -26,8 +27,25 @@ from le_maillon.telemetry.collector import (
     ConcurrentSnapshotError,
     TelemetryCollector,
 )
-from le_maillon.telemetry.hub import TelemetryHub
+from le_maillon.telemetry.hub import (
+    BroadcastPartialError,
+    EmissionStatus,
+    TelemetryHub,
+)
 from le_maillon.telemetry.models import TelemetryEvent
+
+logger = logging.getLogger(__name__)
+_MAX_ATTEMPTS = 12
+_RETRY_BACKOFF_SECONDS = 0.002
+_TERMINAL_EMISSION_STATUSES = frozenset(
+    {
+        EmissionStatus.PUBLISHED,
+        EmissionStatus.ALREADY_PUBLISHED,
+        EmissionStatus.OBSOLETE,
+        EmissionStatus.CLOSED,
+        EmissionStatus.PARTIAL_STARTED,
+    }
+)
 
 
 def default_simulator_config() -> SimulatorConfig:
@@ -44,6 +62,29 @@ class _PendingEvent:
     event: TelemetryEvent
     height: int
     ready: bool = False
+
+
+@dataclass(frozen=True)
+class FlushResult:
+    """Résultat de vidage : aucun faux succès sur échec retryable."""
+
+    completed: bool
+    retryable: bool = False
+
+
+@dataclass
+class _FinalizationRetry:
+    run_id: str
+    block: Block
+    proposition_ns: int
+    commit_ns: int
+    events: tuple[str, ...]
+    attempts: int = 1
+    last_error: Exception | None = None
+
+    @property
+    def key(self) -> tuple[str, int]:
+        return (self.run_id, self.block.proposal.header.height)
 
 
 class _InstrumentedBackend:
@@ -91,8 +132,34 @@ class ApiInstrumentation:
         self._lock = threading.RLock()
         self._pending: dict[tuple[str, str], _PendingEvent] = {}
         self._finalized_heights: set[tuple[str, int]] = set()
+        self._finalization_inflight: set[tuple[str, int]] = set()
+        self._finalization_retries: dict[
+            tuple[str, int], _FinalizationRetry
+        ] = {}
+        self._finalization_retry_tasks: dict[
+            tuple[str, int], asyncio.Task[None]
+        ] = {}
+        self.failed_finalizations: dict[tuple[str, int], Exception] = {}
+        self._retry_tasks: set[asyncio.Task[Any]] = set()
+        self._emission_inflight: dict[
+            tuple[str, str], asyncio.Task[EmissionStatus]
+        ] = {}
+        self._emission_attempts: dict[tuple[str, str], int] = {}
+        self._last_emission_errors: dict[tuple[str, str], Exception] = {}
+        self._failed_emissions: dict[tuple[str, str], Exception] = {}
         self._emitted: dict[str, list[TelemetryEvent]] = {}
         self._emitted_ids: set[tuple[str, str]] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._closed = False
+
+    def bind_loop(self) -> None:
+        """Attache les retries au lifespan et réveille ceux déjà en file."""
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            self._loop = loop
+            keys = tuple(self._finalization_retries)
+        for key in keys:
+            self._schedule_finalization_retry(key)
 
     def wrap_backend(
         self, backend: SignatureBackend, run_id: str
@@ -117,6 +184,8 @@ class ApiInstrumentation:
         event_type: str,
         message: str,
         height: int,
+        *,
+        ready: bool = False,
     ) -> None:
         key = (run_id, event_id)
         if key in self._emitted_ids or key in self._pending:
@@ -129,6 +198,7 @@ class ApiInstrumentation:
                 message=message,
             ),
             height=height,
+            ready=ready,
         )
 
     def finalization_succeeded(
@@ -143,15 +213,22 @@ class ApiInstrumentation:
         height = block.proposal.header.height
         key = (run_id, height)
         with self._lock:
-            if key in self._finalized_heights:
+            if (
+                self._closed
+                or key in self._finalized_heights
+                or key in self._finalization_inflight
+                or key in self._finalization_retries
+                or key in self.failed_finalizations
+            ):
                 return
-            self._finalized_heights.add(key)
-        if proposition_ns is None:
-            with self._lock:
-                self.errors.append(
-                    RuntimeError("horloge de proposition absente pour la finalisation")
+            if proposition_ns is None:
+                error = RuntimeError(
+                    "horloge de proposition absente pour la finalisation"
                 )
-            return
+                self.failed_finalizations[key] = error
+                self.errors.append(error)
+                return
+            self._finalization_inflight.add(key)
         try:
             recorded = self.collector.record_finalized(
                 run_id,
@@ -162,54 +239,208 @@ class ApiInstrumentation:
             )
         except Exception as exc:  # noqa: BLE001 - telemetry après commit métier
             with self._lock:
-                self.errors.append(exc)
-            return
-        if not recorded:
+                self._finalization_inflight.discard(key)
+                if self._closed or not self.collector.is_current_run(run_id):
+                    return
+                self._finalization_retries[key] = _FinalizationRetry(
+                    run_id=run_id,
+                    block=block,
+                    proposition_ns=proposition_ns,
+                    commit_ns=commit_ns,
+                    events=events,
+                    last_error=exc,
+                )
+            self._schedule_finalization_retry(key)
             return
 
         with self._lock:
-            # Le bloc est réel et finalisé ; ces événements dérivés de son
-            # contenu sont stables au retry et distincts pour chaque paiement.
+            self._finalization_inflight.discard(key)
+            if (
+                not recorded
+                or self._closed
+                or not self.collector.is_current_run(run_id)
+            ):
+                return
+            self._mark_finalized_locked(run_id, block, events)
+
+    def _mark_finalized_locked(
+        self, run_id: str, block: Block, events: tuple[str, ...]
+    ) -> None:
+        """Pose le seul marqueur de succès, après ``record_finalized``."""
+        height = block.proposal.header.height
+        key = (run_id, height)
+        if key in self._finalized_heights:
+            return
+        self._finalized_heights.add(key)
+        self.failed_finalizations.pop(key, None)
+        self._finalization_retries.pop(key, None)
+        # Le bloc est réel et finalisé ; ces événements dérivés de son contenu
+        # sont stables au retry et distincts pour chaque paiement.
+        self._queue_event_locked(
+            run_id,
+            f"{run_id}:{height}:BLOCK_FINALIZED",
+            "BLOCK_FINALIZED",
+            f"Bloc {height} finalisé",
+            height,
+        )
+        for transaction in block.proposal.transactions:
             self._queue_event_locked(
                 run_id,
-                f"{run_id}:{height}:BLOCK_FINALIZED",
-                "BLOCK_FINALIZED",
-                f"Bloc {height} finalisé",
+                f"{run_id}:{height}:PAYMENT_ACCEPTED:{transaction.tx_id}",
+                "PAYMENT_ACCEPTED",
+                f"Paiement {transaction.tx_id} accepté au bloc {height}",
                 height,
             )
-            for transaction in block.proposal.transactions:
-                self._queue_event_locked(
+        if block.checkpoint is not None:
+            self._queue_event_locked(
+                run_id,
+                f"{run_id}:{height}:CHECKPOINT_FINALIZED",
+                "CHECKPOINT_FINALIZED",
+                f"Checkpoint finalisé au bloc {height}",
+                height,
+            )
+        for index, event_type in enumerate(events):
+            if not event_type or event_type in {
+                "BLOCK_FINALIZED",
+                "PAYMENT_ACCEPTED",
+                "CHECKPOINT_FINALIZED",
+                "PRUNING_COMPLETED",
+            }:
+                continue
+            self._queue_event_locked(
+                run_id,
+                f"{run_id}:{height}:event:{index}:{event_type}",
+                event_type,
+                f"{event_type} au bloc {height}",
+                height,
+            )
+
+    def _schedule_finalization_retry(self, key: tuple[str, int]) -> None:
+        with self._lock:
+            if (
+                self._closed
+                or key not in self._finalization_retries
+                or key in self._finalization_retry_tasks
+            ):
+                return
+            loop = self._loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is None:
+            if running is None:
+                # Un prochain flush async ou le lifespan planifiera la file.
+                return
+            loop = running
+            with self._lock:
+                self._loop = loop
+        if running is loop:
+            self._create_finalization_retry_task(key)
+        else:
+            loop.call_soon_threadsafe(
+                self._create_finalization_retry_task, key
+            )
+
+    def _create_finalization_retry_task(self, key: tuple[str, int]) -> None:
+        with self._lock:
+            if (
+                self._closed
+                or key not in self._finalization_retries
+                or key in self._finalization_retry_tasks
+            ):
+                return
+            loop = self._loop
+            if loop is None:
+                return
+            task = loop.create_task(
+                self._retry_finalization(key),
+                name=f"le-maillon:api-finalization-retry:{key[0]}:{key[1]}",
+            )
+            self._finalization_retry_tasks[key] = task
+            self._retry_tasks.add(task)
+        task.add_done_callback(
+            lambda done: self._finalization_retry_done(key, done)
+        )
+
+    def _finalization_retry_done(
+        self, key: tuple[str, int], task: asyncio.Task[None]
+    ) -> None:
+        with self._lock:
+            self._retry_tasks.discard(task)
+            if self._finalization_retry_tasks.get(key) is task:
+                self._finalization_retry_tasks.pop(key, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            with self._lock:
+                self.errors.append(error)
+
+    async def _retry_finalization(self, key: tuple[str, int]) -> None:
+        while True:
+            with self._lock:
+                retry = self._finalization_retries.get(key)
+                if retry is None:
+                    return
+                if retry.attempts >= _MAX_ATTEMPTS:
+                    error = retry.last_error or RuntimeError(
+                        f"finalisation {key} impossible après 12 essais"
+                    )
+                    self.failed_finalizations[key] = error
+                    self.errors.append(error)
+                    self._finalization_retries.pop(key, None)
+                    self._finalization_inflight.discard(key)
+                    return
+                if self._closed or not self.collector.is_current_run(key[0]):
+                    self._finalization_retries.pop(key, None)
+                    self._finalization_inflight.discard(key)
+                    return
+                retry.attempts += 1
+                run_id = retry.run_id
+                block = retry.block
+                proposition_ns = retry.proposition_ns
+                commit_ns = retry.commit_ns
+                events = retry.events
+            await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
+            with self._lock:
+                if (
+                    self._closed
+                    or self._finalization_retries.get(key) is not retry
+                    or not self.collector.is_current_run(run_id)
+                ):
+                    self._finalization_retries.pop(key, None)
+                    self._finalization_inflight.discard(key)
+                    return
+            try:
+                recorded = self.collector.record_finalized(
                     run_id,
-                    (
-                        f"{run_id}:{height}:PAYMENT_ACCEPTED:"
-                        f"{transaction.tx_id}"
-                    ),
-                    "PAYMENT_ACCEPTED",
-                    f"Paiement {transaction.tx_id} accepté au bloc {height}",
-                    height,
+                    block,
+                    proposition_ns,
+                    commit_ns,
+                    transaction_count=len(block.proposal.transactions),
                 )
-            if block.checkpoint is not None:
-                self._queue_event_locked(
-                    run_id,
-                    f"{run_id}:{height}:CHECKPOINT_FINALIZED",
-                    "CHECKPOINT_FINALIZED",
-                    f"Checkpoint finalisé au bloc {height}",
-                    height,
-                )
-            for index, event_type in enumerate(events):
-                if not event_type or event_type in {
-                    "BLOCK_FINALIZED",
-                    "PAYMENT_ACCEPTED",
-                    "CHECKPOINT_FINALIZED",
-                }:
-                    continue
-                self._queue_event_locked(
-                    run_id,
-                    f"{run_id}:{height}:event:{index}:{event_type}",
-                    event_type,
-                    f"{event_type} au bloc {height}",
-                    height,
-                )
+            except Exception as exc:  # noqa: BLE001 - retry telemetry borné
+                with self._lock:
+                    retry.last_error = exc
+                    if retry.attempts >= _MAX_ATTEMPTS:
+                        self.failed_finalizations[key] = exc
+                        self.errors.append(exc)
+                        self._finalization_retries.pop(key, None)
+                        self._finalization_inflight.discard(key)
+                        return
+                continue
+            with self._lock:
+                self._finalization_inflight.discard(key)
+                self._finalization_retries.pop(key, None)
+                if (
+                    not recorded
+                    or self._closed
+                    or not self.collector.is_current_run(run_id)
+                ):
+                    return
+                self._mark_finalized_locked(run_id, block, events)
+                return
 
     def archive_synchronized(
         self, run_id: str, blocks: tuple[Block, ...]
@@ -227,62 +458,130 @@ class ApiInstrumentation:
         self._emitted_ids.add(key)
         self._emitted.setdefault(event.run_id, []).append(event)
 
+    async def _emit_once(
+        self, event: TelemetryEvent
+    ) -> EmissionStatus:
+        key = (event.run_id, event.event_id)
+        with self._lock:
+            if key in self._emitted_ids:
+                return EmissionStatus.ALREADY_PUBLISHED
+            if key in self._failed_emissions:
+                return EmissionStatus.RETRYABLE
+        status = self.hub.event_status(event.run_id, event.event_id)
+        if status is EmissionStatus.ALREADY_PUBLISHED:
+            with self._lock:
+                self._remember_emitted(event)
+            return status
+        if status in {EmissionStatus.OBSOLETE, EmissionStatus.CLOSED}:
+            return status
+        try:
+            emitted = await self.hub.emit_event(
+                event.run_id,
+                event.event_id,
+                event.type,
+                event.message,
+            )
+        except BroadcastPartialError:
+            # Le broadcast a commencé : conservation et déduplication, jamais
+            # de retry automatique après une diffusion partielle.
+            with self._lock:
+                self._remember_emitted(event)
+                self._last_emission_errors.pop(key, None)
+            return EmissionStatus.PARTIAL_STARTED
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - échec avant broadcast
+            with self._lock:
+                self._last_emission_errors[key] = exc
+            return EmissionStatus.RETRYABLE
+        if emitted is not None:
+            with self._lock:
+                self._remember_emitted(emitted)
+                self._last_emission_errors.pop(key, None)
+            return EmissionStatus.PUBLISHED
+        status = self.hub.event_status(event.run_id, event.event_id)
+        if status is EmissionStatus.ALREADY_PUBLISHED:
+            with self._lock:
+                self._remember_emitted(event)
+        elif status is EmissionStatus.RETRYABLE:
+            with self._lock:
+                self._last_emission_errors[key] = RuntimeError(
+                    f"publication refusee sans statut terminal: {event.event_id}"
+                )
+        return status
+
+    async def _emit_with_retry(
+        self, event: TelemetryEvent
+    ) -> EmissionStatus:
+        key = (event.run_id, event.event_id)
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            with self._lock:
+                if self._closed:
+                    return EmissionStatus.CLOSED
+                self._emission_attempts[key] = attempt
+            status = await self._emit_once(event)
+            if status in _TERMINAL_EMISSION_STATUSES:
+                return status
+            if attempt == _MAX_ATTEMPTS:
+                with self._lock:
+                    error = self._last_emission_errors.get(key)
+                    if error is None:
+                        error = RuntimeError(
+                            f"publication impossible après 12 essais: {event.event_id}"
+                        )
+                    self._failed_emissions[key] = error
+                    self.errors.append(error)
+                return EmissionStatus.RETRYABLE
+            await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
+        return EmissionStatus.RETRYABLE  # pragma: no cover - borne explicite
+
     async def _emit(
         self,
         run_id: str,
         event_id: str,
         event_type: str,
         message: str,
-    ) -> bool:
+    ) -> EmissionStatus:
+        """Partage une même tâche bornée entre tous les appelants du couple."""
         key = (run_id, event_id)
         with self._lock:
-            if key in self._emitted_ids:
-                return True
-        event = TelemetryEvent(
-            event_id=event_id,
-            run_id=run_id,
-            type=event_type,
-            message=message,
-        )
-        for attempt in range(12):
-            try:
-                emitted = await self.hub.emit_event(
-                    run_id, event_id, event_type, message
+            if key in self._failed_emissions:
+                return EmissionStatus.RETRYABLE
+            task = self._emission_inflight.get(key)
+            if task is None:
+                event = TelemetryEvent(
+                    event_id=event_id,
+                    run_id=run_id,
+                    type=event_type,
+                    message=message,
                 )
-            except ConcurrentSnapshotError:
-                if attempt == 11:
-                    with self._lock:
-                        self.errors.append(
-                            RuntimeError(
-                                f"snapshot instable pour l'événement {event_id}"
-                            )
-                        )
-                    return False
-                await asyncio.sleep(0.002)
-                continue
-            except Exception as exc:  # noqa: BLE001 - isolation du métier
-                with self._lock:
-                    self.errors.append(exc)
-                return False
-            if emitted is not None:
-                with self._lock:
-                    self._remember_emitted(emitted)
-                return True
-            # Un run obsolète ou un hub fermé ne doit pas laisser une file
-            # applicative bloquée. Un doublon courant est déjà enregistré par
-            # le collecteur et ne doit pas être publié une seconde fois.
-            if (
-                not self.collector.is_current_run(run_id)
-                or getattr(self.hub, "_closed", False)
-            ):
-                return True
-            with self._lock:
-                self._remember_emitted(event)
-            return True
-        return False
+                task = asyncio.create_task(
+                    self._emit_with_retry(event),
+                    name=f"le-maillon:api-emit:{run_id}:{event_id}",
+                )
+                self._emission_inflight[key] = task
+                task.add_done_callback(
+                    lambda done: self._emission_done(key, done)
+                )
+        # L'annulation d'un seul waiter ne doit pas annuler les autres.
+        return await asyncio.shield(task)
 
-    async def flush_ready(self, run_id: str) -> None:
-        """Publie les événements dont les blocs sont dans l'archive."""
+    def _emission_done(
+        self, key: tuple[str, str], task: asyncio.Task[EmissionStatus]
+    ) -> None:
+        with self._lock:
+            if self._emission_inflight.get(key) is task:
+                self._emission_inflight.pop(key, None)
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is not None:
+            with self._lock:
+                self.errors.append(error)
+
+    async def flush_ready(self, run_id: str) -> FlushResult:
+        """Publie les événements prêts et conserve tout échec retryable."""
+        self.bind_loop()
         while True:
             with self._lock:
                 candidates = [
@@ -291,20 +590,81 @@ class ApiInstrumentation:
                     if key[0] == run_id and pending.ready
                 ]
             if not candidates:
-                return
+                return FlushResult(completed=True)
             for key, pending in candidates:
                 event = pending.event
-                delivered = await self._emit(
+                status = await self._emit(
                     event.run_id,
                     event.event_id,
                     event.type,
                     event.message,
                 )
+                if status not in _TERMINAL_EMISSION_STATUSES:
+                    return FlushResult(completed=False, retryable=True)
                 with self._lock:
-                    if delivered:
+                    if self._pending.get(key) is pending:
                         self._pending.pop(key, None)
-                if not delivered:
-                    return
+
+    async def wait_for_flush(self, run_id: str) -> FlushResult:
+        """Attend les retries du run puis rend l'état réel de sa file prête."""
+        self.bind_loop()
+        while True:
+            with self._lock:
+                tasks = {
+                    task
+                    for (task_run_id, _), task in (
+                        self._finalization_retry_tasks.items()
+                    )
+                    if task_run_id == run_id
+                }
+                tasks.update(
+                    task
+                    for (task_run_id, _), task in (
+                        self._emission_inflight.items()
+                    )
+                    if task_run_id == run_id
+                )
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+                continue
+            result = await self.flush_ready(run_id)
+            with self._lock:
+                active = any(
+                    key[0] == run_id
+                    for key in (
+                        *self._finalization_retries,
+                        *self._finalization_inflight,
+                        *self._emission_inflight,
+                    )
+                )
+                ready_remaining = any(
+                    key[0] == run_id and pending.ready
+                    for key, pending in self._pending.items()
+                )
+            if active:
+                continue
+            if ready_remaining and result.completed:
+                return FlushResult(completed=False, retryable=True)
+            return result
+
+    async def aclose(self) -> None:
+        """Annule et attend toutes les tâches de retry de l'instrumentation."""
+        with self._lock:
+            self._closed = True
+            tasks = set(self._retry_tasks)
+            tasks.update(self._emission_inflight.values())
+        current = asyncio.current_task()
+        selected = {task for task in tasks if task is not current}
+        for task in selected:
+            if not task.done():
+                task.cancel()
+        if selected:
+            await asyncio.gather(*selected, return_exceptions=True)
+        with self._lock:
+            self._retry_tasks.clear()
+            self._finalization_retry_tasks.clear()
+            self._emission_inflight.clear()
+            self._finalization_inflight.clear()
 
     def _proof_height(self, run_id: str, data: dict[str, Any]) -> int:
         simulator = self.collector.simulator
@@ -325,64 +685,89 @@ class ApiInstrumentation:
         scenario_id: str,
         result: ScenarioResult,
     ) -> None:
-        await self.flush_ready(run_id)
+        initial = await self.flush_ready(run_id)
+        if not initial.completed:
+            return
         data = result.result if isinstance(result.result, dict) else {}
 
         # Load_test expose les checkpoints et purges dans sa progression réelle.
-        progress = data.get("progress")
-        if isinstance(progress, (list, tuple)):
-            for item in progress:
-                if not isinstance(item, dict):
-                    continue
-                height = item.get("height")
-                if isinstance(height, bool) or not isinstance(height, int):
-                    continue
-                if item.get("checkpoint") is not None:
-                    await self._emit(
-                        run_id,
-                        f"{run_id}:{height}:CHECKPOINT_FINALIZED",
-                        "CHECKPOINT_FINALIZED",
-                        f"Checkpoint finalisé au bloc {height}",
-                    )
-                pruning = item.get("pruning")
-                if isinstance(pruning, dict):
-                    for node_id in sorted(pruning):
-                        await self._emit(
+        # Les événements de résultat sont ready immédiatement ; ceux dérivés des
+        # blocs restent soumis au hook archive dans finalization_succeeded.
+        with self._lock:
+            progress = data.get("progress")
+            if isinstance(progress, (list, tuple)):
+                for item in progress:
+                    if not isinstance(item, dict):
+                        continue
+                    height = item.get("height")
+                    if isinstance(height, bool) or not isinstance(height, int):
+                        continue
+                    if item.get("checkpoint") is not None:
+                        self._queue_event_locked(
                             run_id,
-                            (
-                                f"{run_id}:{height}:PRUNING_COMPLETED:"
-                                f"{node_id}"
-                            ),
-                            "PRUNING_COMPLETED",
-                            f"Pruning terminé sur {node_id} au bloc {height}",
+                            f"{run_id}:{height}:CHECKPOINT_FINALIZED",
+                            "CHECKPOINT_FINALIZED",
+                            f"Checkpoint finalisé au bloc {height}",
+                            height,
+                            ready=True,
                         )
+                    pruning = item.get("pruning")
+                    if isinstance(pruning, dict):
+                        for node_id in sorted(pruning):
+                            self._queue_event_locked(
+                                run_id,
+                                (
+                                    f"{run_id}:{height}:PRUNING_COMPLETED:"
+                                    f"{node_id}"
+                                ),
+                                "PRUNING_COMPLETED",
+                                f"Pruning terminé sur {node_id} au bloc {height}",
+                                height,
+                                ready=True,
+                            )
 
-        events = data.get("events")
-        if isinstance(events, (list, tuple)):
-            covered_by_finalization = {
-                "BLOCK_FINALIZED",
-                "PAYMENT_ACCEPTED",
-                "CHECKPOINT_FINALIZED",
-                "PARTITION_STARTED",
-                "PARTITION_HEALED",
-                "PRUNING_COMPLETED",
-            }
-            for index, event_type in enumerate(events):
-                if not isinstance(event_type, str) or not event_type:
-                    continue
-                if event_type in covered_by_finalization:
-                    continue
-                if event_type == "PQC_VERIFIED":
-                    height = self._proof_height(run_id, data)
-                    event_id = f"{run_id}:{height}:PQC_VERIFIED"
-                    message = f"Preuve PQC vérifiée au bloc {height}"
-                else:
-                    event_id = (
-                        f"{run_id}:{scenario_id}:result:{index}:{event_type}"
+            events = data.get("events")
+            if isinstance(events, (list, tuple)):
+                covered_by_finalization = {
+                    "BLOCK_FINALIZED",
+                    "PAYMENT_ACCEPTED",
+                    "CHECKPOINT_FINALIZED",
+                    "PARTITION_STARTED",
+                    "PARTITION_HEALED",
+                }
+                for index, event_type in enumerate(events):
+                    if not isinstance(event_type, str) or not event_type:
+                        continue
+                    # Les purges ont une source unique : progress[*].pruning.
+                    if (
+                        event_type in covered_by_finalization
+                        or event_type == "PRUNING_COMPLETED"
+                    ):
+                        continue
+                    if event_type == "PQC_VERIFIED":
+                        height = self._proof_height(run_id, data)
+                        event_id = f"{run_id}:{height}:PQC_VERIFIED"
+                        message = f"Preuve PQC vérifiée au bloc {height}"
+                    else:
+                        height = 0
+                        event_id = (
+                            f"{run_id}:{scenario_id}:result:{index}:{event_type}"
+                        )
+                        message = (
+                            f"{event_type} dans le scénario {scenario_id}"
+                        )
+                    self._queue_event_locked(
+                        run_id,
+                        event_id,
+                        event_type,
+                        message,
+                        height,
+                        ready=True,
                     )
-                    message = f"{event_type} dans le scénario {scenario_id}"
-                await self._emit(run_id, event_id, event_type, message)
 
+        settled = await self.flush_ready(run_id)
+        if not settled.completed:
+            return
         completed = result.status == "completed"
         suffix = "completed" if completed else "failed"
         event_type = "SCENARIO_COMPLETED" if completed else "SCENARIO_FAILED"
@@ -390,12 +775,16 @@ class ApiInstrumentation:
             f"Scénario {result.requested_name} {scenario_id} "
             f"{'terminé' if completed else 'en échec'}"
         )
-        await self._emit(
-            run_id,
-            f"{run_id}:{scenario_id}:{suffix}",
-            event_type,
-            message,
-        )
+        with self._lock:
+            self._queue_event_locked(
+                run_id,
+                f"{run_id}:{scenario_id}:{suffix}",
+                event_type,
+                message,
+                0,
+                ready=True,
+            )
+        await self.flush_ready(run_id)
 
     def emitted_events(self, run_id: str) -> tuple[TelemetryEvent, ...]:
         with self._lock:
@@ -408,19 +797,52 @@ async def _watch_scenario(
     run_id: str,
     scenario_id: str,
 ) -> None:
+    simulator: NetworkSimulator = app.state.simulator
+    instrumentation: ApiInstrumentation = app.state.instrumentation
     try:
-        result = await handle
+        try:
+            result = await handle
+        except (RuntimeError, ValueError):
+            # Un run courant suspendu reste observable. Seuls un remplacement
+            # ou une fermeture terminale empêchent l'événement de scénario.
+            run = simulator._run
+            if (
+                run is None
+                or run.run_id != run_id
+                or run.closed
+                or simulator._closed
+            ):
+                return
+            if handle.done():
+                result = handle.result()
+            else:
+                # Ne pas réenregistrer un waiter pendant une transition ; le
+                # reset API attend explicitement ce watcher après le reset.
+                result = await handle._task
     except asyncio.CancelledError:
         if handle.cancelled():
             return
         raise
-    simulator: NetworkSimulator = app.state.simulator
-    run = simulator._run
-    if run is None or run.run_id != run_id or not run.accepting:
+    except Exception as exc:  # noqa: BLE001 - diagnostic watcher visible
+        with instrumentation._lock:
+            instrumentation.errors.append(exc)
         return
-    await app.state.instrumentation.emit_scenario_result(
-        run_id, scenario_id, result
-    )
+
+    run = simulator._run
+    if (
+        run is None
+        or run.run_id != run_id
+        or run.closed
+        or simulator._closed
+    ):
+        return
+    try:
+        await instrumentation.emit_scenario_result(run_id, scenario_id, result)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - diagnostic watcher visible
+        with instrumentation._lock:
+            instrumentation.errors.append(exc)
 
 
 def _start_watcher(
@@ -485,6 +907,26 @@ async def _request_validation_error(
     )
 
 
+async def _exception_response(request: Request, exc: Exception) -> JSONResponse:
+    # Import tardif pour éviter le cycle app -> routes -> schemas à l'import.
+    from le_maillon.api.routes import CONFLICT_ERRORS
+
+    if isinstance(exc, CONFLICT_ERRORS):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+    if isinstance(exc, ValueError):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    logger.error(
+        "erreur interne API sur %s %s",
+        request.method,
+        request.url.path,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "erreur interne inattendue"},
+    )
+
+
 def create_app(
     *,
     var_root: str | Path = "var",
@@ -506,6 +948,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        instrumentation.bind_loop()
         try:
             if simulator.run_id is None:
                 await simulator.configure(initial_config.model_copy(deep=True))
@@ -516,6 +959,7 @@ def create_app(
             await hub.start()
             yield
         finally:
+            await instrumentation.aclose()
             await hub.close()
             await simulator.close()
             waiters = tuple(app.state.waiters)
@@ -526,6 +970,7 @@ def create_app(
 
     app = FastAPI(title="Le Maillon P0", lifespan=lifespan)
     app.add_exception_handler(RequestValidationError, _request_validation_error)
+    app.add_exception_handler(Exception, _exception_response)
     app.state.simulator = simulator
     app.state.telemetry_collector = collector
     # Alias de commodité pour les clients de test et les outils de diagnostic.

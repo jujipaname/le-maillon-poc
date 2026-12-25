@@ -16,18 +16,35 @@ from le_maillon.api.schemas import (
     ScenarioRequest,
 )
 from le_maillon.config import SimulatorConfig, percentage_to_bps
+from le_maillon.crypto.reed_solomon import ProofError
 from le_maillon.domain.ledger import LedgerError
 from le_maillon.domain.models import SIGNATURE_BYTES, Transaction
 from le_maillon.domain.money import mul_bps
-from le_maillon.network.simulator import NetworkSimulator
+from le_maillon.network.consensus import (
+    ConsensusConflictError,
+    EquivocationError,
+)
+from le_maillon.network.simulator import NetworkSimulator, RunStateError
 from le_maillon.scenarios.first_payment import (
     finalize_proposal,
     synchronize_archive,
 )
 from le_maillon.scenarios.registry import PUBLIC_SCENARIO_NAMES
+from le_maillon.storage.active_node import DuplicateBlockError
+from le_maillon.storage.archive import ArchiveIntegrityError
 from le_maillon.util.ids import compute_tx_id
 
 router = APIRouter()
+
+CONFLICT_ERRORS = (
+    LedgerError,
+    ArchiveIntegrityError,
+    DuplicateBlockError,
+    EquivocationError,
+    ProofError,
+    ConsensusConflictError,
+    RunStateError,
+)
 
 
 def _telemetry(snapshot: Any) -> dict[str, Any]:
@@ -64,8 +81,10 @@ async def configure(request: Request, payload: ConfigRequest) -> dict[str, Any]:
         config = payload.to_simulator_config()
         try:
             await _reset_and_wait(app, config)
-        except (ValueError, RuntimeError) as exc:
+        except CONFLICT_ERRORS as exc:
             raise _conflict(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         snapshot = await app.state.snapshot_async()
         return _telemetry(snapshot)
 
@@ -79,8 +98,10 @@ async def reset(request: Request, payload: ResetRequest) -> dict[str, Any]:
         )
         try:
             await _reset_and_wait(app, config)
-        except (ValueError, RuntimeError) as exc:
+        except CONFLICT_ERRORS as exc:
             raise _conflict(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         snapshot = await app.state.snapshot_async()
         return _telemetry(snapshot)
 
@@ -118,8 +139,10 @@ async def start_scenario(
             handle = await simulator.start_scenario(
                 name, config, run_id=run_id
             )
-        except (ValueError, RuntimeError) as exc:
+        except CONFLICT_ERRORS as exc:
             raise _conflict(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         scenario_id = handle.scenario_id
         app.state.start_watcher(handle, run_id, scenario_id)
         return {
@@ -155,26 +178,6 @@ def _infer_transaction_type(sender_role: str, recipient_role: str) -> str:
     raise HTTPException(
         status_code=400, detail="combinaison de rôles de paiement invalide"
     )
-
-
-def _finalization_conflict(exc: BaseException) -> HTTPException:
-    message = str(exc)
-    conflict_markers = (
-        "quorum",
-        "run",
-        "transition",
-        "nonce",
-        "solde",
-        "created_at_ms",
-        "comité",
-        "hauteur",
-        "archive",
-        "suspendu",
-    )
-    status_code = (
-        409 if any(marker in message for marker in conflict_markers) else 400
-    )
-    return HTTPException(status_code=status_code, detail=message)
 
 
 @router.post("/tx", status_code=status.HTTP_201_CREATED)
@@ -247,16 +250,18 @@ async def manual_transaction(
                 run_id=run_id,
                 proposition_ns=proposition_ns,
             )
-        except LedgerError as exc:
+        except CONFLICT_ERRORS as exc:
             raise _conflict(exc) from exc
-        except (ValueError, RuntimeError) as exc:
-            raise _finalization_conflict(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
             synchronize_archive(
                 simulator, (finalized.block,), run_id=run_id
             )
-        except (ValueError, RuntimeError) as exc:
+        except CONFLICT_ERRORS as exc:
             raise _conflict(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         # Les événements ne sont libérés qu'après la copie archive réussie.
         await app.state.instrumentation.flush_ready(run_id)
