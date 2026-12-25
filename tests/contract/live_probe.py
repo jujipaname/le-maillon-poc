@@ -1102,7 +1102,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ECHEC sonde live: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(json.dumps({"ok": results["ok"], "results": str(args.results), "scenarios": len(results["scenarios"])}, ensure_ascii=False))
-    return 0
+    return 0 if results["ok"] else 1
 
 
 if __name__ == "__main__":

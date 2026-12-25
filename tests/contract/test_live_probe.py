@@ -209,3 +209,67 @@ def test_html_config_and_manual_tx_are_read_from_artifact() -> None:
     assert contract.tx["memo"] == "Monnaie locale de test — paiement de test"
     assert contract.base_url == "http://localhost:8000"
     json.dumps(contract.config, allow_nan=False)
+
+
+def test_main_returns_one_when_probe_is_not_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FakeProbe:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def run(self) -> dict[str, object]:
+            return {"ok": False, "scenarios": []}
+
+    monkeypatch.setattr(live_probe, "LiveProbe", FakeProbe)
+    results_path = tmp_path / "results.json"
+
+    assert live_probe.main(["--results", str(results_path)]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "ok": False,
+        "results": str(results_path),
+        "scenarios": 0,
+    }
+    assert captured.err == ""
+
+
+def test_main_returns_zero_when_probe_is_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FakeProbe:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def run(self) -> dict[str, object]:
+            return {"ok": True, "scenarios": []}
+
+    monkeypatch.setattr(live_probe, "LiveProbe", FakeProbe)
+    results_path = tmp_path / "results.json"
+
+    assert live_probe.main(["--results", str(results_path)]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {
+        "ok": True,
+        "results": str(results_path),
+        "scenarios": 0,
+    }
+    assert captured.err == ""
+
+
+def test_main_returns_one_when_probe_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class FailingProbe:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def run(self) -> dict[str, object]:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(live_probe, "LiveProbe", FailingProbe)
+
+    assert live_probe.main(["--results", str(tmp_path / "results.json")]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "ECHEC sonde live: RuntimeError: boom" in captured.err
