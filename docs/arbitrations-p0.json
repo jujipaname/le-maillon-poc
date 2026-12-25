@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T22:04:22Z",
+  "updated_at": "2026-12-25T22:06:49Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -537,7 +537,19 @@
         "state": "pending",
         "finding_id": "task-20-operation-p1-guides"
       },
-      "cycles": []
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T22:05:39Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota au preflight Task 20 avant toute édition ; repli Mistral 5 Flash #max autorisé. HEAD 041f83a inchangé.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-20-deepseek-quota.md"
+          ],
+          "close": false
+        }
+      ]
     }
   },
   "standing_decisions": [
@@ -584,6 +596,18 @@
     {
       "id": "task-20-operation-p1-guides-launch",
       "decision": "Task 20 autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 : scripts dev.sh/verify.sh et tests, push-all.sh testé uniquement avec un faux git jamais contre les remotes, README réel, docs/P1_PORTING.md, docs/API_P0.md et VERSION, avec exécution réelle de scripts/verify.sh. DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. Aucun push, merge, installation implicite ou changement réseau/firewall. Task 13 reste ouverte pour sa revue indépendante."
+    },
+    {
+      "id": "task-20-existing-push-all-and-version",
+      "decision": "Arbitrage Task 20 consigné avant implémentation : scripts/push-all.sh existe déjà avec set -euo pipefail et git push origin main && git push gitea main ; il est conservé sans modification sauf défaut prouvé par les tests avec faux git. VERSION contient déjà V0.1.0, version aussi imposée par Task 21, et reste V0.1.0 sans bump de parité artificiel pour ce fichier application."
+    },
+    {
+      "id": "task-20-script-test-interfaces",
+      "decision": "Arbitrage Task 20 consigné avant implémentation : dev.sh expose HOST=127.0.0.1, PORT=8000 et UVICORN_BIN par défaut dans le venv ; verify.sh expose PYTHON_BIN et LE_MAILLON_ORIGINAL_HTML avec échec explicite si absents. Ces surcharges permettent les faux exécutables sans installation ni changement métier. HOST=0.0.0.0 seulement sur LAN de confiance autorisée, jamais de modification firewall."
+    },
+    {
+      "id": "task-20-provider-fallback-mistral-max",
+      "decision": "DeepSeek Task 20 en quota au preflight ses_d50c33712ffeobRQgqtoLWj5Ab (retryAfterMs=3988000), sans édition. Implémentation autorisée sur mammouth/mistral-5-flash#max avec --thinking dans la nouvelle session ses_d50c2fed5ffeYUOERdoQRSDQ5K, preflight OK avec raisonnement à coût 0.000129785. Plan SHA-256 cf7205572434e1828e42fe8c013e841de1491301ddebd9d969b999b5c1004acc. Revue indépendante obligatoire dans une autre session."
     }
   ]
 }
