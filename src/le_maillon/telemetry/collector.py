@@ -41,6 +41,7 @@ class _FinalizedSample:
 @dataclass
 class _RunTelemetryState:
     started_ns: int
+    revision: int = 0
     last_latency_ms: float = 0.0
     last_latency_key: tuple[int, int] | None = None
     finalized_samples: list[_FinalizedSample] = field(default_factory=list)
@@ -81,6 +82,7 @@ class _ScenarioCapture:
 @dataclass(frozen=True)
 class _TelemetryStateCapture:
     started_ns: int
+    revision: int
     last_latency_ms: float
     finalized_samples: tuple[_FinalizedSample, ...]
     finalized_samples_pre_start: int
@@ -161,6 +163,11 @@ def _json_safe(value: object, *, depth: int = 0) -> object:
 
 
 def _file_stamp(path: Path) -> _FileStamp:
+    """Empreinte optimiste, sans garantie contre une réécriture ABA délibérée.
+
+    Un writer peut restaurer taille, mtime_ns et inode après avoir modifié les
+    octets. Cette limite est acceptée : aucun hash fort ni verrou fichier.
+    """
     try:
         stat = path.stat()
     except FileNotFoundError:
@@ -204,6 +211,7 @@ def _context_version(context: _SnapshotContext) -> tuple[Any, ...]:
         context.archive_dir,
         context.scenario,
         context.ledger_snapshot,
+        context.telemetry,
     )
 
 
@@ -330,6 +338,7 @@ class TelemetryCollector:
             if commit < state.started_ns:
                 state.finalized_samples_pre_start += 1
                 state.total_finalized_samples += 1
+                state.revision += 1
                 return True
             state.finalized_samples.append(
                 _FinalizedSample(at_ns=commit, transactions=count)
@@ -344,6 +353,7 @@ class TelemetryCollector:
                 state.last_latency_ms = (
                     commit - proposition
                 ) / 1_000_000.0
+            state.revision += 1
             return True
 
     def record_signature(self, run_id: str, duration_ns: int) -> bool:
@@ -358,6 +368,7 @@ class TelemetryCollector:
                 return False
             state.signature_durations_ns.append(duration)
             state.total_signature_samples += 1
+            state.revision += 1
             return True
 
     def record_event(
@@ -384,6 +395,7 @@ class TelemetryCollector:
             state.seen_event_ids.add(event_id)
             if type == "FRAUD_DETECTED":
                 state.recorded_fraud_event_ids.add(event_id)
+            state.revision += 1
             return TelemetryEvent(
                 event_id=event_id,
                 run_id=run_id,
@@ -407,9 +419,12 @@ class TelemetryCollector:
                 event_id in state.seen_event_ids
                 or event_id in state.recorded_fraud_event_ids
             )
+            if not existed:
+                return False
             state.seen_event_ids.discard(event_id)
             state.recorded_fraud_event_ids.discard(event_id)
-            return existed
+            state.revision += 1
+            return True
 
     # --- Audit et snapshot ----------------------------------------------------
 
@@ -590,9 +605,8 @@ class TelemetryCollector:
             fraud_total=fraud_total,
         )
 
-    def _capture_telemetry_state(
-        self, run_id: str
-    ) -> _TelemetryStateCapture:
+    def _prune_finalized_samples(self, run_id: str) -> None:
+        """Prune sur la boucle et versionne seulement une suppression effective."""
         with self._lock:
             current_run_id, state = self._state_for_current_run()
             if current_run_id != run_id:
@@ -603,13 +617,27 @@ class TelemetryCollector:
             window_start_ns = max(
                 state.started_ns, now_ns - TPS_WINDOW_NS
             )
-            state.finalized_samples = [
+            retained = [
                 sample
                 for sample in state.finalized_samples
                 if window_start_ns <= sample.at_ns <= now_ns
             ]
+            if len(retained) != len(state.finalized_samples):
+                state.finalized_samples = retained
+                state.revision += 1
+
+    def _capture_telemetry_state(
+        self, run_id: str
+    ) -> _TelemetryStateCapture:
+        with self._lock:
+            current_run_id, state = self._state_for_current_run()
+            if current_run_id != run_id:
+                raise ConcurrentSnapshotError(
+                    "run courant incohérent pendant la capture"
+                )
             return _TelemetryStateCapture(
                 started_ns=state.started_ns,
+                revision=state.revision,
                 last_latency_ms=float(state.last_latency_ms),
                 finalized_samples=tuple(state.finalized_samples),
                 finalized_samples_pre_start=(
@@ -676,6 +704,9 @@ class TelemetryCollector:
         ledger_snapshot = self.simulator.ledger_for(
             node_captures[0].node_id
         ).snapshot()
+        # Le pruning interne précède la capture : sa révision est incluse dans
+        # le contexte et ne provoque pas de faux self-ConcurrentSnapshotError.
+        self._prune_finalized_samples(run_id)
         telemetry = self._capture_telemetry_state(run_id)
         tracked = tuple(tracked_paths)
         return _SnapshotContext(

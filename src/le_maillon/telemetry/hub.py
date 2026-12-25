@@ -14,6 +14,17 @@ from le_maillon.telemetry.models import TelemetryEvent
 logger = logging.getLogger(__name__)
 
 
+class BroadcastPartialError(RuntimeError):
+    """Diffusion commencée puis interrompue : aucun retry/rollback automatique."""
+
+    def __init__(self, delivered: int, total: int) -> None:
+        self.delivered = delivered
+        self.total = total
+        super().__init__(
+            f"diffusion télémétrie partielle : {delivered}/{total} clients"
+        )
+
+
 @dataclass(eq=False)
 class _ClientState:
     queue: asyncio.Queue[dict[str, Any]] = field(
@@ -80,12 +91,9 @@ class TelemetryHub:
         )
         self._snapshot_tasks.add(task)
         task.add_done_callback(self._snapshot_tasks.discard)
-        try:
-            return await task
-        except asyncio.CancelledError:
-            if not task.done():
-                task.cancel()
-            raise
+        # L'annulation de l'appelant ne tue ni le thread ni la vérification de
+        # contexte : la tâche reste suivie jusqu'à son done callback réel.
+        return await asyncio.shield(task)
 
     async def _snapshot_frame_async(
         self, event: TelemetryEvent | None = None
@@ -103,10 +111,20 @@ class TelemetryHub:
         return self._broadcast(frame)
 
     def _broadcast(self, frame: dict[str, Any]) -> int:
+        """Enfile au mieux, sans transaction inter-clients ni outbox.
+
+        Après le début de cette boucle, une erreur est partielle par définition :
+        certains clients ont pu recevoir la trame. ``delivered`` compte les files
+        enfilées, pas des accusés de réception ; aucun retry automatique n'est sûr.
+        """
+        clients = tuple(self._clients)
         delivered = 0
-        for client in tuple(self._clients):
-            self._enqueue_latest(client, frame)
-            delivered += 1
+        try:
+            for client in clients:
+                self._enqueue_latest(client, frame)
+                delivered += 1
+        except Exception as exc:
+            raise BroadcastPartialError(delivered, len(clients)) from exc
         return delivered
 
     async def publish_event(self, event: TelemetryEvent) -> bool:
@@ -153,9 +171,11 @@ class TelemetryHub:
     ) -> TelemetryEvent | None:
         """Enregistre puis diffuse un événement, sans doublon ni ancien run.
 
-        ``_closed`` est vérifié avant toute mutation du collecteur ; en cas
-        d'échec ou de refus de publication, la réservation d'événement est
-        annulée dans le collecteur avant de propager ou retourner ``None``.
+        ``_closed`` est vérifié avant toute mutation du collecteur. Avant le
+        début de ``_broadcast``, un échec ou un refus annule la réservation.
+        Après ce début, ``BroadcastPartialError`` conserve au contraire
+        l'événement et la clé hub : la livraison at-most-once n'est pas
+        transactionnelle entre clients et aucun retry/outbox n'est fourni.
         """
         if self._closed:
             return None
@@ -166,7 +186,12 @@ class TelemetryHub:
             return None
         try:
             published = await self.publish_event(event)
+        except BroadcastPartialError:
+            # La diffusion a commencé : conserver événement et clé hub évite un
+            # retry dupliqué. La livraison reste at-most-once/non transactionnelle.
+            raise
         except BaseException:
+            # Avant diffusion, l'échec peut être retenté sans doublon.
             self.collector.rollback_event(event.run_id, event.event_id)
             raise
         if not published:
@@ -333,4 +358,4 @@ class TelemetryHub:
                 self._connection_tasks.discard(current)
 
 
-__all__ = ["TelemetryHub"]
+__all__ = ["BroadcastPartialError", "TelemetryHub"]

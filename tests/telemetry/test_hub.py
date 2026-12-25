@@ -28,7 +28,8 @@ from le_maillon.telemetry.collector import (
     ConcurrentSnapshotError,
     TelemetryCollector,
 )
-from le_maillon.telemetry.hub import TelemetryHub
+from le_maillon.telemetry.hub import BroadcastPartialError, TelemetryHub
+from le_maillon.telemetry.models import TelemetryEvent
 from le_maillon.util.clock import SimulatedClock
 
 START_MS = 1_700_000_000_000
@@ -1058,4 +1059,146 @@ async def test_hub_rejects_concurrent_snapshot_mutation_without_mixed_frame_then
                     pass
             socket.disconnect()
             await asyncio.wait_for(connection, 2.0)
+            await hub.close()
+
+
+def _client_for_queue(queue) -> SimpleNamespace:
+    return SimpleNamespace(queue=queue, sender_task=None, websocket=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["publish", "publish_event"])
+async def test_hub_external_cancellation_close_waits_effective_worker(
+    tmp_path: Path,
+    method: str,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
+        hub._clients.append(_client_for_queue(queue))
+        original = collector._collect_snapshot
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def blocking_collect(context, event=None):
+            started.set()
+            try:
+                assert release.wait(timeout=5.0)
+                return original(context, event)
+            finally:
+                finished.set()
+
+        collector._collect_snapshot = blocking_collect  # type: ignore[method-assign]
+        if method == "publish_event":
+            event = collector.record_event(
+                run_id, f"evt-cancel-{method}", "FRAUD_DETECTED", "annulé"
+            )
+            assert event is not None
+            publication_task = asyncio.create_task(hub.publish_event(event))
+        else:
+            publication_task = asyncio.create_task(hub.publish())
+        close_task: asyncio.Task | None = None
+        try:
+            await _wait_thread_event(started)
+            assert len(hub._snapshot_tasks) == 1
+            snapshot_task = next(iter(hub._snapshot_tasks))
+            publication_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await publication_task
+
+            close_task = asyncio.create_task(hub.close())
+            await asyncio.sleep(0.05)
+            assert not close_task.done()
+            assert not finished.is_set()
+            assert snapshot_task in hub._snapshot_tasks
+
+            release.set()
+            await asyncio.wait_for(close_task, 2.0)
+            assert finished.is_set()
+            assert snapshot_task.done()
+            assert hub._snapshot_tasks == set()
+            assert queue.empty()
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            if started.is_set():
+                await _wait_thread_event(finished)
+            if not publication_task.done():
+                publication_task.cancel()
+            await asyncio.gather(publication_task, return_exceptions=True)
+            if close_task is not None and not close_task.done():
+                try:
+                    await asyncio.wait_for(close_task, 2.0)
+                except (asyncio.CancelledError, Exception):
+                    pass
+            await hub.close()
+
+
+class _FailingEnqueueQueue:
+    def __init__(self) -> None:
+        self.put_calls = 0
+
+    def full(self) -> bool:
+        return False
+
+    def put_nowait(self, frame: dict) -> None:
+        self.put_calls += 1
+        raise RuntimeError("enqueue injecté après le premier client")
+
+
+@pytest.mark.asyncio
+async def test_hub_partial_broadcast_keeps_event_and_dedup_without_rollback(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        first_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
+        failing_queue = _FailingEnqueueQueue()
+        hub._clients.extend(
+            [
+                _client_for_queue(first_queue),
+                _client_for_queue(failing_queue),
+            ]
+        )
+        try:
+            with pytest.raises(BroadcastPartialError):
+                await hub.emit_event(
+                    run_id, "evt-partial", "FRAUD_DETECTED", "partiel"
+                )
+
+            assert failing_queue.put_calls == 1
+            assert first_queue.qsize() == 1
+            frame = first_queue.get_nowait()
+            assert frame["event"]["event_id"] == "evt-partial"
+            assert collector.snapshot().metrics["fraud_alerts"] == 1
+            assert collector.record_event(
+                run_id, "evt-partial", "FRAUD_DETECTED", "doublon"
+            ) is None
+            assert (run_id, "evt-partial") in hub._published_event_ids
+
+            retry = TelemetryEvent(
+                event_id="evt-partial",
+                run_id=run_id,
+                type="FRAUD_DETECTED",
+                message="retry interdit",
+            )
+            assert await hub.publish_event(retry) is False
+            assert first_queue.empty()
+            assert failing_queue.put_calls == 1
+        finally:
             await hub.close()
