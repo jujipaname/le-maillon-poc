@@ -1,7 +1,9 @@
 # Limites acceptées de la télémétrie P0
 
-**Date de validation :** 2026-12-25  
-**Décisions :** Flo, options A3 et A4  
+**Date de validation :** 2026-12-25
+
+**Décisions :** Flo, options A3 et A4
+
 **Références :** `3112eafe106f6321f27d6f5e85331c647f0dc68a`, `6f96058a280943b192916b4e70ed4907e3b53508`
 
 Ce document versionne les limites explicitement acceptées par Flo pour la télémétrie P0. Il ne prétend pas fournir de garanties plus fortes que celles décrites.
