@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T20:50:52Z",
+  "updated_at": "2026-12-25T21:24:34Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -408,20 +408,34 @@
           "immediate_pause_reasons": [
             "task-19-websocket-server-dependency-missing"
           ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:20:15Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-live-probe-exit-status-ignores-ok"
+          ],
+          "decision": "Contrôleur : main retourne 0 même si results.ok est false ; correction TDD requise avant le live. websockets==17.4 installé avec autorisation explicite Flo.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-exit-status-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-live-probe-exit-status-ignores-ok"
+          ]
         }
       ],
       "pause_lift": {
-        "recorded_at": "2026-12-25T20:29:54Z",
-        "scope": "task-19-html-contract-option1-v2",
-        "decision": "Arbitrage de Flo : option 1 confirmée pour Downloads/Le maillon (5).html, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89 ; levée limitée à ce scope et expirant au prochain record_cycle.",
-        "active": false,
+        "recorded_at": "2026-12-25T21:24:34Z",
+        "scope": "task-19-live-probe-exit-fixed",
+        "decision": "Correctif 56e22d793987936c6c2268a9b30d4172859f130b vérifié par le contrôleur : 10 tests sonde, 16 contrat, 47 détecteur, 1316 passed/8 skipped. Reprise live uniquement ; expire à la prochaine revue.",
+        "active": true,
         "model": "mammouth/mistral-5-flash#max",
-        "preflight_session": "ses_d511db1f3ffei8mnFS4wIi1NQB",
+        "preflight_session": "ses_d50ec626cffe7X6H9SI8NooXwr",
         "lift_reasons": [
-          "immediate_pause:task-19-html-missing-three-p0-scenarios"
-        ],
-        "expired_at": "2026-12-25T20:50:52Z",
-        "expiry_reason": "new_cycle_recorded"
+          "immediate_pause:task-19-live-probe-exit-status-ignores-ok"
+        ]
       }
     }
   },
