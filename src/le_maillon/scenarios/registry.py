@@ -10,6 +10,7 @@ from le_maillon.scenarios.attacks import (
 )
 from le_maillon.scenarios.first_payment import FirstPaymentScenario
 from le_maillon.scenarios.load_test import LoadTestScenario
+from le_maillon.scenarios.partition import NetworkPartitionScenario
 
 
 async def register_scenarios(simulator: NetworkSimulator) -> ScenarioRunner:
@@ -29,6 +30,8 @@ async def register_scenarios(simulator: NetworkSimulator) -> ScenarioRunner:
     await simulator.register_scenario(sybil.name, sybil.run)
     byzantine = ByzantineAttackScenario()
     await simulator.register_scenario(byzantine.name, byzantine.run)
+    partition = NetworkPartitionScenario()
+    await simulator.register_scenario(partition.name, partition.run)
     return runner
 
 
