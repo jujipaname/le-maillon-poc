@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T18:56:09Z",
+  "updated_at": "2026-12-25T18:59:01Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -365,7 +365,19 @@
         "state": "pending",
         "finding_id": "task-19-live-contract"
       },
-      "cycles": []
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T18:59:01Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota avant toute édition ; repli Mistral 5 Flash #max autorisé dans ses_d516e149cffeFquN6rQHzJOtMz. Aucun code modifié.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-deepseek-quota.log"
+          ],
+          "close": false
+        }
+      ]
     }
   },
   "standing_decisions": [

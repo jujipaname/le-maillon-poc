@@ -99,7 +99,7 @@ La cause racine du second cycle reçoit l’ID `task-18-delayed-finalization-eve
 
 ### Task 19 — Copie HTML et validation du contrat réel
 
-**État initial : in_progress, aucun KO, pending `task-19-live-contract`.** Original identifié sur le Mac : `/Users/floriancarro/Downloads/Le maillon.html`, SHA-256 `a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975`. Le miroir hub puis la copie V3 hors dépôt `~/le-maillon-task19/original/Le maillon.html` ont le même SHA ; les trois doublons de Downloads ont des empreintes différentes et ne sont pas utilisés. Périmètre : préserver l’original, retirer uniquement le bloc beacon Cloudflare dans `Le maillon.html`, écrire les tests statiques et `docs/API_P0.md`, puis prouver le contrat par de vrais appels HTTP et WebSocket sur V3. Le client WebSocket utilise la bibliothèque standard, sans installation. Uvicorn utilisera le port 8000 déjà vérifié libre et sera arrêté proprement après les preuves, sans modification du firewall. DeepSeek free a répondu au preflight à coût 0 dans `ses_d5173202bffeVDt26kuZUCqmBi` ; Mistral `#max` Mammouth reste le repli, Haiku Mammouth `#max` seulement si Mistral échoue. Gemma reste arrêté. Aucun push ou merge.
+**État initial : in_progress, aucun KO, un cycle PROVIDER_ERROR DeepSeek et `consecutive_provider_failures=1`.** Le cycle enregistré à `2026-12-25T18:59:01Z` est préservé : DeepSeek a atteint son quota avant toute édition et le repli Mistral 5 Flash `#max` est autorisé dans `ses_d516e149cffeFquN6rQHzJOtMz`. Sa décision est maintenant affichée comme `review_blocked` ; l’ancien pending manuel `task-19-live-contract` reste dans les métadonnées mais n’est plus affiché puisqu’un cycle existe. Original identifié sur le Mac : `/Users/floriancarro/Downloads/Le maillon.html`, SHA-256 `a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975`. Le miroir hub puis la copie V3 hors dépôt `~/le-maillon-task19/original/Le maillon.html` ont le même SHA ; les trois doublons de Downloads ont des empreintes différentes et ne sont pas utilisés. Périmètre : préserver l’original, retirer uniquement le bloc beacon Cloudflare dans `Le maillon.html`, écrire les tests statiques et `docs/API_P0.md`, puis prouver le contrat par de vrais appels HTTP et WebSocket sur V3. Le client WebSocket utilise la bibliothèque standard, sans installation. Uvicorn utilisera un port libre et sera arrêté proprement après les preuves, sans modification du firewall. Mistral `#max` Mammouth est le modèle du job, Haiku Mammouth `#max` seulement si Mistral échoue. Gemma reste arrêté. Aucun push ou merge.
 
 ## Politique de détection de boucles
 
@@ -117,11 +117,15 @@ Toute nouvelle décision métier, installation, action destructive, secret expos
 
 Un verdict **OK** réinitialise les KO consécutifs et les échecs provider consécutifs. Il ne réinitialise ni le total cumulé ni l’historique des findings récurrents. Un verdict non KO interrompt une série de KO ; un KO interrompt une série provider. Les IDs de findings identifient la **cause racine précise** et ne sont jamais réutilisés pour un défaut différent.
 
-### Vue `review_pending` dérivée du dernier cycle
+### Vues `review_blocked` et `review_pending` dérivées du dernier cycle
 
-`review_pending` est une **vue dérivée**, pas un historique figé dans `task.review.pending`. Lorsqu’une tâche a des cycles, seul le dernier cycle détermine cette vue : un dernier verdict **KO** sur une tâche non closed produit un `review_pending:<finding_id>` pour **tous les findings de ce cycle, dans leur ordre**. Un dernier verdict **OK**, avec ou sans `--close`, ne produit aucun pending, même si un ancien champ `review.pending` est encore présent. L’affichage après OK efface donc le pending résiduel sans réécrire les cycles historiques ni les compteurs.
+`review_blocked` et `review_pending` sont des **vues dérivées**, pas un historique figé dans `task.review`. Lorsqu’une tâche a des cycles, seul le dernier cycle détermine ces vues :
 
-Le `review.blocked` manuel reste visible, notamment pour Task 13 et les blocages provider. Un `review.pending` manuel reste supporté uniquement lorsqu’il n’existe aucun cycle. Cette dérivation ne change ni les verdicts, ni les findings historiques, ni les seuils, ni l’expiration de `pause_lift` lors d’un nouveau `record_cycle`.
+- un dernier verdict **BLOCKED** ou **PROVIDER_ERROR** produit `review_blocked:<decision>` avec la décision de ce cycle ;
+- un dernier verdict **KO** sur une tâche non closed produit un `review_pending:<finding_id>` pour **tous les findings de ce cycle, dans leur ordre**, et conserve le `review.blocked` manuel éventuel ;
+- un dernier verdict **OK**, avec ou sans `--close`, ne produit ni blocked ni pending, même si d’anciens champs manuels `review.blocked` ou `review.pending` sont encore présents.
+
+L’affichage après OK efface donc les vues résiduelles sans réécrire les cycles historiques ni les métadonnées manuelles. Sans cycle, `review.blocked` et `review.pending` manuels restent visibles, notamment le blocage `ExceededBudget` de Task 13. Task 18 reste green sans pending après son dernier OK. Cette dérivation ne change ni les verdicts, ni les findings historiques, ni les seuils, ni l’expiration de `pause_lift` lors d’un nouveau `record_cycle`.
 
 ## Mode d’emploi
 

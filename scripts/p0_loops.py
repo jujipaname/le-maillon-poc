@@ -306,19 +306,28 @@ def evaluate_task(task_id: str, task: dict[str, Any], policy: dict[str, Any]) ->
 
     review = task.get("review", {})
     review_state = review.get("state")
-    if review_state == "blocked":
-        reasons.append(f"review_blocked:{review.get('reason', 'revue')}")
     if cycles:
         latest_cycle = cycles[-1]
-        if latest_cycle["verdict"] == "KO" and task["status"] != "closed":
-            # Le pending est une vue du dernier cycle, dans l'ordre de ses findings.
-            reasons.extend(
-                f"review_pending:{finding_id}"
-                for finding_id in latest_cycle["findings"]
-            )
-    elif review_state == "pending":
-        # Sans cycle, le pending manuel reste une métadonnée autonome.
-        reasons.append(f"review_pending:{review.get('finding_id', 'revue')}")
+        latest_verdict = latest_cycle["verdict"]
+        if latest_verdict in PROVIDER_VERDICTS:
+            # Le blocage provider est une vue de la décision du dernier cycle.
+            reasons.append(f"review_blocked:{latest_cycle['decision']}")
+        elif latest_verdict == "KO":
+            # Un KO conserve le blocage manuel et expose ses propres findings.
+            if review_state == "blocked":
+                reasons.append(f"review_blocked:{review.get('reason', 'revue')}")
+            if task["status"] != "closed":
+                reasons.extend(
+                    f"review_pending:{finding_id}"
+                    for finding_id in latest_cycle["findings"]
+                )
+        # Un dernier OK ne laisse aucun blocked/pending manuel résiduel.
+    else:
+        # Sans cycle, les vues manuelles restent des métadonnées autonomes.
+        if review_state == "blocked":
+            reasons.append(f"review_blocked:{review.get('reason', 'revue')}")
+        elif review_state == "pending":
+            reasons.append(f"review_pending:{review.get('finding_id', 'revue')}")
 
     return {
         "task": task_id,

@@ -195,6 +195,135 @@ def test_delivered_task_18_pending_matches_latest_cycle() -> None:
     else:
         expected = []
     assert pending_reasons(rows[0]) == expected
+    assert not any(
+        reason.startswith("review_blocked:") for reason in rows[0]["reasons"]
+    )
+
+
+def test_delivered_task_19_provider_block_matches_latest_cycle() -> None:
+    source = ROOT / "docs" / "arbitrations-p0.json"
+    register = json.loads(source.read_text(encoding="utf-8"))
+    latest = register["tasks"]["task-19"]["cycles"][-1]
+    assert latest["verdict"] == "PROVIDER_ERROR"
+
+    result, rows = run_check(source, "task-19")
+
+    print(result.stdout, end="")
+    print(f"CHECK_EXIT={result.returncode}")
+    assert result.returncode == 0, result.stderr
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["state"] == "in_progress"
+    assert row["consecutive_provider_failures"] == 1
+    assert f"review_blocked:{latest['decision']}" in row["reasons"]
+    assert pending_reasons(row) == []
+
+
+def test_ok_close_on_delivered_task_19_copy_clears_provider_block(
+    tmp_path: Path,
+) -> None:
+    source = ROOT / "docs" / "arbitrations-p0.json"
+    path = tmp_path / "register.json"
+    path.write_bytes(source.read_bytes())
+    before = json.loads(source.read_text(encoding="utf-8"))
+
+    result = run_cli(
+        "record",
+        "--register",
+        path,
+        "--task",
+        "task-19",
+        "--verdict",
+        "OK",
+        "--decision",
+        "Simulation OK avec clôture explicite sur copie",
+        "--close",
+    )
+
+    print(result.stdout, end="")
+    print(f"SIMULATION_EXIT={result.returncode}")
+    assert result.returncode == 0, result.stderr
+    outcome = json.loads(result.stdout)
+    assert outcome["state"] == "green"
+    assert outcome["reasons"] == []
+    assert outcome["consecutive_provider_failures"] == 0
+
+    checked, rows = run_check(path, "task-19")
+    assert checked.returncode == 0, checked.stderr
+    assert rows[0]["state"] == "green"
+    assert rows[0]["reasons"] == []
+    assert rows[0]["consecutive_provider_failures"] == 0
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    task = saved["tasks"]["task-19"]
+    assert task["review"] == before["tasks"]["task-19"]["review"]
+    assert task["cycles"][:-1] == before["tasks"]["task-19"]["cycles"]
+    assert len(task["cycles"]) == len(before["tasks"]["task-19"]["cycles"]) + 1
+
+
+def test_latest_ok_clears_manual_views_and_new_provider_error_uses_new_decision(
+    tmp_path: Path,
+) -> None:
+    register = make_register()
+    register["tasks"]["task-17"] = {
+        "status": "in_progress",
+        "cycles": [make_cycle("OK", decision="Provider rétabli")],
+        "review": {"state": "pending", "finding_id": "ancien-pending"},
+    }
+    register["tasks"]["task-18"] = {
+        "status": "in_progress",
+        "cycles": [make_cycle("OK", decision="Provider rétabli")],
+        "review": {"state": "blocked", "reason": "Ancien blocage manuel"},
+    }
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    checked, rows = run_check(path)
+    assert checked.returncode == 0, checked.stderr
+    by_task = {row["task"]: row for row in rows}
+    assert by_task["task-17"]["reasons"] == []
+    assert by_task["task-18"]["reasons"] == []
+
+    result = run_cli(
+        "record",
+        "--register",
+        path,
+        "--task",
+        "task-18",
+        "--verdict",
+        "PROVIDER_ERROR",
+        "--decision",
+        "Nouvelle décision provider",
+    )
+
+    assert result.returncode == 0, result.stderr
+    outcome = json.loads(result.stdout)
+    assert outcome["consecutive_provider_failures"] == 1
+    assert outcome["reasons"] == ["review_blocked:Nouvelle décision provider"]
+    assert pending_reasons(outcome) == []
+
+
+def test_latest_ko_preserves_manual_block_and_latest_finding_ids(
+    tmp_path: Path,
+) -> None:
+    register = make_register()
+    register["tasks"]["task-18"] = {
+        "status": "in_progress",
+        "cycles": [make_cycle("KO", findings=("nouveau-finding",))],
+        "review": {
+            "state": "blocked",
+            "reason": "Blocage manuel conservé",
+            "finding_id": "ancien-pending",
+        },
+    }
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    result, rows = run_check(path, "task-18")
+
+    assert result.returncode == 0, result.stderr
+    assert "review_blocked:Blocage manuel conservé" in rows[0]["reasons"]
+    assert pending_reasons(rows[0]) == ["review_pending:nouveau-finding"]
 
 
 def test_manual_review_states_without_cycles_remain_visible(tmp_path: Path) -> None:
