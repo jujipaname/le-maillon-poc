@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T18:59:01Z",
+  "updated_at": "2026-12-25T19:04:45Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -376,6 +376,22 @@
             ".superpowers/sdd/PLAN_P0/task-19-deepseek-quota.log"
           ],
           "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T19:04:45Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-html-missing-three-p0-scenarios"
+          ],
+          "decision": "Arrêt au gate statique : original avec quatre scénarios P0 sur sept requis ; arbitrage explicite Flo requis avant copie ou live.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-html-missing-three-p0-scenarios"
+          ]
         }
       ]
     }

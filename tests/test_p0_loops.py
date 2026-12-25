@@ -200,23 +200,40 @@ def test_delivered_task_18_pending_matches_latest_cycle() -> None:
     )
 
 
-def test_delivered_task_19_provider_block_matches_latest_cycle() -> None:
+def test_delivered_task_19_block_matches_latest_cycle() -> None:
     source = ROOT / "docs" / "arbitrations-p0.json"
     register = json.loads(source.read_text(encoding="utf-8"))
-    latest = register["tasks"]["task-19"]["cycles"][-1]
-    assert latest["verdict"] == "PROVIDER_ERROR"
+    task = register["tasks"]["task-19"]
+    latest = task["cycles"][-1]
 
     result, rows = run_check(source, "task-19")
 
     print(result.stdout, end="")
     print(f"CHECK_EXIT={result.returncode}")
-    assert result.returncode == 0, result.stderr
     assert len(rows) == 1
     row = rows[0]
-    assert row["state"] == "in_progress"
-    assert row["consecutive_provider_failures"] == 1
-    assert f"review_blocked:{latest['decision']}" in row["reasons"]
-    assert pending_reasons(row) == []
+    assert result.returncode == (2 if row["state"] == "paused" else 0), result.stderr
+    expected_provider_failures = 0
+    for cycle in reversed(task["cycles"]):
+        if cycle["verdict"] not in {"BLOCKED", "PROVIDER_ERROR"}:
+            break
+        expected_provider_failures += 1
+    assert row["consecutive_provider_failures"] == expected_provider_failures
+
+    if latest["verdict"] in {"BLOCKED", "PROVIDER_ERROR"}:
+        assert f"review_blocked:{latest['decision']}" in row["reasons"]
+        assert pending_reasons(row) == []
+    elif latest["verdict"] == "KO" and task["status"] != "closed":
+        assert pending_reasons(row) == [
+            f"review_pending:{finding}" for finding in latest["findings"]
+        ]
+        for reason in latest.get("immediate_pause_reasons", []):
+            assert f"immediate_pause:{reason}" in row["reasons"]
+    else:
+        assert not any(
+            reason.startswith(("review_blocked:", "review_pending:"))
+            for reason in row["reasons"]
+        )
 
 
 def test_ok_close_on_delivered_task_19_copy_clears_provider_block(
