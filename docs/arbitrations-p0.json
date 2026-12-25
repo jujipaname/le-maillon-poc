@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T20:29:54Z",
+  "updated_at": "2026-12-25T20:50:52Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -392,18 +392,36 @@
           "immediate_pause_reasons": [
             "task-19-html-missing-three-p0-scenarios"
           ]
+        },
+        {
+          "recorded_at": "2026-12-25T20:50:52Z",
+          "verdict": "BLOCKED",
+          "findings": [
+            "task-19-websocket-server-dependency-missing"
+          ],
+          "decision": "Live WebSocket 404 : uvicorn sans websockets/wsproto ; installation websockets==17.4 soumise à approbation explicite Flo. Aucun scénario exécuté.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-websocket-blocker-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-websocket-server-dependency-missing"
+          ]
         }
       ],
       "pause_lift": {
         "recorded_at": "2026-12-25T20:29:54Z",
         "scope": "task-19-html-contract-option1-v2",
         "decision": "Arbitrage de Flo : option 1 confirmée pour Downloads/Le maillon (5).html, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89 ; levée limitée à ce scope et expirant au prochain record_cycle.",
-        "active": true,
+        "active": false,
         "model": "mammouth/mistral-5-flash#max",
         "preflight_session": "ses_d511db1f3ffei8mnFS4wIi1NQB",
         "lift_reasons": [
           "immediate_pause:task-19-html-missing-three-p0-scenarios"
-        ]
+        ],
+        "expired_at": "2026-12-25T20:50:52Z",
+        "expiry_reason": "new_cycle_recorded"
       }
     }
   },

@@ -225,6 +225,19 @@ def test_delivered_task_19_block_matches_latest_cycle() -> None:
         expected_provider_failures += 1
     assert row["consecutive_provider_failures"] == expected_provider_failures
 
+    pause_lift = task.get("pause_lift", {})
+    lifted_reasons = (
+        set(pause_lift.get("lift_reasons", []))
+        if pause_lift.get("active") is True
+        else set()
+    )
+    for reason in latest.get("immediate_pause_reasons", []):
+        immediate_reason = f"immediate_pause:{reason}"
+        if immediate_reason in lifted_reasons:
+            assert immediate_reason not in row["reasons"]
+        else:
+            assert immediate_reason in row["reasons"]
+
     if latest["verdict"] in {"BLOCKED", "PROVIDER_ERROR"}:
         assert f"review_blocked:{latest['decision']}" in row["reasons"]
         assert pending_reasons(row) == []
@@ -232,18 +245,6 @@ def test_delivered_task_19_block_matches_latest_cycle() -> None:
         assert pending_reasons(row) == [
             f"review_pending:{finding}" for finding in latest["findings"]
         ]
-        pause_lift = task.get("pause_lift", {})
-        lifted_reasons = (
-            set(pause_lift.get("lift_reasons", []))
-            if pause_lift.get("active") is True
-            else set()
-        )
-        for reason in latest.get("immediate_pause_reasons", []):
-            immediate_reason = f"immediate_pause:{reason}"
-            if immediate_reason in lifted_reasons:
-                assert immediate_reason not in row["reasons"]
-            else:
-                assert immediate_reason in row["reasons"]
     else:
         assert not any(
             reason.startswith(("review_blocked:", "review_pending:"))
