@@ -64,8 +64,10 @@ def make_register() -> dict:
     }
 
 
-def make_pause_lift(*, active: bool = True) -> dict:
-    return {
+def make_pause_lift(
+    *, active: bool = True, lift_reasons: tuple[str, ...] = ()
+) -> dict:
+    lift = {
         "recorded_at": "2026-12-25T12:00:00Z",
         "scope": "task-18-test-lift",
         "decision": "Autorisation explicite pour ce correctif uniquement",
@@ -73,6 +75,9 @@ def make_pause_lift(*, active: bool = True) -> dict:
         "model": "mammouth/mistral-5-flash#max",
         "preflight_session": "session-de-test",
     }
+    if lift_reasons:
+        lift["lift_reasons"] = list(lift_reasons)
+    return lift
 
 
 def write_register(path: Path, register: dict) -> None:
@@ -227,8 +232,18 @@ def test_delivered_task_19_block_matches_latest_cycle() -> None:
         assert pending_reasons(row) == [
             f"review_pending:{finding}" for finding in latest["findings"]
         ]
+        pause_lift = task.get("pause_lift", {})
+        lifted_reasons = (
+            set(pause_lift.get("lift_reasons", []))
+            if pause_lift.get("active") is True
+            else set()
+        )
         for reason in latest.get("immediate_pause_reasons", []):
-            assert f"immediate_pause:{reason}" in row["reasons"]
+            immediate_reason = f"immediate_pause:{reason}"
+            if immediate_reason in lifted_reasons:
+                assert immediate_reason not in row["reasons"]
+            else:
+                assert immediate_reason in row["reasons"]
     else:
         assert not any(
             reason.startswith(("review_blocked:", "review_pending:"))
@@ -695,13 +710,15 @@ def test_invalid_json_is_refused_without_overwrite(tmp_path: Path, malformed: bo
     assert list(tmp_path.glob(".*.tmp")) == []
 
 
-def three_kos_with_lift() -> dict:
+def three_kos_with_lift(lift_reasons: tuple[str, ...] = ()) -> dict:
     register = make_register()
     register["tasks"]["task-18"]["cycles"] = [
         make_cycle("KO", findings=(f"root-cause-{index}",))
         for index in range(3)
     ]
-    register["tasks"]["task-18"]["pause_lift"] = make_pause_lift()
+    register["tasks"]["task-18"]["pause_lift"] = make_pause_lift(
+        lift_reasons=lift_reasons
+    )
     return register
 
 
@@ -721,6 +738,82 @@ def test_active_pause_lift_watch_at_three_kos_with_visible_scope(
     assert "pause_consecutive_kos" not in row["reasons"]
     assert "pause_lift:task-18-test-lift" in row["reasons"]
     assert "watch_consecutive_kos" in row["reasons"]
+
+
+def test_lift_pause_cli_removes_only_the_exact_immediate_reason(
+    tmp_path: Path,
+) -> None:
+    register = make_register()
+    cycles = [
+        make_cycle(
+            "KO",
+            findings=("html-contract",),
+            immediate_pause_reasons=("task-19-html-missing-three-p0-scenarios",),
+        )
+    ]
+    register["tasks"]["task-18"]["cycles"] = cycles
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    result = run_cli(
+        "lift-pause",
+        "--register",
+        path,
+        "--task",
+        "task-18",
+        "--scope",
+        "task-19-html-contract-option1-v2",
+        "--decision",
+        "Option 1 validée par Flo",
+        "--model",
+        "mammouth/mistral-5-flash#max",
+        "--preflight-session",
+        "ses_d511db1f3ffei8mnFS4wIi1NQB",
+        "--lift-reason",
+        "immediate_pause:task-19-html-missing-three-p0-scenarios",
+    )
+
+    assert result.returncode == 0, result.stderr
+    outcome = json.loads(result.stdout)
+    assert outcome["state"] == "in_progress"
+    assert (
+        "immediate_pause:task-19-html-missing-three-p0-scenarios"
+        not in outcome["reasons"]
+    )
+    assert "pause_lift:task-19-html-contract-option1-v2" in outcome["reasons"]
+    assert pending_reasons(outcome) == ["review_pending:html-contract"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["tasks"]["task-18"]["cycles"] == cycles
+    assert saved["tasks"]["task-18"]["pause_lift"]["lift_reasons"] == [
+        "immediate_pause:task-19-html-missing-three-p0-scenarios"
+    ]
+
+
+def test_active_pause_lift_preserves_any_other_immediate_reason(
+    tmp_path: Path,
+) -> None:
+    register = make_register()
+    register["tasks"]["task-18"]["cycles"] = [
+        make_cycle(
+            "KO",
+            findings=("html-contract",),
+            immediate_pause_reasons=("exact-gate", "other-gate"),
+        )
+    ]
+    register["tasks"]["task-18"]["pause_lift"] = make_pause_lift(
+        lift_reasons=("immediate_pause:exact-gate",)
+    )
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    result, rows = run_check(path, "task-18")
+
+    assert result.returncode == 2
+    row = rows[0]
+    assert row["state"] == "paused"
+    assert "immediate_pause:exact-gate" not in row["reasons"]
+    assert "immediate_pause:other-gate" in row["reasons"]
+    assert "pause_lift:task-18-test-lift" in row["reasons"]
 
 
 def test_pause_lift_preserves_total_recurring_and_immediate_pauses(
@@ -771,7 +864,9 @@ def test_pause_lift_preserves_consecutive_provider_failures(tmp_path: Path) -> N
 
 def test_new_ko_expires_lift_and_restores_consecutive_pause(tmp_path: Path) -> None:
     path = tmp_path / "register.json"
-    write_register(path, three_kos_with_lift())
+    write_register(
+        path, three_kos_with_lift(("immediate_pause:exact-gate",))
+    )
 
     result = run_cli(
         "record",
@@ -803,12 +898,15 @@ def test_new_ko_expires_lift_and_restores_consecutive_pause(tmp_path: Path) -> N
     assert lift["active"] is False
     assert lift["expired_at"].endswith("Z")
     assert lift["expiry_reason"] == "new_cycle_recorded"
+    assert lift["lift_reasons"] == ["immediate_pause:exact-gate"]
     assert len(saved["tasks"]["task-18"]["cycles"]) == 4
 
 
 def test_ok_close_expires_lift_and_can_be_green(tmp_path: Path) -> None:
     path = tmp_path / "register.json"
-    write_register(path, three_kos_with_lift())
+    write_register(
+        path, three_kos_with_lift(("immediate_pause:exact-gate",))
+    )
 
     result = run_cli(
         "record",
@@ -827,12 +925,17 @@ def test_ok_close_expires_lift_and_can_be_green(tmp_path: Path) -> None:
     outcome = json.loads(result.stdout)
     assert outcome["state"] == "green"
     assert outcome["consecutive_kos"] == 0
+    assert pending_reasons(outcome) == []
+    assert not any(
+        reason.startswith("review_blocked:") for reason in outcome["reasons"]
+    )
     saved = json.loads(path.read_text(encoding="utf-8"))
     task = saved["tasks"]["task-18"]
     assert task["status"] == "closed"
     assert task["pause_lift"]["active"] is False
     assert task["pause_lift"]["expiry_reason"] == "new_cycle_recorded"
     assert task["pause_lift"]["expired_at"].endswith("Z")
+    assert task["pause_lift"]["lift_reasons"] == ["immediate_pause:exact-gate"]
 
 
 def test_ok_close_on_delivered_copy_clears_pending_and_preserves_history(
@@ -918,6 +1021,7 @@ def test_lift_pause_is_atomic_and_preserves_other_tasks(
         decision="Levée atomique consignée",
         model="mammouth/mistral-5-flash#max",
         preflight_session="session-atomique",
+        lift_reasons=("immediate_pause:exact-gate", "immediate_pause:other-gate"),
     )
 
     assert outcome["state"] == "watch"
@@ -938,6 +1042,10 @@ def test_lift_pause_is_atomic_and_preserves_other_tasks(
         "active": True,
         "model": "mammouth/mistral-5-flash#max",
         "preflight_session": "session-atomique",
+        "lift_reasons": [
+            "immediate_pause:exact-gate",
+            "immediate_pause:other-gate",
+        ],
     }
     assert list(tmp_path.glob(".*.tmp")) == []
 
@@ -1010,6 +1118,34 @@ def test_lift_pause_rejects_invalid_commands_without_writing(tmp_path: Path) -> 
             "--decision",
             "decision",
         ),
+        (
+            "lift-pause",
+            "--register",
+            path,
+            "--task",
+            "task-18",
+            "--scope",
+            "scope",
+            "--decision",
+            "decision",
+            "--lift-reason",
+            " ",
+        ),
+        (
+            "lift-pause",
+            "--register",
+            path,
+            "--task",
+            "task-18",
+            "--scope",
+            "scope",
+            "--decision",
+            "decision",
+            "--lift-reason",
+            "immediate_pause:gate",
+            "--lift-reason",
+            "immediate_pause:gate",
+        ),
     ]
 
     for command in commands:
@@ -1028,6 +1164,10 @@ def test_lift_pause_rejects_invalid_commands_without_writing(tmp_path: Path) -> 
         ("active", "true"),
         ("model", ""),
         ("preflight_session", " "),
+        ("lift_reasons", "immediate_pause:gate"),
+        ("lift_reasons", [""]),
+        ("lift_reasons", ["immediate_pause:gate", "immediate_pause:gate"]),
+        ("lift_reasons", ["immediate_pause:gate", 1]),
     ],
 )
 def test_pause_lift_schema_rejects_invalid_fields(field: str, value: object) -> None:

@@ -17,6 +17,7 @@ Ce registre consolide les décisions et leurs preuves. Il ne transforme pas une 
 | Task 16 | **green**, closed | Partition 2+2, quorum et archive validés ; restriction au run frais documentée comme réserve non bloquante. Commit `d04f1e1e51840c2905e11409eaaaa4a5846a4e21`. |
 | Task 17 | **green**, closed | Cinq KO historiques puis revue de clôture **SPEC OK / QUALITY OK / Ready Yes** ; Task 17 Done dans Plane. Le OK final réinitialise les compteurs consécutifs, pas le total historique de cinq KO. |
 | Task 18 | **watch**, trois KO consécutifs sous levée scopée | L’historique des trois KO est préservé. Seule `pause_consecutive_kos` est levée pour `task-18-lifecycle-shutdown-singleflight` ; `watch_consecutive_kos` et la portée restent visibles. Tout nouveau `record_cycle` expire la levée et un nouveau KO rétablit la pause. |
+| Task 19 | **in_progress**, levée scopée, code 0 | Flo a validé l’**option 1** et le nouvel original de SHA `2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89`. Seule la raison immédiate exacte est levée pour `task-19-html-contract-option1-v2` ; `pause_lift:<scope>` et `review_pending:task-19-html-missing-three-p0-scenarios` restent visibles. |
 
 ## Règles durables
 
@@ -99,7 +100,9 @@ La cause racine du second cycle reçoit l’ID `task-18-delayed-finalization-eve
 
 ### Task 19 — Copie HTML et validation du contrat réel
 
-**État actuel : paused sur finding métier `task-19-html-missing-three-p0-scenarios`.** Le cycle KO enregistré à `2026-12-25T19:04:45Z` porte `immediate_pause_reasons` et un `review_pending` du même ID ; code de sortie 2. L’original de référence `/Users/floriancarro/Downloads/Le maillon.html` conserve le SHA `a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975` et un seul beacon. Les trois autres exports de Downloads ont des SHA différents mais présentent le même défaut : seuls `first_payment`, `load_test`, `attack_corrupt_node` et `attack_sybil_flood` sont exposés ; `load_ramp`, `byzantine_attack` et `network_partition` manquent dans les quatre artefacts. Le backend déclare pourtant les sept noms. Aucun `Le maillon.html` racine, test contract, `docs/API_P0.md`, résultat live ou serveur uvicorn n’a été créé ; le port 8000 est resté libre et les originaux sont inchangés. Le contrôleur a vérifié **41 tests p0_loops** et **1294 passed, 8 skipped in 55.31s** pour le commit provider `a94e3091d78e591ed9d3034f77f169d8adedac50`. Reprise uniquement après arbitrage explicite de Flo : nouvel original validé avec les sept scénarios et nouveau SHA enregistré, retouche fonctionnelle de la copie expressément autorisée avec original préservé et nouveau SHA de copie, ou réduction explicite du périmètre aux quatre scénarios avec plan/brief/registre mis à jour. Aucun alias ou contournement n’a été inventé. Gemma reste arrêté et aucun push n’a été effectué.
+**État actuel : in_progress sous levée scopée, code 0.** Le cycle KO historique enregistré à `2026-12-25T19:04:45Z` et son finding `task-19-html-missing-three-p0-scenarios` sont préservés. Flo a depuis validé l’**option 1** : le nouvel original `Downloads/Le maillon (5).html` de **206591 octets** a pour SHA-256 `2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89`. Le miroir interne `.superpowers/sdd/PLAN_P0/Le maillon v2.html` est la source de copie privilégiée ; le SHA `19cb2205…1987` n’est pas utilisé. L’ancien original `a494075f…d975` et les exports incomplets restent conservés pour l’historique.
+
+La levée `task-19-html-contract-option1-v2`, enregistrée à `2026-12-25T20:29:54Z` avec `mammouth/mistral-5-flash#max` et le preflight `ses_d511db1f3ffei8mnFS4wIi1NQB`, retire uniquement `immediate_pause:task-19-html-missing-three-p0-scenarios`. Le check réel retourne **in_progress, code 0**, avec `pause_lift:task-19-html-contract-option1-v2` et `review_pending:task-19-html-missing-three-p0-scenarios`, sans cette raison immédiate. Les cycles et les autres tâches n’ont pas été réécrits. Toute autre pause reste active et tout nouveau `record_cycle` expire la levée. Gemma reste arrêté, sans gestion de ses processus ; ni Gemma 4 ni OpenCode Go ne sont utilisés, et `max` n’est pas remplacé par `high`. Aucun push n’a été effectué.
 
 ## Politique de détection de boucles
 
@@ -159,19 +162,20 @@ Les options `--finding`, `--commit` et `--report` sont répétables. Un KO exige
 
 `record` ajoute un cycle horodaté UTC, préserve les autres tâches et affiche le résultat JSON. Il retourne **2 si le nouvel état est paused**, sinon 0. `--immediate-pause RAISON` est répétable pour consigner un arrêt immédiat qui ne doit pas être déduit des compteurs. Tout `record` expire aussi une levée active de la tâche concernée : `active=false`, `expired_at` UTC et `expiry_reason="new_cycle_recorded"`.
 
-### Lever explicitement une pause de KO consécutifs
+### Lever explicitement une pause scopée
 
 ```bash
 .venv/bin/python scripts/p0_loops.py lift-pause \
   --register docs/arbitrations-p0.json \
-  --task task-18 \
-  --scope task-18-lifecycle-shutdown-singleflight \
-  --decision "Autorisation explicite, limitée à ce chantier et expirant à la prochaine revue" \
+  --task task-19 \
+  --scope task-19-html-contract-option1-v2 \
+  --decision "Option 1 et nouvel original validés par Flo, SHA 2e948c9c…f89" \
   --model mammouth/mistral-5-flash#max \
-  --preflight-session ses_d518e7660ffeYheezc4Cs1sRTc
+  --preflight-session ses_d511db1f3ffei8mnFS4wIi1NQB \
+  --lift-reason immediate_pause:task-19-html-missing-three-p0-scenarios
 ```
 
-`lift-pause` valide le registre et les arguments, puis écrit atomiquement `tasks.<id>.pause_lift` avec `recorded_at` UTC, `scope`, `decision`, `active=true` et les métadonnées facultatives `model`/`preflight_session`. Il ne modifie ni les cycles ni les autres tâches et retourne l’évaluation réelle. Seule `pause_consecutive_kos` est levée ; `pause_total_cycles`, `pause_same_finding_after_fix`, `pause_consecutive_provider_failures` et `immediate_pause:*` restent inchangés. La raison `pause_lift:<scope>` rend la portée visible. Une commande ou un JSON invalide est refusé sans écriture.
+`lift-pause` valide le registre et les arguments, puis écrit atomiquement `tasks.<id>.pause_lift` avec `recorded_at` UTC, `scope`, `decision`, `active=true` et les métadonnées facultatives `model`/`preflight_session`. L’option répétable `--lift-reason` alimente la liste facultative `lift_reasons` de chaînes non vides et uniques. Il ne modifie ni les cycles ni les autres tâches et retourne l’évaluation réelle. Une levée active retire `pause_consecutive_kos` et uniquement les raisons exactes listées dans `lift_reasons` ; toute autre pause immédiate, totale, récurrente ou provider reste active. La raison informative `pause_lift:<scope>` rend la portée visible. Tout `record_cycle` expire la levée. Une commande ou un JSON invalide est refusé sans écriture.
 
 L’écriture est précédée de la validation complète du JSON. Elle utilise un fichier temporaire dans le même répertoire, `flush`/`fsync`, puis `os.replace`. Un JSON malformé ou structurellement invalide est refusé **sans écraser le fichier** ; un échec de remplacement conserve l’original et nettoie le temporaire.
 

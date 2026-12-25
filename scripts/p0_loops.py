@@ -108,6 +108,10 @@ def _validate_pause_lift(pause_lift: Any, field: str) -> None:
     for name in ("model", "preflight_session"):
         if name in lift:
             _validate_non_empty_string(lift[name], f"{field}.{name}")
+    if "lift_reasons" in lift:
+        _validate_string_list(
+            lift["lift_reasons"], f"{field}.lift_reasons", unique=True
+        )
     has_expired_at = "expired_at" in lift
     has_expiry_reason = "expiry_reason" in lift
     if has_expired_at != has_expiry_reason:
@@ -286,8 +290,11 @@ def evaluate_task(task_id: str, task: dict[str, Any], policy: dict[str, Any]) ->
 
     pause_lift = task.get("pause_lift")
     lift_active = pause_lift is not None and pause_lift["active"]
-    if lift_active and "pause_consecutive_kos" in reasons:
-        reasons.remove("pause_consecutive_kos")
+    if lift_active:
+        if "pause_consecutive_kos" in reasons:
+            reasons.remove("pause_consecutive_kos")
+        lift_reasons = set(pause_lift.get("lift_reasons", []))
+        reasons[:] = [reason for reason in reasons if reason not in lift_reasons]
     # La portée est informative : elle ne doit jamais créer une pause à elle seule.
     paused = bool(reasons)
     if lift_active:
@@ -446,6 +453,7 @@ def lift_pause(
     decision: str,
     model: str | None = None,
     preflight_session: str | None = None,
+    lift_reasons: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Active une levée scopée sans modifier les cycles ni les autres tâches."""
     _validate_non_empty_string(task_id, "task")
@@ -455,6 +463,10 @@ def lift_pause(
         _validate_non_empty_string(model, "model")
     if preflight_session is not None:
         _validate_non_empty_string(preflight_session, "preflight_session")
+    if isinstance(lift_reasons, (str, bytes)):
+        raise RegisterError("lift_reasons doit être une liste JSON")
+    reasons = list(lift_reasons)
+    _validate_string_list(reasons, "lift_reasons", unique=True)
 
     register_path = Path(path)
     register = load_register(register_path)
@@ -472,6 +484,8 @@ def lift_pause(
         pause_lift["model"] = model
     if preflight_session is not None:
         pause_lift["preflight_session"] = preflight_session
+    if reasons:
+        pause_lift["lift_reasons"] = reasons
     task["pause_lift"] = pause_lift
     register["updated_at"] = timestamp
 
@@ -503,7 +517,8 @@ def build_parser() -> JsonArgumentParser:
     record.add_argument("--immediate-pause", action="append", default=[])
 
     lift = subparsers.add_parser(
-        "lift-pause", help="lève uniquement la pause des KO consécutifs"
+        "lift-pause",
+        help="lève les KO consécutifs et les raisons exactes autorisées",
     )
     lift.add_argument("--register", required=True)
     lift.add_argument("--task", required=True)
@@ -511,6 +526,7 @@ def build_parser() -> JsonArgumentParser:
     lift.add_argument("--decision", required=True)
     lift.add_argument("--model")
     lift.add_argument("--preflight-session")
+    lift.add_argument("--lift-reason", action="append", default=[])
     return parser
 
 
@@ -538,6 +554,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 decision=args.decision,
                 model=args.model,
                 preflight_session=args.preflight_session,
+                lift_reasons=args.lift_reason,
             )
         else:
             outcome = record_cycle(

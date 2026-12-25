@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T19:04:45Z",
+  "updated_at": "2026-12-25T20:29:54Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -393,7 +393,18 @@
             "task-19-html-missing-three-p0-scenarios"
           ]
         }
-      ]
+      ],
+      "pause_lift": {
+        "recorded_at": "2026-12-25T20:29:54Z",
+        "scope": "task-19-html-contract-option1-v2",
+        "decision": "Arbitrage de Flo : option 1 confirmée pour Downloads/Le maillon (5).html, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89 ; levée limitée à ce scope et expirant au prochain record_cycle.",
+        "active": true,
+        "model": "mammouth/mistral-5-flash#max",
+        "preflight_session": "ses_d511db1f3ffei8mnFS4wIi1NQB",
+        "lift_reasons": [
+          "immediate_pause:task-19-html-missing-three-p0-scenarios"
+        ]
+      }
     }
   },
   "standing_decisions": [
@@ -432,6 +443,10 @@
     {
       "id": "task-19-live-contract-launch",
       "decision": "Task 19 autorisée dans le cadre Tasks 7–21 : préserver le SHA original a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975, retirer seulement le beacon dans la copie, tests statiques et parcours HTTP/WebSocket réel sur V3 sans installation ni modification firewall. DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. Aucun push ou merge."
+    },
+    {
+      "id": "task-19-html-contract-option1-v2",
+      "decision": "Flo valide l’option 1 pour Task 19 : nouvel original Downloads/Le maillon (5).html de 206591 octets, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89, avec le miroir interne .superpowers/sdd/PLAN_P0/Le maillon v2.html comme source de copie privilégiée. Le SHA 19cb2205…1987 n’est pas utilisé. Reprise scopée task-19-html-contract-option1-v2 avec mammouth/mistral-5-flash#max et preflight ses_d511db1f3ffei8mnFS4wIi1NQB ; seule la raison exacte immediate_pause:task-19-html-missing-three-p0-scenarios est levée, toutes les autres pauses sont conservées et tout record_cycle expire la levée. Aucun push ou merge."
     }
   ]
 }
