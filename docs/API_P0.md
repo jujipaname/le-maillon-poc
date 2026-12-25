@@ -155,13 +155,13 @@ Dernière exécution : **2026-12-25T21:47:53Z → 21:48:12Z**, contre le vrai uv
 - Tests de la sonde : **24 passed**.
 - Tests sonde + contrat HTML : **30 passed**.
 - `tests/test_p0_loops.py` : **47 passed**.
-- Suite complète avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1330 passed, 8 skipped in 46.46s**, code 0. Les huit skips sont ceux de liboqs absent ; le backend réel `pqcrypto-ml-dsa-65` est sélectionné et testé.
+- Suite complète avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1330 passed, 8 skipped in 46.50s**, code 0. Les huit skips sont ceux de liboqs absent ; le backend réel `pqcrypto-ml-dsa-65` est sélectionné et testé.
 
-### Warnings télémétrie portés à la revue
+### Warnings télémétrie analysés en revue
 
 Pendant `load_test` et `load_ramp`, le log uvicorn contient des messages `snapshot télémétrie shieldé terminé en erreur: contexte simulateur modifié pendant le snapshot` et `tick télémétrie ignoré: contexte simulateur modifié pendant le snapshot`. Le collecteur lève `ConcurrentSnapshotError` lorsque le contexte change pendant une lecture ; le hub journalise puis ignore le tick transitoire. **Aucune traceback n’apparaît**, et les snapshots/oracles finaux sont verts.
 
-Ces warnings ne sont pas nominativement couverts par `docs/TELEMETRY_LIMITS.md`. Ils sont donc explicités pour la revue indépendante, qui devra décider s’ils constituent une observation documentée sans perte de preuve ou un finding supplémentaire. **Task 19 n’est pas close sur le seul `ok:true` : la revue indépendante reste requise.**
+Ces warnings ne sont pas nominativement couverts par `docs/TELEMETRY_LIMITS.md`. La revue initiale les a donc classés Important, puis la réévaluation indépendante les a résolus après **2 tests de recovery passed** : rejet d’un vrai `ConcurrentSnapshotError` avant broadcast (`queue.empty()`), publication complète par `hub.publish()==1`, et nouvel essai automatique au tick périodique suivant. `ConcurrentSnapshotError` hérite de `RuntimeError` et la boucle intercepte génériquement `Exception`, sans branche spécifique. La limite historique du JSON sans trames périodiques reste documentée. **Task 19 est closed / green depuis le cycle OK du `2026-12-25T22:01:20Z`, sans pending et avec les 5 KO historiques conservés.**
 
 Preuves machine : `.superpowers/sdd/PLAN_P0/task-19-live-results.json`, `~/le-maillon-task19-live-checkpoint-fixed-runner.log` et `~/le-maillon-task19-live-checkpoint-fixed-uvicorn.log`. Les résultats précédents sont conservés dans `.superpowers/sdd/PLAN_P0/task-19-live-results-before-checkpoint-fix.json`.
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T21:57:54Z",
+  "updated_at": "2026-12-25T22:01:20Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -360,7 +360,7 @@
     },
     "task-19": {
       "title": "Copie HTML et validation du contrat réel",
-      "status": "in_progress",
+      "status": "closed",
       "review": {
         "state": "pending",
         "finding_id": "task-19-live-contract"
@@ -497,6 +497,23 @@
           "immediate_pause_reasons": [
             "task-19-telemetry-periodic-recovery-unproven"
           ]
+        },
+        {
+          "recorded_at": "2026-12-25T22:01:20Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Clôture Task 19 après réévaluation indépendante SPEC OK / QUALITY OK / Ready Yes. Live ok:true, 7 scénarios, 5 reset_events, codes 0 ; recovery 2 passed ; gates contrôleur 24 sonde/30 contrat/47 détecteur/1330 passed+8 skipped. Les trois findings de revue sont résolus.",
+          "commits": [
+            "24f68bffc755f8723e55b8fda11279921e6b1dca"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-19-telemetry-recovery-tests.log",
+            ".superpowers/sdd/PLAN_P0/task-19-telemetry-recovery-evidence.md",
+            ".superpowers/sdd/PLAN_P0/task-19-post-stop-evidence.md",
+            ".superpowers/sdd/PLAN_P0/task-19-live-results.json"
+          ],
+          "close": true
         }
       ],
       "pause_lift": {
