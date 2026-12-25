@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T21:47:16Z",
+  "updated_at": "2026-12-25T21:57:54Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -467,18 +467,50 @@
           "immediate_pause_reasons": [
             "task-19-load-test-checkpoint-oracle-includes-genesis"
           ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:50:48Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota avant la revue indépendante Task 19 ; nouvelle session Mistral #max autorisée. Aucun code ou résultat modifié.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-final-review-deepseek-quota.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T21:57:54Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-telemetry-periodic-recovery-unproven",
+            "task-19-current-status-stale-after-provider-cycle",
+            "task-19-cleanup-claims-lack-raw-evidence"
+          ],
+          "decision": "Revue indépendante SPEC OK / QUALITY KO / Ready No. Important : récupération périodique non prouvée dans le JSON. Mineurs : statut à actualiser et preuves post-stop désormais collectées. Réévaluation demandée avec les tests de recovery existants.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-19-post-stop-evidence.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-telemetry-periodic-recovery-unproven"
+          ]
         }
       ],
       "pause_lift": {
         "recorded_at": "2026-12-25T21:47:16Z",
         "scope": "task-19-load-checkpoint-oracle-fixed",
         "decision": "Correctif a32334d25455ed0744edb12800ba25aa0d115f9a vérifié par le contrôleur : 24 tests sonde, 30 contrat, 47 détecteur, 1330 passed/8 skipped. Reprise du live option 1 uniquement ; expire à la prochaine revue.",
-        "active": true,
+        "active": false,
         "model": "mammouth/mistral-5-flash#max",
         "preflight_session": "ses_d50dc52b0ffetOVW5vSyPFejIF",
         "lift_reasons": [
           "immediate_pause:task-19-load-test-checkpoint-oracle-includes-genesis"
-        ]
+        ],
+        "expired_at": "2026-12-25T21:50:48Z",
+        "expiry_reason": "new_cycle_recorded"
       }
     }
   },
