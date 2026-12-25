@@ -1,0 +1,148 @@
+# Registre des arbitrages P0
+
+- **Date de consolidation :** 2026-12-25
+- **Autorité :** Flo
+- **Source machine :** [`docs/arbitrations-p0.json`](arbitrations-p0.json)
+- **Brief gouvernant :** `.superpowers/sdd/PLAN_P0/p0-governance-brief.md`
+
+Ce registre consolide les décisions et leurs preuves. Il ne transforme pas une implémentation en validation indépendante et ne contient aucun secret.
+
+## État à la livraison
+
+| Tâche | État détecté | Décision et preuve principale |
+|---|---|---|
+| Task 13 | **open**, revue bloquée | Commit `c915febaefa5c289727a8fa8a9fea10dd991c3bc`. Revue indépendante **non aboutie sur `ExceededBudget`** : la tâche n’est pas validée. La fin de P0 devra la résoudre ou documenter un arbitrage explicite de Flo. |
+| Task 14 | **green**, closed | **Option A** et revue finale SPEC OK / QUALITY OK / Ready Yes. Commits `125ed0dbd8c95655b687acd9d62a81cfed32381c`, `4890e5d93eb55d70ebd3f968aaf7b82522cb5714`, `b657e95fc3caed40e672e06b6f4e4f06b8224811`. |
+| Task 15 | **green**, closed | Noms publics exacts et attaques refusées sans mutation des données valides. Commit `01386ebe974574bc67939d55f2ee2581362dd0db`. |
+| Task 16 | **green**, closed | Partition 2+2, quorum et archive validés ; restriction au run frais documentée comme réserve non bloquante. Commit `d04f1e1e51840c2905e11409eaaaa4a5846a4e21`. |
+| Task 17 | **green**, closed | Cinq KO historiques puis revue de clôture **SPEC OK / QUALITY OK / Ready Yes** ; Task 17 Done dans Plane. Le OK final réinitialise les compteurs consécutifs, pas le total historique de cinq KO. |
+| Task 18 | **watch**, deux KO consécutifs | Le correctif A1 est implémenté dans `5a8f245e696e618ce80c9d191ef85428432a88d8`. **Sa revue indépendante est encore à venir : aucun verdict OK ou KO n’est inventé pour elle.** |
+
+## Règles durables
+
+- Les tailles **ML-DSA-65 réelles** sont **1952 / 4032 / 3309 octets** pour la clé publique, la clé secrète et la signature, y compris dans les contrats de fallback. Un fallback simulé reste explicitement étiqueté.
+- Aucun secret ne doit être présent dans le dépôt public, les rapports, les résultats ou les journaux.
+- TDD et Superpowers restent obligatoires : tests avant production, RED observé, puis preuves GREEN réelles.
+- Aucun push ou merge sans gate séparé.
+- **Gemma 4 est exclu**, reste arrêté et n’est jamais relancé ni géré par Hermes.
+
+## Nouvelle autorité de Flo
+
+Jusqu’à la **fin de P0**, Flo autorise Hermes à choisir lui-même l’option recommandée après un KO, sans attendre une nouvelle validation à chaque cycle. Cette autorité ne supprime aucun garde-fou :
+
+1. consigner la décision et ses preuves **avant** d’exécuter ;
+2. s’arrêter sur installation, nouvelle décision métier, changement de règle économique/consensus, action destructive, secret exposé, push/merge sans gate séparé, ordre explicite de Flo ou boucle détectée ;
+3. utiliser DeepSeek free si le preflight est OK, Mistral 5 Flash uniquement en repli sur quota, et **jamais Gemma 4** ;
+4. laisser Gemma arrêté, sans le relancer ni gérer ses processus ;
+5. ne faire aucun push ou merge sans gate séparé.
+
+Cette autorité gouverne les prochains cycles. Elle ne modifie pas rétroactivement un verdict de revue et ne clôt pas Task 18 à la place du reviewer.
+
+## Décisions et preuves par tâche
+
+### Task 13 — ouverture explicite
+
+L’implémentation et les validations locales sont consignées dans `.superpowers/sdd/PLAN_P0/task-13-report.md`, au commit `c915febaefa5c289727a8fa8a9fea10dd991c3bc`. La revue indépendante n’a pas abouti sur `ExceededBudget`. Le blocage est donc **une revue inaboutie**, pas un KO métier et pas une erreur provider comptée par le détecteur.
+
+### Task 14 — option A
+
+L’option A n’introduit **ni rollback global ni prévalidation économique** créant un nouveau contrat. Les effets partiels de genèse et d’horloge sont documentés et testés. Le registre conserve également :
+
+- l’alias `load_ramp` → canonique `load_test` sur succès, erreur et annulation ;
+- la comparaison des en-têtes purgés à l’archive ;
+- les bornes, rafales, annulation et reset ;
+- le message dynamique des hauteurs.
+
+Preuves : `.superpowers/sdd/PLAN_P0/task-14-report.md` et `.superpowers/sdd/PLAN_P0/task-14-final-review-report.md`.
+
+### Task 15 — noms exacts et absence de mutation
+
+Les seuls noms publics sont `attack_corrupt_node`, `attack_sybil_flood` et `byzantine_attack`, sans alias implicite. Les attaques refusées ne modifient ni archive, ni ledgers, ni preuves, ni transactions ou votes valides.
+
+Preuves : `.superpowers/sdd/PLAN_P0/task-15-report.md` et `.superpowers/sdd/PLAN_P0/task-15-review-report.md`, commit `01386ebe974574bc67939d55f2ee2581362dd0db`.
+
+### Task 16 — partition et réserve
+
+La partition 2+2, la perte puis le rétablissement du quorum et l’archive idempotente sont validés au commit `d04f1e1e51840c2905e11409eaaaa4a5846a4e21`. La restriction au **run frais** demeure une réserve documentée non bloquante.
+
+Preuves : `.superpowers/sdd/PLAN_P0/task-16-report.md` et `.superpowers/sdd/PLAN_P0/task-16-review-report.md`.
+
+### Task 17 — cycles et clôture
+
+Commit initial : `11eb252d965de12c83172da96142fcbd42f9c72e`.
+
+| Cycle | Verdict | Décision consignée | Commit(s) de suite |
+|---|---|---|---|
+| Revue initiale | KO | **A complète** : TPS au commit, lectures async, Starlette accept/close, compteurs réels, bornes 60/61 s et latence désordonnée. | `3b9c666d4e43a43992f9b191e09924bb2d9b6b61` |
+| Contre-revue A | KO | **A2 complète** : retry `emit_event`, concurrence simulateur/archive, latence pré-start, fraude invalide, mutation après close et workers en vol. | `fb6372c07aad64fd9564b0e7fc3eb1a50d18d32d` |
+| Revue A2 | KO | **A3** sur la version `context.telemetry` et l’annulation externe ; acceptation documentée des limites ABA et at-most-once. | `3112eafe106f6321f27d6f5e85331c647f0dc68a` |
+| Revue A3 | KO | **A4** sur `prune=False` à la vérification, `total` clients ciblés et exception shieldée consommée. | `6f96058a280943b192916b4e70ed4907e3b53508` |
+| Revue A4 | KO, Minor runtime | **Acceptation et versionnage** du double log Python 3.14, sans corruption ni fuite démontrée. | `4032e6b14bd92aee0aa6ac82a7938c4494083e1c`, `6bbf54bcf103866d2eb6adb9d0af580972898c22` |
+| Revue de clôture | **OK** | **SPEC OK / QUALITY OK / Ready Yes**, Task 17 Done dans Plane ; `--close` équivalent consigné dans le JSON. | `6bbf54bcf103866d2eb6adb9d0af580972898c22` |
+
+Les rapports de chaque cycle sont référencés dans le JSON. Les limites acceptées sont dans `docs/TELEMETRY_LIMITS.md` ; la clôture est prouvée par `.superpowers/sdd/PLAN_P0/task-17-closure-review-report.md`.
+
+### Task 18 — deux KO, A1 implémenté mais non revu
+
+Commit initial : `31deb92bc08fa2669ba66e6b71eaebbfdb381b9e`.
+
+| Cycle | Verdict | Décision consignée | Commit(s) de suite |
+|---|---|---|---|
+| Revue initiale | KO, **7 Important + 4 Minor** | **A complète avec fault injection**. | `f2fe9362dd94cff58a5be5ceb775c567a4d92deb`, `ad466ff6e7e4df58f5210d132aa01be9171df3f6` |
+| Contre-revue A/B | KO, seulement **A1 restant** | **A1 ciblé** sur `_archived_heights`, `ready` à la création, atomicité et `wait_for_flush`, avec test du vrai chemin sans appel archive manuel tardif. | `5a8f245e696e618ce80c9d191ef85428432a88d8` |
+
+La cause racine du second cycle reçoit l’ID `task-18-delayed-finalization-events-lost-or-after-completion`. Elle est distincte de `task-18-finalization-transient-measurement-lost` du premier cycle : réutiliser le même ID pour ces défauts différents créerait un faux doublon et une pause indue.
+
+Preuves : `.superpowers/sdd/PLAN_P0/task-18-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md` et `.superpowers/sdd/PLAN_P0/task-18-report.md`. Les tests GREEN du job A1 ne constituent pas sa revue indépendante.
+
+## Politique de détection de boucles
+
+Les seuils sont dans `loop_policy` et ne sont modifiables que par une nouvelle décision consignée.
+
+| Seuil | Valeur | Effet |
+|---|---:|---|
+| `warn_consecutive_kos` | 2 | État **watch**, alerte visible ; le travail recommandé reste autorisé. |
+| `pause_consecutive_kos` | 3 | État **paused**, arrêt et arbitrage explicite de Flo. |
+| `pause_total_cycles` | 6 | Six verdicts KO cumulés sur la tâche => **paused**, même si un OK a réinitialisé la série consécutive. |
+| `pause_same_finding_after_fix` | 2 | Deux occurrences du même `finding_id` de KO après décision/correctif => **paused**. |
+| `pause_consecutive_provider_failures` | 3 | Trois `BLOCKED`/`PROVIDER_ERROR` consécutifs, dont les Quota => **paused**. Ils ne comptent pas comme KO métier. |
+
+Toute nouvelle décision métier, installation, action destructive, secret exposé ou push/merge non autorisé impose une **pause immédiate**, indépendante des compteurs. Le drapeau explicite `immediate_pause_reasons` du dernier cycle porte cette pause ; le script ne devine pas ces événements à partir du texte.
+
+Un verdict **OK** réinitialise les KO consécutifs et les échecs provider consécutifs. Il ne réinitialise ni le total cumulé ni l’historique des findings récurrents. Un verdict non KO interrompt une série de KO ; un KO interrompt une série provider. Les IDs de findings identifient la **cause racine précise** et ne sont jamais réutilisés pour un défaut différent.
+
+## Mode d’emploi
+
+### Vérifier sans écrire
+
+```bash
+python scripts/p0_loops.py check --register docs/arbitrations-p0.json
+python scripts/p0_loops.py check --register docs/arbitrations-p0.json --task task-18
+```
+
+`check` affiche **un objet JSON par ligne et par tâche**, avec `task`, `state`, `reasons`, `consecutive_kos`, `total_kos`, `consecutive_provider_failures` et `recurring_findings`.
+
+- code **0** : aucune tâche paused ; watch reste visible sans échec ;
+- code **2** : au moins une tâche paused ;
+- code **1** : commande ou JSON invalide, avec erreur JSON sur stderr.
+
+### Enregistrer une décision avant exécution
+
+```bash
+python scripts/p0_loops.py record \
+  --register docs/arbitrations-p0.json \
+  --task task-18 \
+  --verdict KO \
+  --finding cause-racine-precise \
+  --decision "Option recommandée et preuves, consignées avant exécution" \
+  --commit 5a8f245e696e618ce80c9d191ef85428432a88d8 \
+  --report .superpowers/sdd/PLAN_P0/task-18-report.md
+```
+
+Les options `--finding`, `--commit` et `--report` sont répétables. Un KO exige au moins un `--finding`. `--close` est accepté **uniquement avec OK explicite** ; un OK sans `--close` ne fait pas passer une tâche en_progress à closed, et un KO la laisse ou la remet en_progress.
+
+`record` ajoute un cycle horodaté UTC, préserve les autres tâches et affiche le résultat JSON. Il retourne **2 si le nouvel état est paused**, sinon 0. `--immediate-pause RAISON` est répétable pour consigner un arrêt immédiat qui ne doit pas être déduit des compteurs.
+
+L’écriture est précédée de la validation complète du JSON. Elle utilise un fichier temporaire dans le même répertoire, `flush`/`fsync`, puis `os.replace`. Un JSON malformé ou structurellement invalide est refusé **sans écraser le fichier** ; un échec de remplacement conserve l’original et nettoie le temporaire.
+
+Le registre racine exige `schema_version`, `updated_at`, `authority`, `loop_policy`, `tasks` et `standing_decisions`. Les tâches et cycles sont validés avant chaque `check` et avant chaque écriture.

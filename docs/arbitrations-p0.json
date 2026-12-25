@@ -1,0 +1,353 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-25T17:06:04Z",
+  "authority": {
+    "name": "Flo",
+    "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
+    "valid_until": "fin de P0",
+    "record_before_execution": true,
+    "stop_triggers": [
+      "installation",
+      "nouvelle décision métier",
+      "changement de règle économique ou de consensus",
+      "action destructive",
+      "secret exposé",
+      "push ou merge sans gate séparé",
+      "ordre explicite de Flo",
+      "boucle détectée"
+    ],
+    "model_policy": {
+      "preferred": "DeepSeek free si preflight OK",
+      "fallback": "Mistral 5 Flash uniquement en repli sur quota",
+      "forbidden": "Gemma 4",
+      "gemma_processes": "Gemma reste arrêté ; Hermes ne le relance pas et ne gère pas ses processus."
+    },
+    "push_or_merge": "Gate séparé obligatoire."
+  },
+  "loop_policy": {
+    "warn_consecutive_kos": 2,
+    "pause_consecutive_kos": 3,
+    "pause_total_cycles": 6,
+    "pause_same_finding_after_fix": 2,
+    "pause_consecutive_provider_failures": 3,
+    "provider_verdicts": [
+      "BLOCKED",
+      "PROVIDER_ERROR"
+    ],
+    "ok_resets": [
+      "consecutive_kos",
+      "consecutive_provider_failures"
+    ],
+    "immediate_pause_triggers": [
+      "nouvelle décision métier",
+      "installation",
+      "action destructive",
+      "secret exposé",
+      "push ou merge non autorisé"
+    ],
+    "finding_id_rule": "Identifier la cause racine précise ; ne jamais réutiliser un ID pour un défaut différent."
+  },
+  "tasks": {
+    "task-13": {
+      "title": "Scénario first_payment",
+      "status": "open",
+      "initial_commit": "c915febaefa5c289727a8fa8a9fea10dd991c3bc",
+      "review": {
+        "state": "blocked",
+        "reason": "ExceededBudget",
+        "verdict": "Revue indépendante non aboutie ; ne jamais présenter Task 13 comme validée.",
+        "resolution_required": "Résolution en fin de P0 ou arbitrage explicite de Flo."
+      },
+      "cycles": []
+    },
+    "task-14": {
+      "title": "Scénario load_test et alias load_ramp",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:00:51Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Option A conservée : aucun rollback global ni prévalidation économique introduisant un nouveau contrat ; effets partiels genèse/horloge documentés et testés. Alias load_ramp → load_test sur succès/erreur/annulation, en-têtes purgés comparés à l’archive, bornes/rafales/annulation/reset et message dynamique validés.",
+          "commits": [
+            "125ed0dbd8c95655b687acd9d62a81cfed32381c",
+            "4890e5d93eb55d70ebd3f968aaf7b82522cb5714",
+            "b657e95fc3caed40e672e06b6f4e4f06b8224811"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-14-report.md",
+            ".superpowers/sdd/PLAN_P0/task-14-final-review-report.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-15": {
+      "title": "Scénarios byzantins et fraude",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes ; quatre Minor non bloquantes différées"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:18:18Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Noms publics exacts attack_corrupt_node, attack_sybil_flood et byzantine_attack, sans alias implicite. Les attaques refusées ne mutent ni archive, ni ledgers, ni preuves, ni transactions ou votes valides.",
+          "commits": [
+            "01386ebe974574bc67939d55f2ee2581362dd0db"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-15-report.md",
+            ".superpowers/sdd/PLAN_P0/task-15-review-report.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-16": {
+      "title": "Scénario network_partition",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes ; réserve run frais non bloquante"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:31:34Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Partition 2+2, quorum et archive validés. La restriction au run frais est documentée comme réserve non bloquante.",
+          "commits": [
+            "d04f1e1e51840c2905e11409eaaaa4a5846a4e21"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-16-report.md",
+            ".superpowers/sdd/PLAN_P0/task-16-review-report.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-17": {
+      "title": "Télémétrie et hub WebSocket",
+      "status": "closed",
+      "initial_commit": "11eb252d965de12c83172da96142fcbd42f9c72e",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes",
+        "plane": "Done",
+        "accepted_limits": "docs/TELEMETRY_LIMITS.md"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:46:17Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-tps-uses-record-time-not-commit",
+            "task-17-sync-archive-reads-block-event-loop",
+            "task-17-websocket-accept-contract-missing",
+            "task-17-close-leaves-clients-and-connections",
+            "task-17-real-counters-not-derived",
+            "task-17-tps-61s-boundary-untested",
+            "task-17-latency-depends-on-call-order"
+          ],
+          "decision": "A complète : TPS au commit, lectures async, Starlette accept/close, compteurs réels, bornes 60/61 s et latence désordonnée.",
+          "commits": [
+            "3b9c666d4e43a43992f9b191e09924bb2d9b6b61"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a-brief.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T12:00:33Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-emit-event-dedup-not-rolled-back",
+            "task-17-worker-reads-shared-state-without-synchronization",
+            "task-17-pre-start-commit-updates-latency",
+            "task-17-invalid-fraud-fields-mask-manual-fallback",
+            "task-17-emit-event-mutates-after-close",
+            "task-17-close-does-not-await-inflight-workers"
+          ],
+          "decision": "A2 complète : retry emit_event, concurrence simulateur/archive, latence pré-start, fraude invalide, mutation après close et workers en vol.",
+          "commits": [
+            "fb6372c07aad64fd9564b0e7fc3eb1a50d18d32d"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a2-brief.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T12:28:57Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-context-version-omits-telemetry",
+            "task-17-external-cancellation-cancels-snapshot",
+            "task-17-stat-fingerprints-aba",
+            "task-17-partial-broadcast-non-transactional"
+          ],
+          "decision": "A3 : version context.telemetry et annulation externe ; acceptation documentée par Flo des limites ABA et at-most-once.",
+          "commits": [
+            "3112eafe106f6321f27d6f5e85331c647f0dc68a"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a2-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a3-brief.md",
+            "docs/TELEMETRY_LIMITS.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T13:51:43Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-verification-recapture-self-prunes",
+            "task-17-broadcast-total-counts-targeted-not-attempted",
+            "task-17-abandoned-shielded-exception-not-consumed"
+          ],
+          "decision": "A4 : prune=False à la vérification, total clients ciblés et exception shieldée consommée.",
+          "commits": [
+            "6f96058a280943b192916b4e70ed4907e3b53508"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a3-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a4-brief.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T14:23:17Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-python-314-shield-double-log"
+          ],
+          "decision": "Acceptation et versionnage par Flo du double log Python 3.14, sans corruption ni fuite démontrée ; aucun hack sur une API privée asyncio.",
+          "commits": [
+            "4032e6b14bd92aee0aa6ac82a7938c4494083e1c",
+            "6bbf54bcf103866d2eb6adb9d0af580972898c22"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a4-review-report.md",
+            "docs/TELEMETRY_LIMITS.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T14:45:43Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Revue de clôture SPEC OK / QUALITY OK / Ready Yes ; Task 17 Done dans Plane. Les limites acceptées restent dans docs/TELEMETRY_LIMITS.md.",
+          "commits": [
+            "6bbf54bcf103866d2eb6adb9d0af580972898c22"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-closure-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-report.md",
+            "docs/TELEMETRY_LIMITS.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-18": {
+      "title": "API FastAPI, CORS et WebSocket",
+      "status": "in_progress",
+      "initial_commit": "31deb92bc08fa2669ba66e6b71eaebbfdb381b9e",
+      "review": {
+        "state": "pending",
+        "finding_id": "task-18-delayed-finalization-events-lost-or-after-completion",
+        "verdict": "Implémentation A1 commitée ; revue indépendante encore à venir, aucun verdict inventé.",
+        "implementation_commit": "5a8f245e696e618ce80c9d191ef85428432a88d8"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T15:19:54Z",
+          "verdict": "KO",
+          "findings": [
+            "task-18-finalization-transient-measurement-lost",
+            "task-18-scenario-failed-filtered-on-suspended-run",
+            "task-18-pruning-duplicated-and-misattributed",
+            "task-18-ready-events-lack-retry-after-broadcast-failure",
+            "task-18-concurrent-dedup-marks-failed-event-emitted",
+            "task-18-partial-archive-append-lacks-per-block-hook",
+            "task-18-http-mapping-uses-text-markers",
+            "task-18-202-response-contradicts-prestart-telemetry",
+            "task-18-owned-simulator-flag-ignored",
+            "task-18-cors-local-ports-too-restricted",
+            "task-18-crypto-fallback-event-missing"
+          ],
+          "decision": "A complète avec fault injection pour les 7 Important et 4 Minor initiaux.",
+          "commits": [
+            "f2fe9362dd94cff58a5be5ceb775c567a4d92deb",
+            "ad466ff6e7e4df58f5210d132aa01be9171df3f6"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a-brief.md",
+            ".superpowers/sdd/PLAN_P0/task-18-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T16:42:09Z",
+          "verdict": "KO",
+          "findings": [
+            "task-18-delayed-finalization-events-lost-or-after-completion"
+          ],
+          "decision": "A1 ciblé sur _archived_heights, ready à la création, atomicité RLock et wait_for_flush, avec test du vrai chemin sans appel archive manuel tardif. Implémentation commitée dans 5a8f245e696e618ce80c9d191ef85428432a88d8 ; revue encore à venir.",
+          "commits": [
+            "5a8f245e696e618ce80c9d191ef85428432a88d8"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md",
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md",
+            ".superpowers/sdd/PLAN_P0/task-18-report.md"
+          ],
+          "close": false
+        }
+      ]
+    }
+  },
+  "standing_decisions": [
+    {
+      "id": "standing-ml-dsa-65-sizes",
+      "decision": "Les tailles ML-DSA-65 réelles sont 1952/4032/3309 octets, y compris dans les contrats de fallback ; le fallback simulé reste explicitement étiqueté."
+    },
+    {
+      "id": "standing-no-secrets",
+      "decision": "Aucun secret dans le dépôt public, les rapports, les résultats ou les journaux."
+    },
+    {
+      "id": "standing-tdd-superpowers",
+      "decision": "TDD et Superpowers restent obligatoires, avec RED observé avant implémentation et preuves réelles."
+    },
+    {
+      "id": "standing-no-push-merge",
+      "decision": "Aucun push ou merge sans gate séparé."
+    },
+    {
+      "id": "standing-gemma-excluded",
+      "decision": "Gemma 4 est exclu, reste arrêté et n’est jamais relancé ni géré par Hermes."
+    },
+    {
+      "id": "authority-flo-autonomous-recommended-option",
+      "decision": "Jusqu’à la fin de P0, Flo autorise Hermes à choisir l’option recommandée après un KO, avec décision et preuves consignées avant exécution et arrêt immédiat sur tout garde-fou ou boucle."
+    },
+    {
+      "id": "task-17-accepted-limits",
+      "decision": "Les limites ABA, at-most-once et double log Python 3.14 acceptées par Flo sont versionnées dans docs/TELEMETRY_LIMITS.md et ne sont pas rouvertes implicitement."
+    }
+  ]
+}
