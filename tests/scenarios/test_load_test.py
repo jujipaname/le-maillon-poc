@@ -817,8 +817,15 @@ async def test_progress_callback_is_ordered_unique_stable_and_bursts_yield(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("corrupted_field", "expected_error"),
+    [
+        ("state_root", "en-tête actif divergent de l'archive"),
+        ("previous_hash", "chaînage previous_hash incohérent"),
+    ],
+)
 async def test_validation_detects_real_sqlite_corruption_of_purged_header(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, corrupted_field, expected_error
 ):
     load_test = _load_test_module()
     async with _running_simulator(tmp_path) as (simulator, _backend):
@@ -833,12 +840,12 @@ async def test_validation_detects_real_sqlite_corruption_of_purged_header(
             with pytest.raises(PrunedBlockError):
                 storage.read_block(5)
             header = storage.read_header(5)
+            original_value = getattr(header, corrupted_field)
+            corrupted_value = (
+                bytes([original_value[0] ^ 0xFF]) + original_value[1:]
+            )
             corrupted = replace(
-                header,
-                state_root=(
-                    bytes([header.state_root[0] ^ 0xFF])
-                    + header.state_root[1:]
-                ),
+                header, **{corrupted_field: corrupted_value}
             )
             connection = storage._require_conn()
             connection.execute(
@@ -857,7 +864,7 @@ async def test_validation_detects_real_sqlite_corruption_of_purged_header(
 
         assert result.status == "failed"
         assert result.requested_name == result.canonical_name == "load_test"
-        assert "en-tête actif divergent de l'archive" in (result.error or "")
+        assert expected_error in (result.error or "")
         assert "rpi-01" in (result.error or "")
         assert "hauteur 5" in (result.error or "")
 

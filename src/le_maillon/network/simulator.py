@@ -1198,13 +1198,14 @@ class NetworkSimulator:
         config: SimulatorConfig,
         runner: ScenarioRunner,
     ) -> ScenarioResult:
-        runner_owner = getattr(runner, "__self__", None)
-        owner_canonical_name = getattr(runner_owner, "canonical_name", None)
-        error_canonical_name = (
-            owner_canonical_name
-            if isinstance(owner_canonical_name, str) and owner_canonical_name
-            else name
-        )
+        error_canonical_name = name
+        try:
+            runner_owner = getattr(runner, "__self__", None)
+            owner_canonical_name = getattr(runner_owner, "canonical_name", None)
+            if isinstance(owner_canonical_name, str) and owner_canonical_name:
+                error_canonical_name = owner_canonical_name
+        except Exception:  # noqa: BLE001 - repli local sur le nom demandé
+            pass
         try:
             raw_result = await runner(self, config)
             if isinstance(raw_result, ScenarioResult):

@@ -1715,6 +1715,29 @@ async def test_scenario_error_uses_runner_owner_canonical_name_on_alias(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_scenario_error_falls_back_when_canonical_name_descriptor_raises(
+    tmp_path,
+):
+    async with running_simulator(tmp_path) as simulator:
+        class Runner:
+            @property
+            def canonical_name(self):
+                raise RuntimeError("nom canonique indisponible")
+
+            async def run(self, sim, config):
+                raise RuntimeError("échec injecté")
+
+        result = await simulator.run_scenario(
+            "public-alias", simulator.config, runner=Runner().run
+        )
+        assert result.status == "failed"
+        assert result.requested_name == result.canonical_name == "public-alias"
+        assert result.error == "échec injecté"
+        assert simulator.scenario_tasks == {}
+        assert simulator.scenario_results == (result,)
+
+
+@pytest.mark.asyncio
 async def test_close_is_idempotent_terminal_and_awaits_scenario_cleanup(tmp_path):
     config = make_config()
     simulator = NetworkSimulator(

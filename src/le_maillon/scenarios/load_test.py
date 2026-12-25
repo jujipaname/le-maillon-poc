@@ -408,14 +408,6 @@ class LoadTestScenario:
                 raise RuntimeError(
                     f"en-têtes actifs incomplets sur {node_id}"
                 )
-            for height, (header, archive_header) in enumerate(
-                zip(headers, archive_headers)
-            ):
-                if header != archive_header:
-                    raise RuntimeError(
-                        f"en-tête actif divergent de l'archive sur {node_id} "
-                        f"à la hauteur {height}"
-                    )
             if headers[0].transactions_root != _EMPTY_TX_ROOT:
                 raise RuntimeError(
                     f"en-tête de genèse non vide sur {node_id}"
@@ -431,6 +423,14 @@ class LoadTestScenario:
                 if headers[height].previous_hash != expected_previous_hash:
                     raise RuntimeError(
                         f"chaînage previous_hash incohérent sur {node_id} "
+                        f"à la hauteur {height}"
+                    )
+            for height, (header, archive_header) in enumerate(
+                zip(headers, archive_headers)
+            ):
+                if header != archive_header:
+                    raise RuntimeError(
+                        f"en-tête actif divergent de l'archive sur {node_id} "
                         f"à la hauteur {height}"
                     )
             active_blocks = list(storage.iter_blocks())
