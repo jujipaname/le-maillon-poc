@@ -338,7 +338,7 @@ class SimulatedLiveTransport:
                         "max_burst_blocks": 5,
                         "total_transactions": 60,
                         "burst_count": 15,
-                        "checkpoint_heights": [0, 5, 10, 15, 20, 25, 30],
+                        "checkpoint_heights": [5, 10, 15, 20, 25, 30],
                         "checkpoint_interval": 5,
                         "retention_blocks": 20,
                     },
@@ -529,6 +529,28 @@ def test_main_returns_one_when_probe_raises(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "ECHEC sonde live: RuntimeError: boom" in captured.err
+
+
+@pytest.mark.parametrize("name", ["load_test", "load_ramp"])
+def test_load_checkpoint_oracle_excludes_genesis(name: str) -> None:
+    checkpoint_heights = [5, 10, 15, 20, 25, 30]
+    result = {"result": {"parameters": {"checkpoint_heights": checkpoint_heights}}}
+
+    checks = live_probe._oracle_checks(
+        name,
+        result,
+        telemetry_frame("run-load", 30, 31),
+    )
+    checkpoint = next(
+        check
+        for check in checks
+        if check["check"] == "parameters.checkpoint_heights"
+    )
+
+    assert checkpoint["actual"] == checkpoint_heights
+    assert checkpoint["expected"] == checkpoint_heights
+    assert checkpoint["ok"] is True
+    assert 0 not in checkpoint["actual"]
 
 
 @pytest.mark.parametrize("name", ATTACK_SCENARIOS)

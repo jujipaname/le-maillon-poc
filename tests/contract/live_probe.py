@@ -752,7 +752,7 @@ def _oracle_checks(
         check(
             "parameters.checkpoint_heights",
             parameters.get("checkpoint_heights"),
-            [0, 5, 10, 15, 20, 25, 30],
+            [5, 10, 15, 20, 25, 30],
         )
         check("parameters.checkpoint_interval", parameters.get("checkpoint_interval"), 5)
         check("parameters.retention_blocks", parameters.get("retention_blocks"), 20)
