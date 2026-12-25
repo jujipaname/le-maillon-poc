@@ -776,13 +776,15 @@ async def test_snapshot_async_captures_on_loop_and_collects_in_worker_thread(
         )
         loop_thread = threading.get_ident()
         capture_threads: list[int] = []
+        capture_prune_flags: list[bool] = []
         collect_threads: list[int] = []
         original_capture = collector._capture_snapshot_context
         original_collect = collector._collect_snapshot
 
-        def tracked_capture():
+        def tracked_capture(*, prune: bool = True):
             capture_threads.append(threading.get_ident())
-            return original_capture()
+            capture_prune_flags.append(prune)
+            return original_capture(prune=prune)
 
         def tracked_collect(context, event=None):
             collect_threads.append(threading.get_ident())
@@ -794,6 +796,7 @@ async def test_snapshot_async_captures_on_loop_and_collects_in_worker_thread(
         assert snapshot.run_id == simulator.run_id
         assert len(capture_threads) >= 2
         assert all(thread == loop_thread for thread in capture_threads)
+        assert capture_prune_flags == [True, False]
         assert len(collect_threads) == 1
         assert collect_threads[0] != loop_thread
 
@@ -1264,6 +1267,147 @@ async def test_revision_increments_only_after_effective_mutations(
         assert state.revision == 5
         assert collector.snapshot().audit["finalized_samples_window"] == 0
         assert state.revision == 5
+
+
+@pytest.mark.asyncio
+async def test_snapshot_async_verification_does_not_prune_from_60_to_61(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        clock = FakeMonotonic()
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=clock,
+            psutil_module=FakePsutil(),
+        )
+        assert collector.record_finalized(
+            run_id,
+            _make_block(1),
+            proposition_ns=0,
+            commit_ns=0,
+            transaction_count=6,
+        )
+        state = collector._states[run_id]
+        assert state.revision == 1
+        clock.advance_ns(60 * 10**9)
+
+        original, started, release = _block_collector_worker(collector)
+        task = asyncio.create_task(collector.snapshot_async())
+        try:
+            await _wait_thread_event(started)
+            # La capture initiale à 60 s inclut encore l'échantillon.
+            assert state.revision == 1
+            assert len(state.finalized_samples) == 1
+            clock.advance_ns(10**9)
+            release.set()
+            snapshot = await asyncio.wait_for(task, 2.0)
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+        # À 61 s, métriques et audit excluent l'échantillon sans le pruner.
+        assert snapshot.metrics["tps"] == 0.0
+        assert snapshot.audit["finalized_samples_total"] == 1
+        assert snapshot.audit["finalized_samples_window"] == 0
+        assert state.revision == 1
+        assert len(state.finalized_samples) == 1
+
+        # Le snapshot initial suivant effectue ce pruning une seule fois.
+        pruned = await collector.snapshot_async()
+        assert pruned.metrics["tps"] == 0.0
+        assert pruned.audit["finalized_samples_total"] == 1
+        assert pruned.audit["finalized_samples_window"] == 0
+        assert state.revision == 2
+        assert state.finalized_samples == []
+        assert (await collector.snapshot_async()).audit == pruned.audit
+        assert state.revision == 2
+
+
+@pytest.mark.asyncio
+async def test_concurrent_snapshot_pruning_rejects_stale_frame_then_retries(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        clock = FakeMonotonic()
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=clock,
+            psutil_module=FakePsutil(),
+        )
+        assert collector.record_finalized(
+            run_id,
+            _make_block(1),
+            proposition_ns=0,
+            commit_ns=0,
+            transaction_count=6,
+        )
+        state = collector._states[run_id]
+        clock.advance_ns(60 * 10**9)
+        hub = TelemetryHub(collector)
+        queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
+        hub._clients.append(
+            SimpleNamespace(queue=queue, sender_task=None, websocket=None)
+        )
+
+        original = collector._collect_snapshot
+        started = threading.Event()
+        release = threading.Event()
+        block_first = True
+
+        def block_first_collect(context, event=None):
+            nonlocal block_first
+            if block_first:
+                block_first = False
+                started.set()
+                assert release.wait(timeout=2.0)
+            return original(context, event)
+
+        collector._collect_snapshot = (  # type: ignore[method-assign]
+            block_first_collect
+        )
+        stale_publish = asyncio.create_task(hub.publish())
+        try:
+            await _wait_thread_event(started)
+            clock.advance_ns(10**9)
+
+            # Le second snapshot prune réellement pendant le worker du premier.
+            second = await asyncio.wait_for(collector.snapshot_async(), 2.0)
+            assert second.audit["finalized_samples_total"] == 1
+            assert second.audit["finalized_samples_window"] == 0
+            assert state.revision == 2
+            assert state.finalized_samples == []
+
+            release.set()
+            with pytest.raises(ConcurrentSnapshotError):
+                await asyncio.wait_for(stale_publish, 2.0)
+            assert queue.empty()
+
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            assert await hub.publish() == 1
+            frame = queue.get_nowait()
+            retried = frame["telemetry"]
+            assert retried["metrics"]["tps"] == second.metrics["tps"] == 0.0
+            assert retried["audit"] == second.audit
+            assert retried["audit"]["finalized_samples_total"] == 1
+            assert retried["audit"]["finalized_samples_window"] == 0
+            assert state.revision == 2
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            if not stale_publish.done():
+                stale_publish.cancel()
+            await asyncio.gather(stale_publish, return_exceptions=True)
+            await hub.close()
 
 
 @pytest.mark.asyncio

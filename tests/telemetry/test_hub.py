@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import time
 import warnings
@@ -1142,6 +1143,67 @@ async def test_hub_external_cancellation_close_waits_effective_worker(
             await hub.close()
 
 
+@pytest.mark.asyncio
+async def test_hub_abandoned_shielded_snapshot_logs_late_exception_without_close(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
+        hub._clients.append(_client_for_queue(queue))
+        started = asyncio.Event()
+        release = asyncio.Event()
+        failure = RuntimeError("échec snapshot shieldé tardif")
+
+        async def failing_snapshot(event=None):
+            started.set()
+            await release.wait()
+            raise failure
+
+        collector.snapshot_async = failing_snapshot  # type: ignore[method-assign]
+        caplog.set_level(logging.WARNING, logger="le_maillon.telemetry.hub")
+        publication_task = asyncio.create_task(hub.publish())
+        snapshot_task: asyncio.Task | None = None
+        try:
+            await asyncio.wait_for(started.wait(), 2.0)
+            assert len(hub._snapshot_tasks) == 1
+            snapshot_task = next(iter(hub._snapshot_tasks))
+            publication_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await publication_task
+
+            # Aucun close() : la tâche interne abandonnée échoue après release.
+            release.set()
+            await _wait_until(
+                lambda: snapshot_task.done()
+                and snapshot_task not in hub._snapshot_tasks
+            )
+            assert not snapshot_task.cancelled()
+            assert hub._snapshot_tasks == set()
+            assert queue.empty()
+            assert any(
+                record.name == "le_maillon.telemetry.hub"
+                and record.levelno == logging.WARNING
+                and str(failure) in record.getMessage()
+                for record in caplog.records
+            )
+        finally:
+            release.set()
+            if snapshot_task is not None:
+                await _wait_until(lambda: snapshot_task.done())
+                if not snapshot_task.cancelled():
+                    # Nettoie aussi le RED historique sans masquer l'assertion
+                    # du warning, effectuée avant cette récupération tardive.
+                    snapshot_task.exception()
+            await asyncio.gather(publication_task, return_exceptions=True)
+
+
 class _FailingEnqueueQueue:
     def __init__(self) -> None:
         self.put_calls = 0
@@ -1169,20 +1231,25 @@ async def test_hub_partial_broadcast_keeps_event_and_dedup_without_rollback(
         hub = TelemetryHub(collector)
         first_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
         failing_queue = _FailingEnqueueQueue()
+        third_queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
         hub._clients.extend(
             [
                 _client_for_queue(first_queue),
                 _client_for_queue(failing_queue),
+                _client_for_queue(third_queue),
             ]
         )
         try:
-            with pytest.raises(BroadcastPartialError):
+            with pytest.raises(BroadcastPartialError) as caught:
                 await hub.emit_event(
                     run_id, "evt-partial", "FRAUD_DETECTED", "partiel"
                 )
 
+            assert caught.value.delivered == 1
+            assert caught.value.total == 3
             assert failing_queue.put_calls == 1
             assert first_queue.qsize() == 1
+            assert third_queue.empty()
             frame = first_queue.get_nowait()
             assert frame["event"]["event_id"] == "evt-partial"
             assert collector.snapshot().metrics["fraud_alerts"] == 1
@@ -1200,5 +1267,6 @@ async def test_hub_partial_broadcast_keeps_event_and_dedup_without_rollback(
             assert await hub.publish_event(retry) is False
             assert first_queue.empty()
             assert failing_queue.put_calls == 1
+            assert third_queue.empty()
         finally:
             await hub.close()

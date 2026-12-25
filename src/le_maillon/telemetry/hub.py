@@ -15,7 +15,12 @@ logger = logging.getLogger(__name__)
 
 
 class BroadcastPartialError(RuntimeError):
-    """Diffusion commencée puis interrompue : aucun retry/rollback automatique."""
+    """Diffusion commencée puis interrompue : aucun retry/rollback automatique.
+
+    ``delivered`` compte les files enfilées sans exception, pas des accusés de
+    réception WebSocket. ``total`` compte tous les clients ciblés dans le tuple
+    au début de ``_broadcast``, y compris ceux non tentés après l'échec.
+    """
 
     def __init__(self, delivered: int, total: int) -> None:
         self.delivered = delivered
@@ -82,6 +87,26 @@ class TelemetryHub:
             except (asyncio.QueueEmpty, asyncio.QueueFull):
                 pass
 
+    def _snapshot_task_done(self, task: asyncio.Task[Any]) -> None:
+        """Retire et consomme le résultat d'une tâche shieldée terminée.
+
+        La récupération de l'exception ne change pas sa propagation aux
+        awaiters existants. Un appelant annulé sans ``close()`` ne laisse ainsi
+        ni exception non consommée ni tâche dans le registre.
+        """
+        self._snapshot_tasks.discard(task)
+        if task.cancelled():
+            return
+        try:
+            exception = task.exception()
+        except asyncio.CancelledError:
+            return
+        if exception is not None:
+            logger.warning(
+                "snapshot télémétrie shieldé terminé en erreur: %s",
+                exception,
+            )
+
     async def _collect_snapshot_async(
         self, event: TelemetryEvent | None = None
     ):
@@ -90,7 +115,7 @@ class TelemetryHub:
             name="le-maillon:telemetry-snapshot",
         )
         self._snapshot_tasks.add(task)
-        task.add_done_callback(self._snapshot_tasks.discard)
+        task.add_done_callback(self._snapshot_task_done)
         # L'annulation de l'appelant ne tue ni le thread ni la vérification de
         # contexte : la tâche reste suivie jusqu'à son done callback réel.
         return await asyncio.shield(task)
@@ -115,7 +140,8 @@ class TelemetryHub:
 
         Après le début de cette boucle, une erreur est partielle par définition :
         certains clients ont pu recevoir la trame. ``delivered`` compte les files
-        enfilées, pas des accusés de réception ; aucun retry automatique n'est sûr.
+        enfilées et ``total`` les clients ciblés au départ, pas des accusés de
+        réception ; aucun retry automatique n'est sûr.
         """
         clients = tuple(self._clients)
         delivered = 0

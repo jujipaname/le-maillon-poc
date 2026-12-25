@@ -653,8 +653,14 @@ class TelemetryCollector:
                 ),
             )
 
-    def _capture_snapshot_context(self) -> _SnapshotContext:
-        """Capture sur la boucle un contexte immuable pour le worker."""
+    def _capture_snapshot_context(
+        self, *, prune: bool = True
+    ) -> _SnapshotContext:
+        """Capture un contexte immuable, avec pruning initial optionnel.
+
+        La recapture de vérification utilise ``prune=False`` : comparer le
+        contexte ne doit jamais muter les échantillons ni leur révision.
+        """
         run_id = self._verify_current_run()
         run_root = self.simulator.run_root
         if run_root is None:
@@ -704,9 +710,10 @@ class TelemetryCollector:
         ledger_snapshot = self.simulator.ledger_for(
             node_captures[0].node_id
         ).snapshot()
-        # Le pruning interne précède la capture : sa révision est incluse dans
-        # le contexte et ne provoque pas de faux self-ConcurrentSnapshotError.
-        self._prune_finalized_samples(run_id)
+        # Seul le pruning initial précède la capture : sa révision est incluse
+        # dans le contexte. La vérification ne rejoue jamais cette mutation.
+        if prune:
+            self._prune_finalized_samples(run_id)
         telemetry = self._capture_telemetry_state(run_id)
         tracked = tuple(tracked_paths)
         return _SnapshotContext(
@@ -883,7 +890,7 @@ class TelemetryCollector:
         after_stamps: tuple[_FileStamp, ...],
     ) -> None:
         try:
-            latest = self._capture_snapshot_context()
+            latest = self._capture_snapshot_context(prune=False)
         except Exception as exc:
             raise ConcurrentSnapshotError(
                 "contexte simulateur modifié pendant le snapshot"
