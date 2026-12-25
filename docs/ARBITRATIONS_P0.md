@@ -16,7 +16,7 @@ Ce registre consolide les décisions et leurs preuves. Il ne transforme pas une 
 | Task 15 | **green**, closed | Noms publics exacts et attaques refusées sans mutation des données valides. Commit `01386ebe974574bc67939d55f2ee2581362dd0db`. |
 | Task 16 | **green**, closed | Partition 2+2, quorum et archive validés ; restriction au run frais documentée comme réserve non bloquante. Commit `d04f1e1e51840c2905e11409eaaaa4a5846a4e21`. |
 | Task 17 | **green**, closed | Cinq KO historiques puis revue de clôture **SPEC OK / QUALITY OK / Ready Yes** ; Task 17 Done dans Plane. Le OK final réinitialise les compteurs consécutifs, pas le total historique de cinq KO. |
-| Task 18 | **watch**, deux KO consécutifs | Le correctif A1 est implémenté dans `5a8f245e696e618ce80c9d191ef85428432a88d8`. **Sa revue indépendante est encore à venir : aucun verdict OK ou KO n’est inventé pour elle.** |
+| Task 18 | **watch**, trois KO consécutifs sous levée scopée | L’historique des trois KO est préservé. Seule `pause_consecutive_kos` est levée pour `task-18-lifecycle-shutdown-singleflight` ; `watch_consecutive_kos` et la portée restent visibles. Tout nouveau `record_cycle` expire la levée et un nouveau KO rétablit la pause. |
 
 ## Règles durables
 
@@ -82,7 +82,7 @@ Commit initial : `11eb252d965de12c83172da96142fcbd42f9c72e`.
 
 Les rapports de chaque cycle sont référencés dans le JSON. Les limites acceptées sont dans `docs/TELEMETRY_LIMITS.md` ; la clôture est prouvée par `.superpowers/sdd/PLAN_P0/task-17-closure-review-report.md`.
 
-### Task 18 — trois KO, pause sur le cycle de vie A1
+### Task 18 — trois KO, levée scopée sur le cycle de vie A1
 
 Commit initial : `31deb92bc08fa2669ba66e6b71eaebbfdb381b9e`.
 
@@ -90,11 +90,11 @@ Commit initial : `31deb92bc08fa2669ba66e6b71eaebbfdb381b9e`.
 |---|---|---|---|
 | Revue initiale | KO, **7 Important + 4 Minor** | **A complète avec fault injection**. | `f2fe9362dd94cff58a5be5ceb775c567a4d92deb`, `ad466ff6e7e4df58f5210d132aa01be9171df3f6` |
 | Contre-revue A/B | KO, seulement **A1 restant** | **A1 ciblé** sur `_archived_heights`, `ready` à la création, atomicité et `wait_for_flush`, avec test du vrai chemin sans appel archive manuel tardif. | `5a8f245e696e618ce80c9d191ef85428432a88d8` |
-| Contre-revue A1 | KO, **2 Important** | **PAUSE détecteur** : deadlock de shutdown pendant un retry et annulation propagée aux tâches single-flight. Arbitrage explicite de Flo requis avant tout correctif. | Aucun correctif post-revue |
+| Contre-revue A1 | KO, **2 Important** | **PAUSE historique**, puis levée scopée autorisée par Flo pour le troisième chantier A : deadlock de shutdown pendant un retry et annulation propagée aux tâches single-flight. | Levée scopée puis correctif local du cycle de vie, sans push |
 
 La cause racine du second cycle reçoit l’ID `task-18-delayed-finalization-events-lost-or-after-completion`. Elle est distincte de `task-18-finalization-transient-measurement-lost` du premier cycle : réutiliser le même ID pour ces défauts différents créerait un faux doublon et une pause indue. Le troisième cycle utilise les IDs précis `task-18-shutdown-deadlock-active-finalization-retry` et `task-18-waiter-cancellation-propagates-to-shared-singleflight`.
 
-**État actuel : paused à trois KO consécutifs.** Pour le troisième chantier A de Task 18 uniquement, Flo a demandé `opencode-go/claude-haiku-5-5#max` ; le preflight du 2026-12-25T17:59:48Z est bloqué par la limite hebdomadaire OpenCode Go (`GoUsageLimitError`, reset annoncé dans 2 j 6 h, `retryAfterMs=194439000`). Aucun code n’a été modifié et la pause demeure. Mistral 5 Flash reste le modèle demandé pour la suite. Preuves : `.superpowers/sdd/PLAN_P0/task-18-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md` et `.superpowers/sdd/PLAN_P0/task-18-report.md`. Les tests GREEN du job A1 ne constituent pas sa revue indépendante.
+**État actuel : watch à trois KO consécutifs sous levée scopée.** Pour le troisième chantier A de Task 18 uniquement, Flo a autorisé la levée `task-18-lifecycle-shutdown-singleflight` avec `mammouth/mistral-5-flash#max` et `--thinking`. Le preflight réel a réussi dans la session `ses_d518e7660ffeYheezc4Cs1sRTc`. Haiku Mammouth est configuré en repli mais reste inutilisé tant que Mistral fonctionne ; OpenCode Go et Gemma 4 ne sont pas utilisés. La levée ne supprime que `pause_consecutive_kos`, conserve les trois KO et les autres pauses, et affiche `pause_lift:task-18-lifecycle-shutdown-singleflight` ainsi que `watch_consecutive_kos`. Elle expire à la prochaine revue ou à tout nouveau `record_cycle` (`active=false`, `expiry_reason="new_cycle_recorded"`) ; un nouveau KO rétablit donc la pause, tandis qu’un OK avec `--close` peut rendre green si aucun autre seuil n’est atteint. Preuves : `.superpowers/sdd/PLAN_P0/task-18-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-review-report.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md`, `.superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md` et `.superpowers/sdd/PLAN_P0/task-18-report.md`. Les tests GREEN du job A1 ne constituent pas sa revue indépendante.
 
 ## Politique de détection de boucles
 
@@ -142,7 +142,21 @@ Un verdict **OK** réinitialise les KO consécutifs et les échecs provider cons
 
 Les options `--finding`, `--commit` et `--report` sont répétables. Un KO exige au moins un `--finding`. `--close` est accepté **uniquement avec OK explicite** ; un OK sans `--close` ne fait pas passer une tâche en_progress à closed, et un KO la laisse ou la remet en_progress.
 
-`record` ajoute un cycle horodaté UTC, préserve les autres tâches et affiche le résultat JSON. Il retourne **2 si le nouvel état est paused**, sinon 0. `--immediate-pause RAISON` est répétable pour consigner un arrêt immédiat qui ne doit pas être déduit des compteurs.
+`record` ajoute un cycle horodaté UTC, préserve les autres tâches et affiche le résultat JSON. Il retourne **2 si le nouvel état est paused**, sinon 0. `--immediate-pause RAISON` est répétable pour consigner un arrêt immédiat qui ne doit pas être déduit des compteurs. Tout `record` expire aussi une levée active de la tâche concernée : `active=false`, `expired_at` UTC et `expiry_reason="new_cycle_recorded"`.
+
+### Lever explicitement une pause de KO consécutifs
+
+```bash
+.venv/bin/python scripts/p0_loops.py lift-pause \
+  --register docs/arbitrations-p0.json \
+  --task task-18 \
+  --scope task-18-lifecycle-shutdown-singleflight \
+  --decision "Autorisation explicite, limitée à ce chantier et expirant à la prochaine revue" \
+  --model mammouth/mistral-5-flash#max \
+  --preflight-session ses_d518e7660ffeYheezc4Cs1sRTc
+```
+
+`lift-pause` valide le registre et les arguments, puis écrit atomiquement `tasks.<id>.pause_lift` avec `recorded_at` UTC, `scope`, `decision`, `active=true` et les métadonnées facultatives `model`/`preflight_session`. Il ne modifie ni les cycles ni les autres tâches et retourne l’évaluation réelle. Seule `pause_consecutive_kos` est levée ; `pause_total_cycles`, `pause_same_finding_after_fix`, `pause_consecutive_provider_failures` et `immediate_pause:*` restent inchangés. La raison `pause_lift:<scope>` rend la portée visible. Une commande ou un JSON invalide est refusé sans écriture.
 
 L’écriture est précédée de la validation complète du JSON. Elle utilise un fichier temporaire dans le même répertoire, `flush`/`fsync`, puis `os.replace`. Un JSON malformé ou structurellement invalide est refusé **sans écraser le fichier** ; un échec de remplacement conserve l’original et nettoie le temporaire.
 

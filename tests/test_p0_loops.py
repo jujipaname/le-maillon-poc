@@ -64,6 +64,17 @@ def make_register() -> dict:
     }
 
 
+def make_pause_lift(*, active: bool = True) -> dict:
+    return {
+        "recorded_at": "2026-12-25T12:00:00Z",
+        "scope": "task-18-test-lift",
+        "decision": "Autorisation explicite pour ce correctif uniquement",
+        "active": active,
+        "model": "mammouth/mistral-5-flash#max",
+        "preflight_session": "session-de-test",
+    }
+
+
 def write_register(path: Path, register: dict) -> None:
     path.write_text(json.dumps(register, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -75,6 +86,7 @@ def run_cli(*args: object) -> subprocess.CompletedProcess[str]:
         text=True,
         capture_output=True,
         check=False,
+        timeout=5,
     )
 
 
@@ -141,8 +153,18 @@ def test_delivered_register_is_consistent_and_task_17_green() -> None:
     assert task_18["total_kos"] >= 2
     assert 0 <= task_18["consecutive_kos"] <= task_18["total_kos"]
     if task_18["consecutive_kos"] >= 3:
-        assert task_18["state"] == "paused"
-        assert "pause_consecutive_kos" in task_18["reasons"]
+        delivered = json.loads(
+            (ROOT / "docs" / "arbitrations-p0.json").read_text(encoding="utf-8")
+        )
+        pause_lift = delivered["tasks"]["task-18"].get("pause_lift", {})
+        if pause_lift.get("active") is True:
+            assert task_18["state"] == "watch"
+            assert "pause_consecutive_kos" not in task_18["reasons"]
+            assert f"pause_lift:{pause_lift['scope']}" in task_18["reasons"]
+            assert "watch_consecutive_kos" in task_18["reasons"]
+        else:
+            assert task_18["state"] == "paused"
+            assert "pause_consecutive_kos" in task_18["reasons"]
     assert by_task["task-17"]["state"] == "green"
     assert by_task["task-17"]["consecutive_kos"] == 0
     assert by_task["task-17"]["total_kos"] == 5
@@ -475,3 +497,300 @@ def test_invalid_json_is_refused_without_overwrite(tmp_path: Path, malformed: bo
     assert "error" in json.loads(result.stderr)
     assert path.read_bytes() == original
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def three_kos_with_lift() -> dict:
+    register = make_register()
+    register["tasks"]["task-18"]["cycles"] = [
+        make_cycle("KO", findings=(f"root-cause-{index}",))
+        for index in range(3)
+    ]
+    register["tasks"]["task-18"]["pause_lift"] = make_pause_lift()
+    return register
+
+
+def test_active_pause_lift_watch_at_three_kos_with_visible_scope(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "register.json"
+    write_register(path, three_kos_with_lift())
+
+    result, rows = run_check(path, "task-18")
+
+    assert result.returncode == 0, result.stderr
+    row = rows[0]
+    assert row["state"] == "watch"
+    assert row["consecutive_kos"] == 3
+    assert row["total_kos"] == 3
+    assert "pause_consecutive_kos" not in row["reasons"]
+    assert "pause_lift:task-18-test-lift" in row["reasons"]
+    assert "watch_consecutive_kos" in row["reasons"]
+
+
+def test_pause_lift_preserves_total_recurring_and_immediate_pauses(
+    tmp_path: Path,
+) -> None:
+    register = make_register()
+    register["tasks"]["task-18"]["cycles"] = [
+        make_cycle(
+            "KO",
+            findings=("recurrent-root-cause",),
+            immediate_pause_reasons=("gate",) if index == 5 else (),
+        )
+        for index in range(6)
+    ]
+    register["tasks"]["task-18"]["pause_lift"] = make_pause_lift()
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    result, rows = run_check(path, "task-18")
+
+    assert result.returncode == 2
+    row = rows[0]
+    assert row["state"] == "paused"
+    assert "pause_consecutive_kos" not in row["reasons"]
+    assert "pause_total_cycles" in row["reasons"]
+    assert "pause_same_finding_after_fix" in row["reasons"]
+    assert "immediate_pause:gate" in row["reasons"]
+    assert "pause_lift:task-18-test-lift" in row["reasons"]
+
+
+def test_pause_lift_preserves_consecutive_provider_failures(tmp_path: Path) -> None:
+    register = make_register()
+    register["tasks"]["task-18"]["cycles"] = [
+        make_cycle("BLOCKED", decision="Provider indisponible")
+        for _ in range(3)
+    ]
+    register["tasks"]["task-18"]["pause_lift"] = make_pause_lift()
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    result, rows = run_check(path, "task-18")
+
+    assert result.returncode == 2
+    assert rows[0]["state"] == "paused"
+    assert "pause_consecutive_provider_failures" in rows[0]["reasons"]
+    assert "pause_consecutive_kos" not in rows[0]["reasons"]
+
+
+def test_new_ko_expires_lift_and_restores_consecutive_pause(tmp_path: Path) -> None:
+    path = tmp_path / "register.json"
+    write_register(path, three_kos_with_lift())
+
+    result = run_cli(
+        "record",
+        "--register",
+        path,
+        "--task",
+        "task-18",
+        "--verdict",
+        "KO",
+        "--finding",
+        "root-cause-after-lift",
+        "--decision",
+        "Nouveau KO après la levée",
+    )
+
+    assert result.returncode == 2, result.stderr
+    outcome = json.loads(result.stdout)
+    assert outcome["state"] == "paused"
+    assert "pause_consecutive_kos" in outcome["reasons"]
+    assert "pause_lift:task-18-test-lift" not in outcome["reasons"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    lift = saved["tasks"]["task-18"]["pause_lift"]
+    assert lift["active"] is False
+    assert lift["expired_at"].endswith("Z")
+    assert lift["expiry_reason"] == "new_cycle_recorded"
+    assert len(saved["tasks"]["task-18"]["cycles"]) == 4
+
+
+def test_ok_close_expires_lift_and_can_be_green(tmp_path: Path) -> None:
+    path = tmp_path / "register.json"
+    write_register(path, three_kos_with_lift())
+
+    result = run_cli(
+        "record",
+        "--register",
+        path,
+        "--task",
+        "task-18",
+        "--verdict",
+        "OK",
+        "--decision",
+        "Revue OK avec clôture explicite",
+        "--close",
+    )
+
+    assert result.returncode == 0, result.stderr
+    outcome = json.loads(result.stdout)
+    assert outcome["state"] == "green"
+    assert outcome["consecutive_kos"] == 0
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    task = saved["tasks"]["task-18"]
+    assert task["status"] == "closed"
+    assert task["pause_lift"]["active"] is False
+    assert task["pause_lift"]["expiry_reason"] == "new_cycle_recorded"
+    assert task["pause_lift"]["expired_at"].endswith("Z")
+
+
+def test_lift_pause_is_atomic_and_preserves_other_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register = make_register()
+    register["tasks"]["task-17"] = {
+        "status": "closed",
+        "cycles": [make_cycle("OK", decision="Task 17 close", close=True)],
+    }
+    register["tasks"]["task-18"]["cycles"] = [
+        make_cycle("KO", findings=(f"root-cause-{index}",))
+        for index in range(3)
+    ]
+    path = tmp_path / "register.json"
+    write_register(path, register)
+    other_task_before = json.loads(json.dumps(register["tasks"]["task-17"]))
+    cycles_before = json.loads(json.dumps(register["tasks"]["task-18"]["cycles"]))
+    replace_calls: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def checked_replace(source: object, destination: object) -> None:
+        replace_calls.append((Path(source), Path(destination)))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(p0_loops.os, "replace", checked_replace)
+
+    outcome = p0_loops.lift_pause(
+        path,
+        "task-18",
+        scope="scope-atomic",
+        decision="Levée atomique consignée",
+        model="mammouth/mistral-5-flash#max",
+        preflight_session="session-atomique",
+    )
+
+    assert outcome["state"] == "watch"
+    assert "pause_lift:scope-atomic" in outcome["reasons"]
+    assert len(replace_calls) == 1
+    source, destination = replace_calls[0]
+    assert source.parent == path.parent
+    assert source != path
+    assert destination == path
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["tasks"]["task-17"] == other_task_before
+    assert saved["tasks"]["task-18"]["cycles"] == cycles_before
+    lift = saved["tasks"]["task-18"]["pause_lift"]
+    assert lift == {
+        "recorded_at": saved["updated_at"],
+        "scope": "scope-atomic",
+        "decision": "Levée atomique consignée",
+        "active": True,
+        "model": "mammouth/mistral-5-flash#max",
+        "preflight_session": "session-atomique",
+    }
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+@pytest.mark.parametrize("malformed", [True, False])
+def test_lift_pause_invalid_json_is_refused_without_overwrite(
+    tmp_path: Path, malformed: bool
+) -> None:
+    path = tmp_path / "register.json"
+    if malformed:
+        original = b'{"schema_version": 1, "tasks":'
+    else:
+        invalid = make_register()
+        del invalid["loop_policy"]
+        original = (json.dumps(invalid) + "\n").encode()
+    path.write_bytes(original)
+
+    result = run_cli(
+        "lift-pause",
+        "--register",
+        path,
+        "--task",
+        "task-18",
+        "--scope",
+        "scope-invalide",
+        "--decision",
+        "Ne doit pas être écrit",
+    )
+
+    assert result.returncode == 1
+    assert "error" in json.loads(result.stderr)
+    assert "invalid choice" not in result.stderr
+    assert path.read_bytes() == original
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_lift_pause_rejects_invalid_commands_without_writing(tmp_path: Path) -> None:
+    path = tmp_path / "register.json"
+    write_register(path, make_register())
+    before = path.read_bytes()
+    commands = [
+        (
+            "lift-pause",
+            "--register",
+            path,
+            "--task",
+            "task-18",
+            "--scope",
+            "scope-sans-decision",
+        ),
+        (
+            "lift-pause",
+            "--register",
+            path,
+            "--task",
+            "task-absente",
+            "--scope",
+            "scope",
+            "--decision",
+            "decision",
+        ),
+        (
+            "lift-pause",
+            "--register",
+            path,
+            "--task",
+            "task-18",
+            "--scope",
+            " ",
+            "--decision",
+            "decision",
+        ),
+    ]
+
+    for command in commands:
+        result = run_cli(*command)
+        assert result.returncode == 1
+        assert "error" in json.loads(result.stderr)
+        assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("recorded_at", "2026-12-25 12:00:00"),
+        ("scope", ""),
+        ("decision", " "),
+        ("active", "true"),
+        ("model", ""),
+        ("preflight_session", " "),
+    ],
+)
+def test_pause_lift_schema_rejects_invalid_fields(field: str, value: object) -> None:
+    register = three_kos_with_lift()
+    register["tasks"]["task-18"]["pause_lift"][field] = value
+
+    with pytest.raises(p0_loops.RegisterError):
+        p0_loops.validate_register(register)
+
+
+def test_pause_lift_schema_validates_expiration_fields() -> None:
+    register = three_kos_with_lift()
+    lift = register["tasks"]["task-18"]["pause_lift"]
+    lift["active"] = False
+    lift["expired_at"] = "invalide"
+    lift["expiry_reason"] = "new_cycle_recorded"
+
+    with pytest.raises(p0_loops.RegisterError):
+        p0_loops.validate_register(register)

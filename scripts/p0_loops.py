@@ -41,6 +41,12 @@ CYCLE_FIELDS = (
     "commits",
     "reports",
 )
+PAUSE_LIFT_FIELDS = (
+    "recorded_at",
+    "scope",
+    "decision",
+    "active",
+)
 
 
 class RegisterError(ValueError):
@@ -82,6 +88,33 @@ def _validate_timestamp(value: Any, field: str) -> None:
         raise RegisterError(f"{field} est un horodatage UTC invalide") from error
     if parsed.tzinfo != timezone.utc:
         raise RegisterError(f"{field} doit être un horodatage UTC")
+
+
+def _validate_non_empty_string(value: Any, field: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise RegisterError(f"{field} doit être une chaîne non vide")
+
+
+def _validate_pause_lift(pause_lift: Any, field: str) -> None:
+    lift = _require_mapping(pause_lift, field)
+    missing = [name for name in PAUSE_LIFT_FIELDS if name not in lift]
+    if missing:
+        raise RegisterError(f"{field} manque les champs requis: {', '.join(missing)}")
+    _validate_timestamp(lift["recorded_at"], f"{field}.recorded_at")
+    _validate_non_empty_string(lift["scope"], f"{field}.scope")
+    _validate_non_empty_string(lift["decision"], f"{field}.decision")
+    if type(lift["active"]) is not bool:
+        raise RegisterError(f"{field}.active doit être un booléen")
+    for name in ("model", "preflight_session"):
+        if name in lift:
+            _validate_non_empty_string(lift[name], f"{field}.{name}")
+    has_expired_at = "expired_at" in lift
+    has_expiry_reason = "expiry_reason" in lift
+    if has_expired_at != has_expiry_reason:
+        raise RegisterError(f"{field} exige expired_at et expiry_reason ensemble")
+    if has_expired_at:
+        _validate_timestamp(lift["expired_at"], f"{field}.expired_at")
+        _validate_non_empty_string(lift["expiry_reason"], f"{field}.expiry_reason")
 
 
 def _validate_cycle(cycle: Any, field: str) -> None:
@@ -142,6 +175,8 @@ def validate_register(register: Any) -> None:
         cycles = _require_list(task_map["cycles"], f"{field}.cycles")
         for index, cycle in enumerate(cycles):
             _validate_cycle(cycle, f"{field}.cycles[{index}]")
+        if "pause_lift" in task_map:
+            _validate_pause_lift(task_map["pause_lift"], f"{field}.pause_lift")
         if task_map["status"] == "closed" and (
             not cycles or cycles[-1]["verdict"] != "OK"
         ):
@@ -249,7 +284,14 @@ def evaluate_task(task_id: str, task: dict[str, Any], policy: dict[str, Any]) ->
         for reason in cycles[-1].get("immediate_pause_reasons", []):
             reasons.append(f"immediate_pause:{reason}")
 
+    pause_lift = task.get("pause_lift")
+    lift_active = pause_lift is not None and pause_lift["active"]
+    if lift_active and "pause_consecutive_kos" in reasons:
+        reasons.remove("pause_consecutive_kos")
+    # La portée est informative : elle ne doit jamais créer une pause à elle seule.
     paused = bool(reasons)
+    if lift_active:
+        reasons.append(f"pause_lift:{pause_lift['scope']}")
     if paused:
         state = "paused"
     elif task["status"] == "closed":
@@ -347,6 +389,11 @@ def record_cycle(
         task_id, {"status": "in_progress", "cycles": []}
     )
     timestamp = utc_now()
+    pause_lift = task.get("pause_lift")
+    if pause_lift is not None and pause_lift["active"]:
+        pause_lift["active"] = False
+        pause_lift["expired_at"] = timestamp
+        pause_lift["expiry_reason"] = "new_cycle_recorded"
     cycle: dict[str, Any] = {
         "recorded_at": timestamp,
         "verdict": verdict,
@@ -373,6 +420,51 @@ def record_cycle(
     return outcome
 
 
+def lift_pause(
+    path: str | os.PathLike[str],
+    task_id: str,
+    *,
+    scope: str,
+    decision: str,
+    model: str | None = None,
+    preflight_session: str | None = None,
+) -> dict[str, Any]:
+    """Active une levée scopée sans modifier les cycles ni les autres tâches."""
+    _validate_non_empty_string(task_id, "task")
+    _validate_non_empty_string(scope, "scope")
+    _validate_non_empty_string(decision, "decision")
+    if model is not None:
+        _validate_non_empty_string(model, "model")
+    if preflight_session is not None:
+        _validate_non_empty_string(preflight_session, "preflight_session")
+
+    register_path = Path(path)
+    register = load_register(register_path)
+    if task_id not in register["tasks"]:
+        raise RegisterError(f"tâche absente du registre: {task_id}")
+    task = register["tasks"][task_id]
+    timestamp = utc_now()
+    pause_lift: dict[str, Any] = {
+        "recorded_at": timestamp,
+        "scope": scope,
+        "decision": decision,
+        "active": True,
+    }
+    if model is not None:
+        pause_lift["model"] = model
+    if preflight_session is not None:
+        pause_lift["preflight_session"] = preflight_session
+    task["pause_lift"] = pause_lift
+    register["updated_at"] = timestamp
+
+    _atomic_write_json(register_path, register)
+    outcome = evaluate_task(task_id, task, register["loop_policy"])
+    outcome.update(
+        {"lifted": True, "updated_at": timestamp, "pause_lift": pause_lift}
+    )
+    return outcome
+
+
 def build_parser() -> JsonArgumentParser:
     parser = JsonArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -391,6 +483,16 @@ def build_parser() -> JsonArgumentParser:
     record.add_argument("--report", action="append", default=[])
     record.add_argument("--close", action="store_true")
     record.add_argument("--immediate-pause", action="append", default=[])
+
+    lift = subparsers.add_parser(
+        "lift-pause", help="lève uniquement la pause des KO consécutifs"
+    )
+    lift.add_argument("--register", required=True)
+    lift.add_argument("--task", required=True)
+    lift.add_argument("--scope", required=True)
+    lift.add_argument("--decision", required=True)
+    lift.add_argument("--model")
+    lift.add_argument("--preflight-session")
     return parser
 
 
@@ -410,17 +512,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _print_json(outcome)
             return 2 if any(outcome["state"] == "paused" for outcome in outcomes) else 0
 
-        outcome = record_cycle(
-            args.register,
-            args.task,
-            args.verdict,
-            findings=args.finding,
-            decision=args.decision,
-            commits=args.commit,
-            reports=args.report,
-            close=args.close,
-            immediate_pause_reasons=args.immediate_pause,
-        )
+        if args.command == "lift-pause":
+            outcome = lift_pause(
+                args.register,
+                args.task,
+                scope=args.scope,
+                decision=args.decision,
+                model=args.model,
+                preflight_session=args.preflight_session,
+            )
+        else:
+            outcome = record_cycle(
+                args.register,
+                args.task,
+                args.verdict,
+                findings=args.finding,
+                decision=args.decision,
+                commits=args.commit,
+                reports=args.report,
+                close=args.close,
+                immediate_pause_reasons=args.immediate_pause,
+            )
         _print_json(outcome)
         return 2 if outcome["state"] == "paused" else 0
     except (RegisterError, OSError) as error:
