@@ -99,6 +99,12 @@ def run_check(path: Path, task: str | None = None) -> tuple[subprocess.Completed
     return result, rows
 
 
+def pending_reasons(row: dict) -> list[str]:
+    return [
+        reason for reason in row["reasons"] if reason.startswith("review_pending:")
+    ]
+
+
 def test_watch_at_two_consecutive_kos_with_distinct_root_causes(tmp_path: Path) -> None:
     register = make_register()
     register["tasks"]["task-18"]["cycles"] = [
@@ -170,6 +176,48 @@ def test_delivered_register_is_consistent_and_task_17_green() -> None:
     assert by_task["task-17"]["total_kos"] == 5
     assert by_task["task-13"]["state"] == "open"
     assert "review_blocked:ExceededBudget" in by_task["task-13"]["reasons"]
+
+
+def test_delivered_task_18_pending_uses_all_latest_lifecycle_findings() -> None:
+    result, rows = run_check(ROOT / "docs" / "arbitrations-p0.json", "task-18")
+
+    print(result.stdout, end="")
+    print(f"CHECK_EXIT={result.returncode}")
+    assert result.returncode == 0, result.stderr
+    assert len(rows) == 1
+    assert pending_reasons(rows[0]) == [
+        "review_pending:task-18-shutdown-deadlock-active-finalization-retry",
+        "review_pending:task-18-waiter-cancellation-propagates-to-shared-singleflight",
+    ]
+    assert (
+        "review_pending:task-18-delayed-finalization-events-lost-or-after-completion"
+        not in rows[0]["reasons"]
+    )
+
+
+def test_manual_review_states_without_cycles_remain_visible(tmp_path: Path) -> None:
+    register = make_register()
+    register["tasks"]["task-17"] = {
+        "status": "open",
+        "cycles": [],
+        "review": {"state": "blocked", "reason": "ExceededBudget"},
+    }
+    register["tasks"]["task-18"] = {
+        "status": "open",
+        "cycles": [],
+        "review": {"state": "pending", "finding_id": "manual-finding"},
+    }
+    path = tmp_path / "register.json"
+    write_register(path, register)
+
+    result, rows = run_check(path)
+
+    assert result.returncode == 0, result.stderr
+    by_task = {row["task"]: row for row in rows}
+    assert by_task["task-17"]["state"] == "open"
+    assert "review_blocked:ExceededBudget" in by_task["task-17"]["reasons"]
+    assert by_task["task-18"]["state"] == "open"
+    assert pending_reasons(by_task["task-18"]) == ["review_pending:manual-finding"]
 
 
 def test_third_consecutive_ko_pauses_and_check_exits_2(tmp_path: Path) -> None:
@@ -587,6 +635,8 @@ def test_new_ko_expires_lift_and_restores_consecutive_pause(tmp_path: Path) -> N
         "KO",
         "--finding",
         "root-cause-after-lift",
+        "--finding",
+        "second-root-cause-after-lift",
         "--decision",
         "Nouveau KO après la levée",
     )
@@ -596,6 +646,10 @@ def test_new_ko_expires_lift_and_restores_consecutive_pause(tmp_path: Path) -> N
     assert outcome["state"] == "paused"
     assert "pause_consecutive_kos" in outcome["reasons"]
     assert "pause_lift:task-18-test-lift" not in outcome["reasons"]
+    assert pending_reasons(outcome) == [
+        "review_pending:root-cause-after-lift",
+        "review_pending:second-root-cause-after-lift",
+    ]
     saved = json.loads(path.read_text(encoding="utf-8"))
     lift = saved["tasks"]["task-18"]["pause_lift"]
     assert lift["active"] is False
@@ -631,6 +685,57 @@ def test_ok_close_expires_lift_and_can_be_green(tmp_path: Path) -> None:
     assert task["pause_lift"]["active"] is False
     assert task["pause_lift"]["expiry_reason"] == "new_cycle_recorded"
     assert task["pause_lift"]["expired_at"].endswith("Z")
+
+
+def test_ok_close_on_delivered_copy_clears_pending_and_preserves_history(
+    tmp_path: Path,
+) -> None:
+    source = ROOT / "docs" / "arbitrations-p0.json"
+    path = tmp_path / "register.json"
+    path.write_bytes(source.read_bytes())
+    before = json.loads(source.read_text(encoding="utf-8"))
+
+    result = run_cli(
+        "record",
+        "--register",
+        path,
+        "--task",
+        "task-18",
+        "--verdict",
+        "OK",
+        "--decision",
+        "Revue OK avec clôture explicite sur copie",
+        "--close",
+    )
+
+    print(result.stdout, end="")
+    print(f"SIMULATION_EXIT={result.returncode}")
+    assert result.returncode == 0, result.stderr
+    outcome = json.loads(result.stdout)
+    assert outcome["state"] == "green"
+    assert outcome["consecutive_kos"] == 0
+    assert outcome["total_kos"] == sum(
+        cycle["verdict"] == "KO" for cycle in before["tasks"]["task-18"]["cycles"]
+    )
+    assert pending_reasons(outcome) == []
+
+    checked, rows = run_check(path, "task-18")
+    assert checked.returncode == 0, checked.stderr
+    assert rows[0]["state"] == "green"
+    assert pending_reasons(rows[0]) == []
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    task = saved["tasks"]["task-18"]
+    assert task["status"] == "closed"
+    assert task["pause_lift"]["active"] is False
+    assert task["pause_lift"]["expiry_reason"] == "new_cycle_recorded"
+    assert task["pause_lift"]["expired_at"].endswith("Z")
+    assert task["cycles"][:-1] == before["tasks"]["task-18"]["cycles"]
+    assert len(task["cycles"]) == len(before["tasks"]["task-18"]["cycles"]) + 1
+    assert saved["loop_policy"] == before["loop_policy"]
+    for task_id, other_task in before["tasks"].items():
+        if task_id != "task-18":
+            assert saved["tasks"][task_id] == other_task
 
 
 def test_lift_pause_is_atomic_and_preserves_other_tasks(

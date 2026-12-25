@@ -308,7 +308,16 @@ def evaluate_task(task_id: str, task: dict[str, Any], policy: dict[str, Any]) ->
     review_state = review.get("state")
     if review_state == "blocked":
         reasons.append(f"review_blocked:{review.get('reason', 'revue')}")
+    if cycles:
+        latest_cycle = cycles[-1]
+        if latest_cycle["verdict"] == "KO" and task["status"] != "closed":
+            # Le pending est une vue du dernier cycle, dans l'ordre de ses findings.
+            reasons.extend(
+                f"review_pending:{finding_id}"
+                for finding_id in latest_cycle["findings"]
+            )
     elif review_state == "pending":
+        # Sans cycle, le pending manuel reste une métadonnée autonome.
         reasons.append(f"review_pending:{review.get('finding_id', 'revue')}")
 
     return {
