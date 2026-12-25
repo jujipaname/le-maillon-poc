@@ -446,7 +446,7 @@
     },
     {
       "id": "task-19-html-contract-option1-v2",
-      "decision": "Flo valide l’option 1 pour Task 19 : nouvel original Downloads/Le maillon (5).html de 206591 octets, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89, avec le miroir interne .superpowers/sdd/PLAN_P0/Le maillon v2.html comme source de copie privilégiée. Le SHA 19cb2205…1987 n’est pas utilisé. Reprise scopée task-19-html-contract-option1-v2 avec mammouth/mistral-5-flash#max et preflight ses_d511db1f3ffei8mnFS4wIi1NQB ; seule la raison exacte immediate_pause:task-19-html-missing-three-p0-scenarios est levée, toutes les autres pauses sont conservées et tout record_cycle expire la levée. Aucun push ou merge."
+      "decision": "Flo valide l’option 1 pour Task 19 : nouvel original Downloads/Le maillon (5).html de 206591 octets, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89, avec le miroir interne .superpowers/sdd/PLAN_P0/Le maillon v2.html comme source de copie privilégiée. Le SHA 19cb2205…1987 n’est pas utilisé comme original ou source ; il est seulement l’empreinte dérivée de la copie après retrait du beacon. Reprise scopée task-19-html-contract-option1-v2 avec mammouth/mistral-5-flash#max et preflight ses_d511db1f3ffei8mnFS4wIi1NQB ; seule la raison exacte immediate_pause:task-19-html-missing-three-p0-scenarios est levée, toutes les autres pauses sont conservées et tout record_cycle expire la levée. Aucun push ou merge."
     }
   ]
 }
