@@ -95,7 +95,7 @@ async def test_lifespan_default_factory_state_and_clean_shutdown(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_lifespan_does_not_reconfigure_injected_simulator(tmp_path):
+async def test_lifespan_owns_injected_simulator_without_reconfiguring_it(tmp_path):
     config = simulator_config()
     simulator = NetworkSimulator(var_root=tmp_path)
     with warnings.catch_warnings():
@@ -107,13 +107,12 @@ async def test_lifespan_does_not_reconfigure_injected_simulator(tmp_path):
         await simulator.configure(config)
         configured_run_id = simulator.run_id
         app = create_app(simulator=simulator)
-        try:
-            async with app.router.lifespan_context(app):
-                assert simulator.run_id == configured_run_id
-                assert app.state.simulator is simulator
-        finally:
-            if not simulator._closed:
-                await simulator.close()
+        async with app.router.lifespan_context(app):
+            assert simulator.run_id == configured_run_id
+            assert app.state.simulator is simulator
+
+    assert simulator._closed is True
+    assert not hasattr(app.state, "owned_simulator")
 
 
 @pytest.mark.asyncio
@@ -500,6 +499,7 @@ async def test_real_pqcrypto_backend_metrics_are_measured_not_facade_zeros(
         emitted = app.state.instrumentation.emitted_events(simulator.run_id)
         types = {event.type for event in emitted}
         assert {"PAYMENT_ACCEPTED", "BLOCK_FINALIZED"} <= types
+        assert "CRYPTO_FALLBACK_ACTIVE" not in types
         if name == "load_test":
             assert "CHECKPOINT_FINALIZED" in types
             assert "PRUNING_COMPLETED" in types
@@ -1220,3 +1220,111 @@ async def test_validation_and_unexpected_errors_have_distinct_statuses(
         assert response.status_code == expected, response.text
         if kind == "unexpected":
             assert "panne inattendue sans marqueur" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_scenario_202_declares_pre_start_telemetry_capture(tmp_path):
+    async with running_api(tmp_path) as (app, client):
+        response = await client.post(
+            "/scenario/first_payment",
+            json=scenario_payload("first_payment"),
+        )
+        assert response.status_code == 202, response.text
+        body = response.json()
+        assert body["telemetry_capture"] == "pre_start"
+        assert body["telemetry"]["scenario"]["active_count"] == 0
+        await wait_for_watcher(app, body["scenario_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+)
+async def test_cors_defaults_cover_8080_and_5173(tmp_path, origin):
+    async with running_api(tmp_path) as (_, client):
+        response = await client.options(
+            "/config",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["access-control-allow-origin"] == origin
+
+
+@pytest.mark.asyncio
+async def test_cors_accepts_explicit_custom_origins_only(tmp_path):
+    custom = "https://panel.invalid"
+    async with running_api(tmp_path, cors_origins=[custom]) as (_, client):
+        response = await client.options(
+            "/config",
+            headers={
+                "Origin": custom,
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["access-control-allow-origin"] == custom
+
+        response = await client.options(
+            "/config",
+            headers={
+                "Origin": "https://example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert response.status_code == 400
+        assert "access-control-allow-origin" not in response.headers
+
+
+@pytest.mark.asyncio
+async def test_simulated_backend_emits_fallback_exactly_once_per_run(tmp_path):
+    async with running_api(tmp_path) as (app, client):
+        simulator = app.state.simulator
+        instrumentation = app.state.instrumentation
+        old_run_id = simulator.run_id
+
+        def fallback_ids(run_id: str) -> list[str]:
+            return [
+                event.event_id
+                for event in instrumentation.emitted_events(run_id)
+                if event.type == "CRYPTO_FALLBACK_ACTIVE"
+            ]
+
+        assert fallback_ids(old_run_id) == [
+            f"{old_run_id}:CRYPTO_FALLBACK_ACTIVE"
+        ]
+        await instrumentation.crypto_backend_changed(
+            old_run_id, simulator.backend
+        )
+        await instrumentation.crypto_backend_changed(
+            old_run_id, simulator.backend
+        )
+        assert fallback_ids(old_run_id) == [
+            f"{old_run_id}:CRYPTO_FALLBACK_ACTIVE"
+        ]
+
+        response = await client.post(
+            "/reset",
+            json={
+                "node_count": 4,
+                "config": config_payload(crypto_backend="simulated"),
+            },
+        )
+        assert response.status_code == 200, response.text
+        new_run_id = simulator.run_id
+        assert new_run_id != old_run_id
+        assert fallback_ids(new_run_id) == [
+            f"{new_run_id}:CRYPTO_FALLBACK_ACTIVE"
+        ]
+        assert fallback_ids(old_run_id) == [
+            f"{old_run_id}:CRYPTO_FALLBACK_ACTIVE"
+        ]
+        assert not instrumentation.errors

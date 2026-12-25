@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import warnings
+from collections.abc import Iterable
 from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from pathlib import Path
@@ -100,13 +101,18 @@ async def running_api(
     config: SimulatorConfig | None = None,
     simulator: Any | None = None,
     raise_app_exceptions: bool = True,
+    cors_origins: Iterable[str] | None = None,
 ) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     if simulator is None and config is None:
         config = simulator_config(backend)
+    app_kwargs: dict[str, Any] = {}
+    if cors_origins is not None:
+        app_kwargs["cors_origins"] = cors_origins
     app = create_app(
         var_root=tmp_path,
         config=config,
         simulator=simulator,
+        **app_kwargs,
     )
     with warnings.catch_warnings():
         _ignore_simulated_warning(backend)

@@ -7,6 +7,7 @@ import logging
 import math
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -37,6 +38,15 @@ from le_maillon.telemetry.models import TelemetryEvent
 logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 12
 _RETRY_BACKOFF_SECONDS = 0.002
+_DEFAULT_CORS_ORIGINS = (
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "null",
+)
 _TERMINAL_EMISSION_STATUSES = frozenset(
     {
         EmissionStatus.PUBLISHED,
@@ -173,6 +183,19 @@ class ApiInstrumentation:
             with self._lock:
                 self.errors.append(exc)
             return False
+
+    async def crypto_backend_changed(
+        self, run_id: str, backend: SignatureBackend
+    ) -> EmissionStatus | None:
+        """Signale une fois le fallback effectif, jamais le mode réel."""
+        if backend.info.mode == "real":
+            return None
+        return await self._emit(
+            run_id,
+            f"{run_id}:CRYPTO_FALLBACK_ACTIVE",
+            "CRYPTO_FALLBACK_ACTIVE",
+            f"Backend crypto non réel actif : {backend.info.name}",
+        )
 
     def finalization_started(self, run_id: str) -> int:
         return time.monotonic_ns()
@@ -932,15 +955,22 @@ def create_app(
     var_root: str | Path = "var",
     config: SimulatorConfig | None = None,
     simulator: NetworkSimulator | None = None,
+    cors_origins: Iterable[str] | None = None,
 ) -> FastAPI:
-    """Crée une application isolée, sans ouvrir de socket réseau."""
+    """Crée une application isolée, sans ouvrir de socket réseau.
+
+    Le lifespan prend possession du cycle de vie du simulateur, y compris
+    lorsqu'il est injecté. ``cors_origins=None`` autorise les variantes
+    localhost/127.0.0.1 des ports 3000, 8080 et 5173 ainsi que ``null`` ; une
+    itérable fournie remplace cette liste par défaut.
+    """
     initial_config = (
         config.model_copy(deep=True)
         if config is not None
         else default_simulator_config()
     )
-    owned_simulator = simulator is None
-    simulator = simulator or NetworkSimulator(var_root=var_root)
+    if simulator is None:
+        simulator = NetworkSimulator(var_root=var_root)
     collector = TelemetryCollector(simulator)
     hub = TelemetryHub(collector)
     instrumentation = ApiInstrumentation(collector, hub)
@@ -957,6 +987,12 @@ def create_app(
             # finalisation, y compris lorsque le backend réel est lent à créer.
             await collector.snapshot_async()
             await hub.start()
+            run_id = simulator.run_id
+            if run_id is None:  # pragma: no cover - guaranteed by configure
+                raise RuntimeError("simulateur non configuré")
+            await instrumentation.crypto_backend_changed(
+                run_id, simulator.backend
+            )
             yield
         finally:
             await instrumentation.aclose()
@@ -981,17 +1017,14 @@ def create_app(
     app.state.waiters = set()
     app.state.waiter_runs = {}
     app.state.initial_config = initial_config
-    app.state.owned_simulator = owned_simulator
     app.state.start_watcher = partial(_start_watcher, app)
     app.state.snapshot_async = partial(snapshot_async, app)
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "null",
-        ],
+        allow_origins=list(
+            _DEFAULT_CORS_ORIGINS if cors_origins is None else cors_origins
+        ),
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["content-type"],

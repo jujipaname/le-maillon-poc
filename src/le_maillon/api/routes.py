@@ -70,6 +70,12 @@ async def _reset_and_wait(app: Any, config: SimulatorConfig) -> None:
     for task in old_waiters:
         app.state.waiters.discard(task)
         app.state.waiter_runs.pop(task, None)
+    run_id = simulator.run_id
+    if run_id is None:  # pragma: no cover - guaranteed by reset
+        raise RuntimeError("simulateur non configuré")
+    await app.state.instrumentation.crypto_backend_changed(
+        run_id, simulator.backend
+    )
 
 
 @router.post("/config")
@@ -149,6 +155,7 @@ async def start_scenario(
             "scenario_id": scenario_id,
             "name": name,
             "status": "running",
+            "telemetry_capture": "pre_start",
             **_telemetry(snapshot),
         }
 
