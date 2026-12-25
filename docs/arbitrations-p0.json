@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T17:18:09Z",
+  "updated_at": "2026-12-25T17:59:48Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -364,6 +364,10 @@
     {
       "id": "task-17-accepted-limits",
       "decision": "Les limites ABA, at-most-once et double log Python 3.14 acceptées par Flo sont versionnées dans docs/TELEMETRY_LIMITS.md et ne sont pas rouvertes implicitement."
+    },
+    {
+      "id": "task-18-third-a-haiku-max-provider-block",
+      "decision": "Pour le troisième chantier A de Task 18 uniquement, Flo demande opencode-go/claude-haiku-5-5#max, puis Mistral 5 Flash pour la suite. Le preflight du 2026-12-25T17:59:48Z est bloqué par GoUsageLimitError hebdomadaire, reset annoncé dans 2 j 6 h et retryAfterMs=194439000. Aucun code modifié ; Task 18 reste paused en attendant l’arbitrage de déblocage de Flo."
     }
   ]
 }
