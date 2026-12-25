@@ -45,6 +45,7 @@ class TelemetryHub:
         self._periodic_task: asyncio.Task[None] | None = None
         self._connection_tasks: set[asyncio.Task[Any]] = set()
         self._sender_tasks: set[asyncio.Task[None]] = set()
+        self._snapshot_tasks: set[asyncio.Task[Any]] = set()
         self._dedup_run_id: str | None = None
         self._published_event_ids: set[tuple[str, str]] = set()
         self._closed = False
@@ -70,10 +71,26 @@ class TelemetryHub:
             except (asyncio.QueueEmpty, asyncio.QueueFull):
                 pass
 
+    async def _collect_snapshot_async(
+        self, event: TelemetryEvent | None = None
+    ):
+        task = asyncio.create_task(
+            self.collector.snapshot_async(event),
+            name="le-maillon:telemetry-snapshot",
+        )
+        self._snapshot_tasks.add(task)
+        task.add_done_callback(self._snapshot_tasks.discard)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            raise
+
     async def _snapshot_frame_async(
         self, event: TelemetryEvent | None = None
     ) -> dict[str, Any]:
-        telemetry = await self.collector.snapshot_async(event)
+        telemetry = await self._collect_snapshot_async(event)
         return {"telemetry": telemetry.to_dict()}
 
     async def publish(self) -> int | bool:
@@ -109,7 +126,7 @@ class TelemetryHub:
             return False
         self._published_event_ids.add(key)
         try:
-            snapshot = await self.collector.snapshot_async(event=event)
+            snapshot = await self._collect_snapshot_async(event)
         except BaseException:
             self._published_event_ids.discard(key)
             raise
@@ -134,13 +151,26 @@ class TelemetryHub:
         type: str,
         message: str,
     ) -> TelemetryEvent | None:
-        """Enregistre puis diffuse un événement, sans doublon ni ancien run."""
+        """Enregistre puis diffuse un événement, sans doublon ni ancien run.
+
+        ``_closed`` est vérifié avant toute mutation du collecteur ; en cas
+        d'échec ou de refus de publication, la réservation d'événement est
+        annulée dans le collecteur avant de propager ou retourner ``None``.
+        """
+        if self._closed:
+            return None
         event = self.collector.record_event(
             run_id, event_id, type, message
         )
         if event is None:
             return None
-        if not await self.publish_event(event):
+        try:
+            published = await self.publish_event(event)
+        except BaseException:
+            self.collector.rollback_event(event.run_id, event.event_id)
+            raise
+        if not published:
+            self.collector.rollback_event(event.run_id, event.event_id)
             return None
         return event
 
@@ -200,6 +230,15 @@ class TelemetryHub:
     async def close(self) -> None:
         """Ferme définitivement le hub et attend toutes ses tâches."""
         self._closed = True
+        current = asyncio.current_task()
+        snapshot_tasks = {
+            task
+            for task in self._snapshot_tasks
+            if task is not None and task is not current
+        }
+        if snapshot_tasks:
+            await asyncio.gather(*snapshot_tasks, return_exceptions=True)
+
         periodic = self._periodic_task
         self._periodic_task = None
         if periodic is not None and not periodic.done():
@@ -213,6 +252,7 @@ class TelemetryHub:
         if periodic is not None:
             tasks.add(periodic)
         tasks.update(self._sender_tasks)
+        tasks.update(self._snapshot_tasks)
         for client in clients:
             if client.sender_task is not None:
                 tasks.add(client.sender_task)
@@ -222,6 +262,7 @@ class TelemetryHub:
         self._clients.clear()
         self._sender_tasks.clear()
         self._connection_tasks.clear()
+        self._snapshot_tasks.clear()
 
     async def _sender_loop(
         self, websocket: Any, client: _ClientState
@@ -247,9 +288,13 @@ class TelemetryHub:
         self._clients.append(client)
         try:
             await websocket.accept()
+            if self._closed:
+                await self._safe_close_socket(websocket)
+                return
             # Snapshot immédiat avant la boucle périodique et les événements.
             frame = await self._snapshot_frame_async()
             if self._closed:
+                await self._safe_close_socket(websocket)
                 return
             await websocket.send_json(frame)
             if self._closed:

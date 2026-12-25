@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import math
+import threading
 import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -27,7 +29,11 @@ from le_maillon.domain.models import (
     BlockProposal,
 )
 from le_maillon.network.simulator import NetworkSimulator
-from le_maillon.telemetry.collector import TelemetryCollector
+from le_maillon.storage.metrics import StorageMetrics
+from le_maillon.telemetry.collector import (
+    ConcurrentSnapshotError,
+    TelemetryCollector,
+)
 from le_maillon.telemetry.models import TelemetryEvent
 from le_maillon.util.clock import SimulatedClock
 from le_maillon.util.ids import compute_transactions_root
@@ -676,6 +682,7 @@ async def test_tps_uses_commit_timestamp_for_backfill_and_pre_start(
         )
         pre_start = restarted.snapshot()
         assert pre_start.metrics["tps"] == 0.0
+        assert pre_start.metrics["block_latency_ms"] == 0.0
         assert pre_start.audit["finalized_samples_pre_start"] == 1
         assert pre_start.audit["finalized_samples_window"] == 0
 
@@ -757,29 +764,37 @@ async def test_last_latency_ignores_out_of_order_commits(
 
 
 @pytest.mark.asyncio
-async def test_snapshot_async_runs_sync_snapshot_in_worker_thread(
+async def test_snapshot_async_captures_on_loop_and_collects_in_worker_thread(
     tmp_path: Path,
 ) -> None:
-    import threading
-
     async with _running_simulator(tmp_path) as (simulator, _backend_used):
         collector = TelemetryCollector(
             simulator,
             monotonic_ns=FakeMonotonic(),
             psutil_module=FakePsutil(),
         )
-        original = collector.snapshot
-        threads: list[int] = []
+        loop_thread = threading.get_ident()
+        capture_threads: list[int] = []
+        collect_threads: list[int] = []
+        original_capture = collector._capture_snapshot_context
+        original_collect = collector._collect_snapshot
 
-        def tracked(event=None):
-            threads.append(threading.get_ident())
-            return original(event)
+        def tracked_capture():
+            capture_threads.append(threading.get_ident())
+            return original_capture()
 
-        collector.snapshot = tracked  # type: ignore[method-assign]
+        def tracked_collect(context, event=None):
+            collect_threads.append(threading.get_ident())
+            return original_collect(context, event)
+
+        collector._capture_snapshot_context = tracked_capture  # type: ignore[method-assign]
+        collector._collect_snapshot = tracked_collect  # type: ignore[method-assign]
         snapshot = await collector.snapshot_async()
         assert snapshot.run_id == simulator.run_id
-        assert len(threads) == 1
-        assert threads[0] != threading.get_ident()
+        assert len(capture_threads) >= 2
+        assert all(thread == loop_thread for thread in capture_threads)
+        assert len(collect_threads) == 1
+        assert collect_threads[0] != loop_thread
 
 
 @pytest.mark.asyncio
@@ -869,3 +884,318 @@ async def test_fraud_alerts_prioritize_scenario_results_over_manual_events(
         # 5 (fraud_alerts prioritaire sur ses 2 fraud_events) + 2 events_only.
         # L'événement manuel n'est pas ajouté en présence de résultats.
         assert snapshot.metrics["fraud_alerts"] == 7
+
+
+async def _wait_thread_event(event: threading.Event, timeout: float = 2.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not event.is_set():
+        if loop.time() >= deadline:
+            raise AssertionError("événement worker non reçu avant le délai")
+        await asyncio.sleep(0.005)
+
+
+def _block_collector_worker(collector: TelemetryCollector):
+    started = threading.Event()
+    release = threading.Event()
+    original = collector._collect_snapshot
+
+    def blocking(context, event=None):
+        started.set()
+        assert release.wait(timeout=2.0)
+        return original(context, event)
+
+    collector._collect_snapshot = blocking  # type: ignore[method-assign]
+    return original, started, release
+
+
+@pytest.mark.asyncio
+async def test_pre_start_commit_never_updates_block_latency(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        clock = FakeMonotonic(start_ns=10 * 10**9)
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=clock,
+            psutil_module=FakePsutil(),
+        )
+        assert collector.record_finalized(
+            run_id,
+            _make_block(1),
+            proposition_ns=1 * 10**9,
+            commit_ns=5 * 10**9,
+            transaction_count=4,
+        )
+        assert collector.record_finalized(
+            run_id,
+            _make_block(2),
+            proposition_ns=2 * 10**9,
+            commit_ns=6 * 10**9,
+            transaction_count=4,
+        )
+        pre_start = collector.snapshot()
+        assert pre_start.metrics["block_latency_ms"] == 0.0
+        assert pre_start.metrics["tps"] == 0.0
+        assert pre_start.audit["finalized_samples_pre_start"] == 2
+        assert pre_start.audit["finalized_samples_total"] == 2
+        assert pre_start.audit["finalized_samples_window"] == 0
+
+        clock.advance_ns(10 * 10**9)
+        assert collector.record_finalized(
+            run_id,
+            _make_block(3),
+            proposition_ns=20_000_000_000 - 1_000_000,
+            commit_ns=20_000_000_000,
+            transaction_count=6,
+        )
+        valid = collector.snapshot()
+        assert valid.metrics["block_latency_ms"] == pytest.approx(1.0)
+        assert valid.metrics["tps"] == pytest.approx(6 / 10.0)
+        assert valid.audit["finalized_samples_pre_start"] == 2
+        assert valid.audit["finalized_samples_total"] == 3
+        assert valid.audit["finalized_samples_window"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rollback_event_restores_dedup_and_never_touches_new_run(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        old_run = simulator.run_id
+        assert old_run is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        assert collector.record_event(
+            old_run, "evt-1", "FRAUD_DETECTED", "alerte"
+        )
+        assert collector.snapshot().metrics["fraud_alerts"] == 1
+        assert collector.rollback_event(old_run, "evt-1") is True
+        assert collector.snapshot().metrics["fraud_alerts"] == 0
+        assert collector.rollback_event(old_run, "missing") is False
+        retried = collector.record_event(
+            old_run, "evt-1", "FRAUD_DETECTED", "alerte"
+        )
+        assert retried is not None
+        assert collector.snapshot().metrics["fraud_alerts"] == 1
+
+        await simulator.reset(_config())
+        new_run = simulator.run_id
+        assert new_run is not None and new_run != old_run
+        fresh = collector.snapshot()
+        assert fresh.run_id == new_run
+        new_event = collector.record_event(
+            new_run, "evt-1", "FRAUD_DETECTED", "nouveau"
+        )
+        assert new_event is not None
+        assert collector.snapshot().metrics["fraud_alerts"] == 1
+
+        # L'ancien état a été purgé : aucun effet sur le nouveau run.
+        assert collector.rollback_event(old_run, "evt-1") is False
+        assert collector.snapshot().metrics["fraud_alerts"] == 1
+        assert collector.record_event(
+            new_run, "evt-1", "FRAUD_DETECTED", "doublon"
+        ) is None
+        assert collector.rollback_event(new_run, "evt-1") is True
+        assert collector.snapshot().metrics["fraud_alerts"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"fraud_alerts": None},
+        {"fraud_alerts": True},
+        {"fraud_alerts": False},
+        {"fraud_alerts": -1},
+        {"fraud_events": None},
+        {"fraud_events": "not-a-list"},
+        {"fraud_alerts": None, "fraud_events": "absent"},
+    ],
+)
+async def test_invalid_scenario_fraud_fields_fall_back_to_manual_events(
+    tmp_path: Path, payload: dict[str, object]
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        assert collector.record_event(
+            run_id, "manual", "FRAUD_DETECTED", "alerte manuelle"
+        )
+
+        async def invalid_result(_sim, _config):
+            return dict(payload)
+
+        result = await simulator.run_scenario(
+            "invalid_fraud", runner=invalid_result
+        )
+        assert result.status == "completed", result.error
+        assert collector.snapshot().metrics["fraud_alerts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_valid_scenario_fraud_fields_ignore_invalid_and_avoid_double_count(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        assert collector.record_event(
+            run_id, "manual", "FRAUD_DETECTED", "alerte manuelle"
+        )
+
+        async def alerts_and_events(_sim, _config):
+            return {
+                "fraud_alerts": 3,
+                "fraud_events": [{"id": 1}, {"id": 2}],
+            }
+
+        async def invalid_alerts_valid_events(_sim, _config):
+            return {"fraud_alerts": False, "fraud_events": ["a", "b", "c"]}
+
+        async def invalid_only(_sim, _config):
+            return {"fraud_alerts": None, "fraud_events": "nope"}
+
+        for name, runner in (
+            ("alerts_and_events", alerts_and_events),
+            ("events_fallback", invalid_alerts_valid_events),
+            ("invalid_only", invalid_only),
+        ):
+            result = await simulator.run_scenario(name, runner=runner)
+            assert result.status == "completed", result.error
+
+        assert collector.snapshot().metrics["fraud_alerts"] == 6
+
+
+@pytest.mark.asyncio
+async def test_snapshot_async_rejects_real_scenario_mutation_during_worker(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        original, started, release = _block_collector_worker(collector)
+        task = asyncio.create_task(collector.snapshot_async())
+        try:
+            await _wait_thread_event(started)
+
+            async def late_fraud(_sim, _config):
+                return {"fraud_alerts": 4}
+
+            result = await simulator.run_scenario(
+                "late_fraud", runner=late_fraud
+            )
+            assert result.status == "completed", result.error
+            release.set()
+            with pytest.raises(ConcurrentSnapshotError):
+                await asyncio.wait_for(task, 2.0)
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+
+        fresh = await collector.snapshot_async()
+        assert fresh.run_id == simulator.run_id
+        assert fresh.metrics["fraud_alerts"] == 4
+        assert any(
+            result["requested_name"] == "late_fraud"
+            for result in fresh.scenario["results"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_async_rejects_real_reset_during_worker(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        old_run = simulator.run_id
+        assert old_run is not None
+        original, started, release = _block_collector_worker(collector)
+        task = asyncio.create_task(collector.snapshot_async())
+        try:
+            await _wait_thread_event(started)
+            await simulator.reset(_config())
+            new_run = simulator.run_id
+            assert new_run is not None and new_run != old_run
+            release.set()
+            with pytest.raises(ConcurrentSnapshotError):
+                await asyncio.wait_for(task, 2.0)
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+
+        fresh = await collector.snapshot_async()
+        assert fresh.run_id == new_run
+        assert fresh.metrics["tps"] == 0.0
+        assert fresh.metrics["fraud_alerts"] == 0
+        assert fresh.audit["finalized_samples_pre_start"] == 0
+
+
+@pytest.mark.asyncio
+async def test_snapshot_async_rejects_real_archive_mutation_after_fingerprint(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        registry = importlib.import_module("le_maillon.scenarios.registry")
+        await registry.register_scenarios(simulator)
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        started = threading.Event()
+        release = threading.Event()
+        original = StorageMetrics.collect_archive
+
+        def blocking_archive(reader):
+            started.set()
+            assert release.wait(timeout=2.0)
+            return original(reader)
+
+        StorageMetrics.collect_archive = blocking_archive  # type: ignore[method-assign]
+        task = asyncio.create_task(collector.snapshot_async())
+        try:
+            await _wait_thread_event(started)
+            # L'archive réelle mute après l'empreinte « avant » du worker.
+            result = await simulator.run_scenario("first_payment")
+            assert result.status == "completed", result.error
+            release.set()
+            with pytest.raises(ConcurrentSnapshotError):
+                await asyncio.wait_for(task, 2.0)
+        finally:
+            release.set()
+            StorageMetrics.collect_archive = original  # type: ignore[method-assign]
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+        fresh = await collector.snapshot_async()
+        data = fresh.to_dict()
+        assert data["run_id"] == simulator.run_id
+        assert data["metrics"]["block_height"] > 0
+        assert data["storage"]["archive_bytes"] > 0

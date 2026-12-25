@@ -24,7 +24,10 @@ from le_maillon.crypto.base import BackendUnavailableError
 from le_maillon.crypto.fallback import SimulatedMLDSA65Backend
 from le_maillon.crypto.mldsa import PQCryptoMLDSA65Backend
 from le_maillon.network.simulator import NetworkSimulator
-from le_maillon.telemetry.collector import TelemetryCollector
+from le_maillon.telemetry.collector import (
+    ConcurrentSnapshotError,
+    TelemetryCollector,
+)
 from le_maillon.telemetry.hub import TelemetryHub
 from le_maillon.util.clock import SimulatedClock
 
@@ -131,6 +134,10 @@ async def _wait_until(predicate, *, timeout: float = 2.0) -> None:
         if loop.time() >= deadline:
             raise AssertionError("condition non satisfaite avant le délai")
         await asyncio.sleep(0.005)
+
+
+async def _wait_thread_event(event: threading.Event, timeout: float = 2.0) -> None:
+    await _wait_until(event.is_set, timeout=timeout)
 
 
 def _event_frames(socket: FakeWebSocket) -> list[dict]:
@@ -447,14 +454,14 @@ async def test_hub_snapshot_async_keeps_event_loop_responsive(
         )
         started = threading.Event()
         release = threading.Event()
-        original = collector.snapshot
+        original = collector._collect_snapshot
 
-        def blocking_snapshot(event=None):
+        def blocking_collect(context, event=None):
             started.set()
             assert release.wait(timeout=2.0)
-            return original(event)
+            return original(context, event)
 
-        collector.snapshot = blocking_snapshot  # type: ignore[method-assign]
+        collector._collect_snapshot = blocking_collect  # type: ignore[method-assign]
         hub = TelemetryHub(collector)
 
         async def trigger() -> int | bool:
@@ -658,3 +665,397 @@ def test_hub_real_starlette_websocket_accepts_and_sends_snapshot(
             assert hub.client_count == 0
     finally:
         asyncio.run(simulator.close())
+
+
+@pytest.mark.asyncio
+async def test_emit_event_rolls_back_and_retries_without_double_count_or_frame(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            original = collector.snapshot_async
+            calls = 0
+
+            async def flaky_snapshot(event=None):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("snapshot transient")
+                return await original(event)
+
+            collector.snapshot_async = flaky_snapshot  # type: ignore[method-assign]
+            with pytest.raises(RuntimeError):
+                await hub.emit_event(
+                    run_id, "evt-retry", "FRAUD_DETECTED", "alerte"
+                )
+            await asyncio.sleep(0.02)
+            assert _event_frames(socket) == []
+            assert collector.snapshot().metrics["fraud_alerts"] == 0
+
+            published = await hub.emit_event(
+                run_id, "evt-retry", "FRAUD_DETECTED", "alerte"
+            )
+            assert published is not None
+            await _wait_until(lambda: len(_event_frames(socket)) == 1)
+            assert collector.snapshot().metrics["fraud_alerts"] == 1
+            assert await hub.emit_event(
+                run_id, "evt-retry", "FRAUD_DETECTED", "alerte"
+            ) is None
+            await asyncio.sleep(0.02)
+            assert len(_event_frames(socket)) == 1
+        finally:
+            socket.disconnect()
+            await asyncio.wait_for(connection, 2.0)
+            await hub.close()
+
+
+@pytest.mark.asyncio
+async def test_publish_event_direct_retry_same_object_after_transient_failure(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            recorded = collector.record_event(
+                run_id, "evt-direct", "FRAUD_DETECTED", "direct"
+            )
+            assert recorded is not None
+            original = collector.snapshot_async
+            calls = 0
+
+            async def flaky_snapshot(event=None):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("snapshot transient")
+                return await original(event)
+
+            collector.snapshot_async = flaky_snapshot  # type: ignore[method-assign]
+            with pytest.raises(RuntimeError):
+                await hub.publish_event(recorded)
+            assert collector.snapshot().metrics["fraud_alerts"] == 1
+            assert await hub.publish_event(recorded) is True
+            await _wait_until(lambda: len(_event_frames(socket)) == 1)
+            assert await hub.publish_event(recorded) is False
+            await asyncio.sleep(0.02)
+            assert len(_event_frames(socket)) == 1
+            assert collector.snapshot().metrics["fraud_alerts"] == 1
+        finally:
+            socket.disconnect()
+            await asyncio.wait_for(connection, 2.0)
+            await hub.close()
+
+
+@pytest.mark.asyncio
+async def test_hub_emit_event_after_close_leaves_collector_audit_unchanged(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        await hub.close()
+        before = collector.snapshot().to_dict()
+        assert await hub.emit_event(
+            run_id, "after-close", "FRAUD_DETECTED", "fermé"
+        ) is None
+        assert collector.snapshot().to_dict() == before
+        assert collector.rollback_event(run_id, "after-close") is False
+        assert collector.record_event(
+            run_id, "after-close", "FRAUD_DETECTED", "fermé"
+        ) is not None
+
+
+@pytest.mark.asyncio
+async def test_hub_close_waits_inflight_worker_during_emit_event_and_rolls_back(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        original = collector._collect_snapshot
+        release = threading.Event()
+        emit_task: asyncio.Task | None = None
+        close_task: asyncio.Task | None = None
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            before = collector.snapshot().to_dict()
+            started = threading.Event()
+            finished = threading.Event()
+
+            def blocking_collect(context, event=None):
+                started.set()
+                try:
+                    assert release.wait(timeout=2.0)
+                    return original(context, event)
+                finally:
+                    finished.set()
+
+            collector._collect_snapshot = blocking_collect  # type: ignore[method-assign]
+            emit_task = asyncio.create_task(
+                hub.emit_event(
+                    run_id, "evt-race", "FRAUD_DETECTED", "course"
+                )
+            )
+            await _wait_thread_event(started)
+            close_task = asyncio.create_task(hub.close())
+            await asyncio.sleep(0.05)
+            assert not close_task.done()
+            assert not finished.is_set()
+            sent_before = len(socket.sent)
+            release.set()
+            await asyncio.wait_for(close_task, 2.0)
+            assert finished.is_set()
+            assert await asyncio.wait_for(emit_task, 2.0) is None
+            assert collector.rollback_event(run_id, "evt-race") is False
+            assert len(socket.sent) == sent_before
+            assert socket.closed is True
+            assert hub.client_count == 0
+            assert hub._snapshot_tasks == set()
+            assert hub._connection_tasks == set()
+            assert hub._sender_tasks == set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            assert collector.snapshot().to_dict() == before
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            if emit_task is not None and not emit_task.done():
+                emit_task.cancel()
+                try:
+                    await emit_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if close_task is not None and not close_task.done():
+                try:
+                    await asyncio.wait_for(close_task, 2.0)
+                except (asyncio.CancelledError, Exception):
+                    pass
+            await hub.close()
+            socket.disconnect()
+            if not connection.done():
+                connection.cancel()
+                try:
+                    await connection
+                except (asyncio.CancelledError, Exception):
+                    pass
+            else:
+                try:
+                    await connection
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+
+@pytest.mark.asyncio
+async def test_hub_close_from_snapshot_task_does_not_self_await(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        original = collector.snapshot_async
+        closed = False
+
+        async def closing_snapshot(event=None):
+            nonlocal closed
+            closed = True
+            await hub.close()
+            return await original(event)
+
+        collector.snapshot_async = closing_snapshot  # type: ignore[method-assign]
+        result = await asyncio.wait_for(hub.publish(), 1.0)
+        assert result is False
+        assert closed is True
+        assert hub._snapshot_tasks == set()
+        assert hub._clients == []
+        assert await hub.publish() is False
+
+
+@pytest.mark.asyncio
+async def test_emit_event_real_concurrency_error_rolls_back_before_retry(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        original = collector._collect_snapshot
+        release = threading.Event()
+        emit_task: asyncio.Task | None = None
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            started = threading.Event()
+
+            def blocking_collect(context, event=None):
+                started.set()
+                assert release.wait(timeout=2.0)
+                return original(context, event)
+
+            collector._collect_snapshot = blocking_collect  # type: ignore[method-assign]
+            emit_task = asyncio.create_task(
+                hub.emit_event(
+                    run_id, "evt-real", "FRAUD_DETECTED", "concurrent"
+                )
+            )
+            await _wait_thread_event(started)
+
+            async def late_fraud(_sim, _config):
+                return {"fraud_alerts": 5}
+
+            result = await simulator.run_scenario(
+                "late_after_capture", runner=late_fraud
+            )
+            assert result.status == "completed", result.error
+            release.set()
+            with pytest.raises(ConcurrentSnapshotError):
+                await asyncio.wait_for(emit_task, 2.0)
+            await asyncio.sleep(0.02)
+            assert _event_frames(socket) == []
+            # La réservation a été annulée : l'ID est de nouveau disponible.
+            assert collector.rollback_event(run_id, "evt-real") is False
+
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            emitted = await hub.emit_event(
+                run_id, "evt-real", "FRAUD_DETECTED", "concurrent"
+            )
+            assert emitted is not None
+            await _wait_until(lambda: len(_event_frames(socket)) == 1)
+            frame = _event_frames(socket)[0]
+            assert frame["event"]["event_id"] == "evt-real"
+            telemetry = frame["telemetry"]
+            assert telemetry["metrics"]["fraud_alerts"] == 5
+            assert any(
+                item["requested_name"] == "late_after_capture"
+                for item in telemetry["scenario"]["results"]
+            )
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            if emit_task is not None and not emit_task.done():
+                emit_task.cancel()
+                try:
+                    await emit_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            socket.disconnect()
+            await asyncio.wait_for(connection, 2.0)
+            await hub.close()
+
+
+@pytest.mark.asyncio
+async def test_hub_rejects_concurrent_snapshot_mutation_without_mixed_frame_then_recovers(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector)
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        original = collector._collect_snapshot
+        release = threading.Event()
+        publish_task: asyncio.Task | None = None
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            sent_before = len(socket.sent)
+            started = threading.Event()
+
+            def blocking_collect(context, event=None):
+                started.set()
+                assert release.wait(timeout=2.0)
+                return original(context, event)
+
+            collector._collect_snapshot = blocking_collect  # type: ignore[method-assign]
+            publish_task = asyncio.create_task(hub.publish())
+            await _wait_thread_event(started)
+
+            async def late_scenario(_sim, _config):
+                return {"fraud_alerts": 7}
+
+            result = await simulator.run_scenario(
+                "late_after_capture", runner=late_scenario
+            )
+            assert result.status == "completed", result.error
+            release.set()
+            with pytest.raises(ConcurrentSnapshotError):
+                await asyncio.wait_for(publish_task, 2.0)
+            await asyncio.sleep(0.02)
+            assert len(socket.sent) == sent_before
+
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            assert await hub.publish() == 1
+            await _wait_until(lambda: len(socket.sent) >= sent_before + 1)
+            latest = socket.sent[-1]["telemetry"]
+            assert latest["metrics"]["fraud_alerts"] == 7
+            assert any(
+                item["requested_name"] == "late_after_capture"
+                for item in latest["scenario"]["results"]
+            )
+            for frame in socket.sent:
+                telemetry = frame["telemetry"]
+                has_result = any(
+                    item["requested_name"] == "late_after_capture"
+                    for item in telemetry["scenario"]["results"]
+                )
+                assert telemetry["metrics"]["fraud_alerts"] == (
+                    7 if has_result else 0
+                )
+        finally:
+            release.set()
+            collector._collect_snapshot = original  # type: ignore[method-assign]
+            if publish_task is not None and not publish_task.done():
+                publish_task.cancel()
+                try:
+                    await publish_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            socket.disconnect()
+            await asyncio.wait_for(connection, 2.0)
+            await hub.close()

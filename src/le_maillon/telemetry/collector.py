@@ -3,27 +3,33 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import math
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from le_maillon.config import SimulatorConfig
 from le_maillon.domain.economy import (
     actual_economy_snapshot,
     simulate_html_model,
 )
-from le_maillon.domain.models import Block
+from le_maillon.domain.models import Block, LedgerState
 from le_maillon.network.simulator import NetworkSimulator
+from le_maillon.storage.metrics import StorageMetrics
 from le_maillon.telemetry.models import TelemetryEvent, TelemetrySnapshot
 
 TPS_WINDOW_NS = 60 * 1_000_000_000
 SIGNATURE_WINDOW = 100
 _MIB = 1024 * 1024
 _OMIT = object()
+
+
+class ConcurrentSnapshotError(RuntimeError):
+    """Mutation concurrente détectée pendant la collecte d'un snapshot."""
 
 
 @dataclass
@@ -46,6 +52,67 @@ class _RunTelemetryState:
     total_finalized_samples: int = 0
     seen_event_ids: set[str] = field(default_factory=set)
     recorded_fraud_event_ids: set[str] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class _FileStamp:
+    path: str
+    exists: bool
+    size: int
+    mtime_ns: int
+    inode: int
+
+
+@dataclass(frozen=True)
+class _NodeCapture:
+    node_id: str
+    role: str
+    status: str
+    storage_path: Path
+
+
+@dataclass(frozen=True)
+class _ScenarioCapture:
+    snapshot: dict[str, Any]
+    fraud_source: bool
+    fraud_total: int
+
+
+@dataclass(frozen=True)
+class _TelemetryStateCapture:
+    started_ns: int
+    last_latency_ms: float
+    finalized_samples: tuple[_FinalizedSample, ...]
+    finalized_samples_pre_start: int
+    signature_durations_ns: tuple[int, ...]
+    total_signature_samples: int
+    total_finalized_samples: int
+    manual_fraud_event_count: int
+
+
+@dataclass(frozen=True)
+class _SnapshotContext:
+    run_id: str
+    run_root: Path
+    var_root: Path
+    nodes: tuple[_NodeCapture, ...]
+    config: SimulatorConfig
+    committee_height: int
+    committee_members: tuple[str, ...]
+    committee_quorum: int
+    committee_requested: int
+    committee_effective: int
+    backend_mode: str
+    backend_name: str
+    backend_public_key_bytes: int
+    backend_secret_key_bytes: int
+    backend_signature_bytes: int
+    archive_dir: Path
+    scenario: _ScenarioCapture
+    ledger_snapshot: LedgerState
+    telemetry: _TelemetryStateCapture
+    tracked_paths: tuple[Path, ...]
+    fingerprints: tuple[_FileStamp, ...]
 
 
 def _require_int(value: object, label: str, *, minimum: int = 0) -> int:
@@ -93,6 +160,53 @@ def _json_safe(value: object, *, depth: int = 0) -> object:
     return _OMIT
 
 
+def _file_stamp(path: Path) -> _FileStamp:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return _FileStamp(
+            path=str(path),
+            exists=False,
+            size=0,
+            mtime_ns=0,
+            inode=0,
+        )
+    return _FileStamp(
+        path=str(path),
+        exists=True,
+        size=stat.st_size,
+        mtime_ns=stat.st_mtime_ns,
+        inode=stat.st_ino,
+    )
+
+
+def _fingerprints(paths: tuple[Path, ...]) -> tuple[_FileStamp, ...]:
+    return tuple(_file_stamp(path) for path in paths)
+
+
+def _context_version(context: _SnapshotContext) -> tuple[Any, ...]:
+    return (
+        context.run_id,
+        context.run_root,
+        context.var_root,
+        context.nodes,
+        context.config,
+        context.committee_height,
+        context.committee_members,
+        context.committee_quorum,
+        context.committee_requested,
+        context.committee_effective,
+        context.backend_mode,
+        context.backend_name,
+        context.backend_public_key_bytes,
+        context.backend_secret_key_bytes,
+        context.backend_signature_bytes,
+        context.archive_dir,
+        context.scenario,
+        context.ledger_snapshot,
+    )
+
+
 class TelemetryCollector:
     """Agrège les mesures du run courant et rejette les runs obsolètes."""
 
@@ -113,8 +227,8 @@ class TelemetryCollector:
         self._collector_started_ns = self._monotonic_ns()
         self._initial_run_id = self.simulator.run_id
         self._states: dict[str, _RunTelemetryState] = {}
-        # RLock : les helpers internes (_state_for_current_run, _metrics)
-        # peuvent être appelés depuis les enregistrements et le snapshot.
+        # RLock : les helpers internes (_state_for_current_run) peuvent être
+        # appelés depuis les enregistrements et la capture du snapshot.
         self._lock = threading.RLock()
 
     # --- Lecture du run pointé par var/current -------------------------------
@@ -187,7 +301,7 @@ class TelemetryCollector:
         L'échantillon TPS est horodaté au ``commit_ns`` réel et non à l'appel.
         Les timestamps sont validés avant toute mutation ; les commits futurs
         sont refusés et les commits antérieurs au démarrage du run sont exclus
-        de la fenêtre TPS puis comptés dans l'audit.
+        de la fenêtre TPS et de la latence, puis comptés dans l'audit.
         """
         _require_nonempty_str(run_id, "run_id")
         if not isinstance(block, Block):
@@ -215,10 +329,11 @@ class TelemetryCollector:
                 return False
             if commit < state.started_ns:
                 state.finalized_samples_pre_start += 1
-            else:
-                state.finalized_samples.append(
-                    _FinalizedSample(at_ns=commit, transactions=count)
-                )
+                state.total_finalized_samples += 1
+                return True
+            state.finalized_samples.append(
+                _FinalizedSample(at_ns=commit, transactions=count)
+            )
             state.total_finalized_samples += 1
             latency_key = (commit, height)
             if (
@@ -276,6 +391,26 @@ class TelemetryCollector:
                 message=message,
             )
 
+    def rollback_event(self, run_id: str, event_id: str) -> bool:
+        """Révoke une réservation d'événement sans créer d'état pour un run.
+
+        Ne touche jamais l'état d'un autre run : après un reset, l'ancien état
+        peut avoir été purgé et la méthode retourne alors ``False``.
+        """
+        _require_nonempty_str(run_id, "run_id")
+        _require_nonempty_str(event_id, "event_id")
+        with self._lock:
+            state = self._states.get(run_id)
+            if state is None:
+                return False
+            existed = (
+                event_id in state.seen_event_ids
+                or event_id in state.recorded_fraud_event_ids
+            )
+            state.seen_event_ids.discard(event_id)
+            state.recorded_fraud_event_ids.discard(event_id)
+            return existed
+
     # --- Audit et snapshot ----------------------------------------------------
 
     @property
@@ -324,137 +459,107 @@ class TelemetryCollector:
 
     def _metrics(
         self,
-        state: _RunTelemetryState,
+        telemetry: _TelemetryStateCapture,
         *,
         cpu_pct: float,
         ram_mb: float,
         block_height: int,
         fraud_alerts: int,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        with self._lock:
-            now_ns = self._monotonic_ns()
-            window_start_ns = max(
-                state.started_ns, now_ns - TPS_WINDOW_NS
+        now_ns = self._monotonic_ns()
+        window_start_ns = max(
+            telemetry.started_ns, now_ns - TPS_WINDOW_NS
+        )
+        samples = [
+            sample
+            for sample in telemetry.finalized_samples
+            if window_start_ns <= sample.at_ns <= now_ns
+        ]
+        transaction_total = sum(sample.transactions for sample in samples)
+        elapsed_ns = now_ns - telemetry.started_ns
+        if elapsed_ns < 0:
+            elapsed_ns = 0
+        effective_window_ns = min(TPS_WINDOW_NS, elapsed_ns)
+        if transaction_total == 0 or effective_window_ns <= 0:
+            tps = 0.0
+        else:
+            tps = transaction_total / (
+                effective_window_ns / 1_000_000_000.0
             )
-            samples = [
-                sample
-                for sample in state.finalized_samples
-                if window_start_ns <= sample.at_ns <= now_ns
-            ]
-            state.finalized_samples = samples
-            transaction_total = sum(sample.transactions for sample in samples)
-            elapsed_ns = now_ns - state.started_ns
-            if elapsed_ns < 0:
-                elapsed_ns = 0
-            effective_window_ns = min(TPS_WINDOW_NS, elapsed_ns)
-            if transaction_total == 0 or effective_window_ns <= 0:
-                tps = 0.0
-            else:
-                tps = transaction_total / (
-                    effective_window_ns / 1_000_000_000.0
-                )
 
-            durations = state.signature_durations_ns
-            if durations:
-                pqc_signing_ms = (
-                    sum(durations) / len(durations)
-                ) / 1_000_000.0
-            else:
-                pqc_signing_ms = 0.0
+        durations = telemetry.signature_durations_ns
+        if durations:
+            pqc_signing_ms = (
+                sum(durations) / len(durations)
+            ) / 1_000_000.0
+        else:
+            pqc_signing_ms = 0.0
 
-            metrics = {
-                "block_height": block_height,
-                "tps": float(tps),
-                "block_latency_ms": float(state.last_latency_ms),
-                "pqc_signing_ms": float(pqc_signing_ms),
-                "cpu_pct": float(cpu_pct),
-                "ram_mb": float(ram_mb),
-                "fraud_alerts": fraud_alerts,
-            }
-            audit = {
-                "signature_samples_total": state.total_signature_samples,
-                "signature_samples_window": len(durations),
-                "finalized_samples_total": state.total_finalized_samples,
-                "finalized_samples_window": len(samples),
-                "finalized_samples_pre_start": (
-                    state.finalized_samples_pre_start
+        metrics = {
+            "block_height": block_height,
+            "tps": float(tps),
+            "block_latency_ms": float(telemetry.last_latency_ms),
+            "pqc_signing_ms": float(pqc_signing_ms),
+            "cpu_pct": float(cpu_pct),
+            "ram_mb": float(ram_mb),
+            "fraud_alerts": fraud_alerts,
+        }
+        audit = {
+            "signature_samples_total": telemetry.total_signature_samples,
+            "signature_samples_window": len(durations),
+            "finalized_samples_total": telemetry.total_finalized_samples,
+            "finalized_samples_window": len(samples),
+            "finalized_samples_pre_start": (
+                telemetry.finalized_samples_pre_start
+            ),
+            "sources": {
+                "block_height": "archive",
+                "fraud_alerts": (
+                    "scenario_results_then_recorded_events"
                 ),
-                "sources": {
-                    "block_height": "archive",
-                    "fraud_alerts": (
-                        "scenario_results_then_recorded_events"
-                    ),
-                    "tps": "explicit_monotonic_instrumentation",
-                    "latencies": "explicit_monotonic_instrumentation",
-                },
-            }
-            return metrics, audit
+                "tps": "explicit_monotonic_instrumentation",
+                "latencies": "explicit_monotonic_instrumentation",
+            },
+        }
+        return metrics, audit
 
-    def _archive_height(self) -> int:
-        height = 0
-        for block in self.simulator.archive_storage.iter_blocks():
-            height = block.proposal.header.height
-        return height
-
-    def _fraud_alerts(
-        self,
-        state: _RunTelemetryState,
-        results: tuple[Any, ...],
-    ) -> int:
-        """Compte les fraudes du run courant sans double comptage.
-
-        Priorité aux résultats de scénario du run courant : si au moins un
-        résultat expose ``fraud_alerts`` ou ``fraud_events``, on additionne
-        ``fraud_alerts`` quand il est présent, sinon ``len(fraud_events)``.
-        Les événements manuels ``FRAUD_DETECTED`` ne sont comptés uniques
-        qu'en l'absence de résultat de scénario ; la Task 18 ne doit donc pas
-        rejouer les mêmes fraudes en événements manuels.
-        """
+    @staticmethod
+    def _scenario_fraud(results: tuple[Any, ...]) -> tuple[bool, int]:
         scenario_total = 0
         scenario_source = False
         for result in results:
             data = result.result
             if not isinstance(data, dict):
                 continue
-            has_alerts = "fraud_alerts" in data
-            has_events = "fraud_events" in data
-            if not has_alerts and not has_events:
+            alerts = data.get("fraud_alerts")
+            if (
+                "fraud_alerts" in data
+                and isinstance(alerts, int)
+                and not isinstance(alerts, bool)
+                and alerts >= 0
+            ):
+                scenario_source = True
+                scenario_total += alerts
                 continue
-            scenario_source = True
-            if has_alerts:
-                value = data.get("fraud_alerts")
-                if (
-                    isinstance(value, int)
-                    and not isinstance(value, bool)
-                    and value >= 0
-                ):
-                    scenario_total += value
-                    continue
             events = data.get("fraud_events")
-            if isinstance(events, (list, tuple)):
+            if "fraud_events" in data and isinstance(events, (list, tuple)):
+                scenario_source = True
                 scenario_total += len(events)
-        if scenario_source:
-            return scenario_total
-        with self._lock:
-            return len(state.recorded_fraud_event_ids)
+        return scenario_source, scenario_total
 
-    def _scenario_snapshot(
-        self, scenario_results: tuple[Any, ...] | None = None
+    def _scenario_snapshot_from(
+        self,
+        active_ids: tuple[str, ...],
+        results: tuple[Any, ...],
     ) -> dict[str, Any]:
-        active_tasks = self.simulator.scenario_tasks
         active = [
             {"scenario_id": scenario_id, "status": "running"}
-            for scenario_id in sorted(active_tasks)
+            for scenario_id in sorted(active_ids)
         ]
-        results: list[dict[str, Any]] = []
-        source_results = (
-            self.simulator.scenario_results
-            if scenario_results is None
-            else scenario_results
-        )
-        for result in source_results:
+        serialized_results: list[dict[str, Any]] = []
+        for result in results:
             safe_result = _json_safe(result.result)
-            results.append(
+            serialized_results.append(
                 {
                     "scenario_id": result.scenario_id,
                     "requested_name": result.requested_name,
@@ -467,49 +572,216 @@ class TelemetryCollector:
                 }
             )
         return {
-            "active_count": len(active_tasks),
+            "active_count": len(active),
             "active": active,
-            "results": results,
+            "results": serialized_results,
         }
 
-    def snapshot(
-        self, event: TelemetryEvent | None = None
-    ) -> TelemetrySnapshot:
-        """Snapshot synchrone : à appeler hors de la boucle asyncio.
+    def _capture_scenario(self) -> _ScenarioCapture:
+        active_tasks = self.simulator.scenario_tasks
+        results = tuple(self.simulator.scenario_results)
+        snapshot = self._scenario_snapshot_from(
+            tuple(sorted(active_tasks)), results
+        )
+        fraud_source, fraud_total = self._scenario_fraud(results)
+        return _ScenarioCapture(
+            snapshot=snapshot,
+            fraud_source=fraud_source,
+            fraud_total=fraud_total,
+        )
 
-        Dans une boucle événementielle (hub, API), utiliser ``snapshot_async``
-        qui exécute ce snapshot dans un thread de travail.
-        """
-        if event is not None and not isinstance(event, TelemetryEvent):
-            raise TypeError("event doit être une instance de TelemetryEvent")
+    def _capture_telemetry_state(
+        self, run_id: str
+    ) -> _TelemetryStateCapture:
         with self._lock:
-            run_id, state = self._state_for_current_run()
-        if event is not None and event.run_id != run_id:
+            current_run_id, state = self._state_for_current_run()
+            if current_run_id != run_id:
+                raise ConcurrentSnapshotError(
+                    "run courant incohérent pendant la capture"
+                )
+            now_ns = self._monotonic_ns()
+            window_start_ns = max(
+                state.started_ns, now_ns - TPS_WINDOW_NS
+            )
+            state.finalized_samples = [
+                sample
+                for sample in state.finalized_samples
+                if window_start_ns <= sample.at_ns <= now_ns
+            ]
+            return _TelemetryStateCapture(
+                started_ns=state.started_ns,
+                last_latency_ms=float(state.last_latency_ms),
+                finalized_samples=tuple(state.finalized_samples),
+                finalized_samples_pre_start=(
+                    state.finalized_samples_pre_start
+                ),
+                signature_durations_ns=tuple(
+                    state.signature_durations_ns
+                ),
+                total_signature_samples=state.total_signature_samples,
+                total_finalized_samples=state.total_finalized_samples,
+                manual_fraud_event_count=len(
+                    state.recorded_fraud_event_ids
+                ),
+            )
+
+    def _capture_snapshot_context(self) -> _SnapshotContext:
+        """Capture sur la boucle un contexte immuable pour le worker."""
+        run_id = self._verify_current_run()
+        run_root = self.simulator.run_root
+        if run_root is None:
+            raise RuntimeError("simulateur non configuré")
+        var_root = self.simulator.var_root
+        config = self.simulator.config.model_copy(deep=True)
+        nodes = self.simulator.nodes
+        if not nodes:
+            raise RuntimeError("simulateur sans nœud")
+        node_captures: list[_NodeCapture] = []
+        tracked_paths: list[Path] = []
+        for node in nodes:
+            if node.storage_path is None:
+                raise RuntimeError("chemin de stockage actif absent")
+            storage_path = Path(node.storage_path)
+            node_captures.append(
+                _NodeCapture(
+                    node_id=node.node_id,
+                    role=node.role,
+                    status=node.status,
+                    storage_path=storage_path,
+                )
+            )
+            tracked_paths.extend(
+                (
+                    storage_path,
+                    Path(f"{storage_path}-wal"),
+                    Path(f"{storage_path}-shm"),
+                )
+            )
+        archive = self.simulator.archive_storage
+        archive_dir = Path(archive.directory)
+        archive_blocks_path = Path(archive.blocks_path)
+        archive_index_path = Path(archive.index_path)
+        tracked_paths.extend(
+            (
+                archive_blocks_path,
+                archive_index_path,
+                Path(f"{archive_index_path}-wal"),
+                Path(f"{archive_index_path}-shm"),
+            )
+        )
+        committee = self.simulator.committee
+        members = tuple(committee.member_ids)
+        backend_info = self.simulator.backend.info
+        scenario = self._capture_scenario()
+        ledger_snapshot = self.simulator.ledger_for(
+            node_captures[0].node_id
+        ).snapshot()
+        telemetry = self._capture_telemetry_state(run_id)
+        tracked = tuple(tracked_paths)
+        return _SnapshotContext(
+            run_id=run_id,
+            run_root=run_root,
+            var_root=var_root,
+            nodes=tuple(node_captures),
+            config=config,
+            committee_height=committee.height,
+            committee_members=members,
+            committee_quorum=committee.quorum,
+            committee_requested=config.network.committee_size,
+            committee_effective=len(members),
+            backend_mode=backend_info.mode,
+            backend_name=backend_info.name,
+            backend_public_key_bytes=backend_info.public_key_bytes,
+            backend_secret_key_bytes=backend_info.secret_key_bytes,
+            backend_signature_bytes=backend_info.signature_bytes,
+            archive_dir=archive_dir,
+            scenario=scenario,
+            ledger_snapshot=ledger_snapshot,
+            telemetry=telemetry,
+            tracked_paths=tracked,
+            fingerprints=_fingerprints(tracked),
+        )
+
+    def _collect_snapshot(
+        self,
+        context: _SnapshotContext,
+        event: TelemetryEvent | None = None,
+    ) -> tuple[TelemetrySnapshot, tuple[_FileStamp, ...]]:
+        """Lectures lourdes dans le worker, uniquement depuis le contexte."""
+        before = _fingerprints(context.tracked_paths)
+        if before != context.fingerprints:
+            raise ConcurrentSnapshotError(
+                "fichiers modifiés avant la lecture du snapshot"
+            )
+        if event is not None and event.run_id != context.run_id:
             event = None
 
-        simulator_metrics = self.simulator.metrics_snapshot()
-        if simulator_metrics.get("run_id") != run_id:
-            raise RuntimeError("métriques du simulateur hors run courant")
-        storage = copy.deepcopy(simulator_metrics["storage"])
+        readers: list[StorageMetrics] = []
+        collections: list[tuple[str, dict[str, Any]]] = []
+        for node in context.nodes:
+            reader = StorageMetrics(node.storage_path, context.archive_dir)
+            readers.append(reader)
+            collections.append((node.node_id, reader.collect_active()))
+        archive = readers[0].collect_archive()
+
+        active_node_bytes = {
+            node_id: metrics["disk_bytes"]
+            for node_id, metrics in collections
+        }
+        active_bytes = sum(active_node_bytes.values())
+        archive_bytes = archive["disk_bytes"]
+        canonical_bytes = (
+            sum(
+                metrics["canonical_bytes"]
+                for _, metrics in collections
+            )
+            + archive["canonical_bytes"]
+        )
+        crypto_bytes = (
+            sum(
+                metrics["crypto_raw_bytes"]
+                for _, metrics in collections
+            )
+            + archive["crypto_raw_bytes"]
+        )
+        block_count = (
+            sum(metrics["block_count"] for _, metrics in collections)
+            + archive["block_count"]
+        )
+        storage = {
+            "active_bytes": active_bytes,
+            "active_node_bytes": active_node_bytes,
+            "archive_bytes": archive_bytes,
+            "disk_bytes": active_bytes + archive_bytes,
+            "canonical_bytes": canonical_bytes,
+            "crypto_raw_bytes": crypto_bytes,
+            "container_overhead_bytes": (
+                active_bytes + archive_bytes - canonical_bytes
+            ),
+            "block_count": block_count,
+            "archive": archive,
+        }
+
         nodes = tuple(
             {
-                "id": node["node_id"],
-                "role": node["role"],
-                "status": node["status"],
+                "id": node.node_id,
+                "role": node.role,
+                "status": node.status,
                 "fragments_served": 0,
             }
-            for node in simulator_metrics["nodes"]
+            for node in context.nodes
+        )
+        block_height = (
+            archive["block_count"] - 1
+            if archive["block_count"] > 0
+            else 0
         )
 
-        config = self.simulator.config
-        economy_config = config.economy.model_dump()
-        ledger_snapshot = self.simulator.ledger_for(
-            self.simulator.nodes[0].node_id
-        ).snapshot()
+        economy_config = context.config.economy
+        economy = economy_config.model_dump()
         actual_economy = actual_economy_snapshot(
-            ledger_snapshot, config.economy
+            context.ledger_snapshot, economy_config
         )
-        economy = dict(economy_config)
         economy.update(
             {
                 "multiplier": actual_economy.multiplier,
@@ -521,48 +793,45 @@ class TelemetryCollector:
                 "b2b_bonus_eurc": actual_economy.b2b_bonus_eurc,
             }
         )
-        economy_model = simulate_html_model(config.economy).to_dict()
+        economy_model = simulate_html_model(economy_config).to_dict()
 
-        committee = self.simulator.committee
         consensus = {
-            "committee_size_requested": simulator_metrics[
-                "committee_size_requested"
-            ],
-            "committee_size_effective": simulator_metrics[
-                "committee_size_effective"
-            ],
-            "members": list(simulator_metrics["committee_member_ids"]),
-            "quorum": committee.quorum,
-            "height": committee.height,
+            "committee_size_requested": context.committee_requested,
+            "committee_size_effective": context.committee_effective,
+            "members": list(context.committee_members),
+            "quorum": context.committee_quorum,
+            "height": context.committee_height,
         }
-
-        backend_info = self.simulator.backend.info
         crypto = {
-            "mode": backend_info.mode,
-            "name": backend_info.name,
-            "backend": backend_info.name,
-            "public_key_bytes": backend_info.public_key_bytes,
-            "secret_key_bytes": backend_info.secret_key_bytes,
-            "signature_bytes": backend_info.signature_bytes,
+            "mode": context.backend_mode,
+            "name": context.backend_name,
+            "backend": context.backend_name,
+            "public_key_bytes": context.backend_public_key_bytes,
+            "secret_key_bytes": context.backend_secret_key_bytes,
+            "signature_bytes": context.backend_signature_bytes,
         }
-
-        scenario_results = self.simulator.scenario_results
-        scenario = self._scenario_snapshot(scenario_results)
-        block_height = self._archive_height()
-        fraud_alerts = self._fraud_alerts(state, scenario_results)
+        scenario = context.scenario.snapshot
+        fraud_alerts = (
+            context.scenario.fraud_total
+            if context.scenario.fraud_source
+            else context.telemetry.manual_fraud_event_count
+        )
         host, cpu_pct, ram_mb = self._host_metrics()
-        with self._lock:
-            metrics, audit = self._metrics(
-                state,
-                cpu_pct=cpu_pct,
-                ram_mb=ram_mb,
-                block_height=block_height,
-                fraud_alerts=fraud_alerts,
+        metrics, audit = self._metrics(
+            context.telemetry,
+            cpu_pct=cpu_pct,
+            ram_mb=ram_mb,
+            block_height=block_height,
+            fraud_alerts=fraud_alerts,
+        )
+
+        after = _fingerprints(context.tracked_paths)
+        if after != before:
+            raise ConcurrentSnapshotError(
+                "fichiers modifiés pendant la lecture du snapshot"
             )
-        if self.current_run_id != run_id:
-            raise RuntimeError("run courant changé pendant le snapshot")
-        return TelemetrySnapshot(
-            run_id=run_id,
+        snapshot = TelemetrySnapshot(
+            run_id=context.run_id,
             metrics=metrics,
             economy=economy,
             economy_model=economy_model,
@@ -575,20 +844,68 @@ class TelemetryCollector:
             audit=audit,
             event=event,
         )
+        return snapshot, after
+
+    def _verify_snapshot_context(
+        self,
+        context: _SnapshotContext,
+        after_stamps: tuple[_FileStamp, ...],
+    ) -> None:
+        try:
+            latest = self._capture_snapshot_context()
+        except Exception as exc:
+            raise ConcurrentSnapshotError(
+                "contexte simulateur modifié pendant le snapshot"
+            ) from exc
+        if _context_version(latest) != _context_version(context):
+            raise ConcurrentSnapshotError(
+                "contexte simulateur modifié pendant le snapshot"
+            )
+        if latest.fingerprints != after_stamps:
+            raise ConcurrentSnapshotError(
+                "fichiers modifiés pendant le snapshot"
+            )
+
+    def snapshot(
+        self, event: TelemetryEvent | None = None
+    ) -> TelemetrySnapshot:
+        """Snapshot synchrone : à appeler hors de la boucle asyncio.
+
+        Exige l'absence de mutation concurrente du simulateur, de l'archive
+        ou du ledger ; toute incohérence de version lève
+        ``ConcurrentSnapshotError``. Dans une boucle événementielle (hub, API),
+        utiliser ``snapshot_async`` qui capture le contexte sur la boucle et
+        exécute les lectures lourdes dans un thread de travail.
+        """
+        if event is not None and not isinstance(event, TelemetryEvent):
+            raise TypeError("event doit être une instance de TelemetryEvent")
+        context = self._capture_snapshot_context()
+        snapshot, after_stamps = self._collect_snapshot(context, event)
+        self._verify_snapshot_context(context, after_stamps)
+        return snapshot
 
     async def snapshot_async(
         self, event: TelemetryEvent | None = None
     ) -> TelemetrySnapshot:
-        """Exécute ``snapshot()`` via ``asyncio.to_thread``.
+        """Capture le contexte sur la boucle, collecte dans un worker.
 
         La collecte lourde (SQLite, fichiers, archive) s'exécute hors de la
-        boucle asyncio ; ``snapshot()`` synchrone reste disponible pour les
-        appelants déjà hors boucle.
+        boucle asyncio ; le contexte est recapturé et comparé sur la boucle
+        après la collecte. Un appel direct hors du hub n'est pas suivi par
+        ``TelemetryHub.close()`` : l'appelant doit l'attendre lui-même.
         """
-        return await asyncio.to_thread(self.snapshot, event)
+        if event is not None and not isinstance(event, TelemetryEvent):
+            raise TypeError("event doit être une instance de TelemetryEvent")
+        context = self._capture_snapshot_context()
+        snapshot, after_stamps = await asyncio.to_thread(
+            self._collect_snapshot, context, event
+        )
+        self._verify_snapshot_context(context, after_stamps)
+        return snapshot
 
 
 __all__ = [
+    "ConcurrentSnapshotError",
     "SIGNATURE_WINDOW",
     "TPS_WINDOW_NS",
     "TelemetryCollector",
