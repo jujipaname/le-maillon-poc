@@ -142,6 +142,7 @@ class ApiInstrumentation:
         self._lock = threading.RLock()
         self._pending: dict[tuple[str, str], _PendingEvent] = {}
         self._finalized_heights: set[tuple[str, int]] = set()
+        self._archived_heights: set[tuple[str, int]] = set()
         self._finalization_inflight: set[tuple[str, int]] = set()
         self._finalization_retries: dict[
             tuple[str, int], _FinalizationRetry
@@ -277,19 +278,19 @@ class ApiInstrumentation:
             return
 
         with self._lock:
-            self._finalization_inflight.discard(key)
             if (
                 not recorded
                 or self._closed
                 or not self.collector.is_current_run(run_id)
             ):
+                self._finalization_inflight.discard(key)
                 return
             self._mark_finalized_locked(run_id, block, events)
 
     def _mark_finalized_locked(
         self, run_id: str, block: Block, events: tuple[str, ...]
     ) -> None:
-        """Pose le seul marqueur de succès, après ``record_finalized``."""
+        """Pose atomiquement le succès, nettoie le retry et file les événements."""
         height = block.proposal.header.height
         key = (run_id, height)
         if key in self._finalized_heights:
@@ -297,6 +298,8 @@ class ApiInstrumentation:
         self._finalized_heights.add(key)
         self.failed_finalizations.pop(key, None)
         self._finalization_retries.pop(key, None)
+        self._finalization_inflight.discard(key)
+        ready = key in self._archived_heights
         # Le bloc est réel et finalisé ; ces événements dérivés de son contenu
         # sont stables au retry et distincts pour chaque paiement.
         self._queue_event_locked(
@@ -305,6 +308,7 @@ class ApiInstrumentation:
             "BLOCK_FINALIZED",
             f"Bloc {height} finalisé",
             height,
+            ready=ready,
         )
         for transaction in block.proposal.transactions:
             self._queue_event_locked(
@@ -313,6 +317,7 @@ class ApiInstrumentation:
                 "PAYMENT_ACCEPTED",
                 f"Paiement {transaction.tx_id} accepté au bloc {height}",
                 height,
+                ready=ready,
             )
         if block.checkpoint is not None:
             self._queue_event_locked(
@@ -321,6 +326,7 @@ class ApiInstrumentation:
                 "CHECKPOINT_FINALIZED",
                 f"Checkpoint finalisé au bloc {height}",
                 height,
+                ready=ready,
             )
         for index, event_type in enumerate(events):
             if not event_type or event_type in {
@@ -336,6 +342,7 @@ class ApiInstrumentation:
                 event_type,
                 f"{event_type} au bloc {height}",
                 height,
+                ready=ready,
             )
 
     def _schedule_finalization_retry(self, key: tuple[str, int]) -> None:
@@ -454,13 +461,13 @@ class ApiInstrumentation:
                         return
                 continue
             with self._lock:
-                self._finalization_inflight.discard(key)
-                self._finalization_retries.pop(key, None)
                 if (
                     not recorded
                     or self._closed
                     or not self.collector.is_current_run(run_id)
                 ):
+                    self._finalization_inflight.discard(key)
+                    self._finalization_retries.pop(key, None)
                     return
                 self._mark_finalized_locked(run_id, block, events)
                 return
@@ -470,6 +477,9 @@ class ApiInstrumentation:
     ) -> None:
         heights = {block.proposal.header.height for block in blocks}
         with self._lock:
+            self._archived_heights.update(
+                (run_id, height) for height in heights
+            )
             for pending in self._pending.values():
                 if pending.event.run_id == run_id and pending.height in heights:
                     pending.ready = True
@@ -605,12 +615,18 @@ class ApiInstrumentation:
     async def flush_ready(self, run_id: str) -> FlushResult:
         """Publie les événements prêts et conserve tout échec retryable."""
         self.bind_loop()
+        current = asyncio.current_task()
         while True:
             with self._lock:
                 candidates = [
                     (key, pending)
                     for key, pending in self._pending.items()
-                    if key[0] == run_id and pending.ready
+                    if key[0] == run_id
+                    and pending.ready
+                    and (
+                        current is None
+                        or self._emission_inflight.get(key) is not current
+                    )
                 ]
             if not candidates:
                 return FlushResult(completed=True)
@@ -631,6 +647,7 @@ class ApiInstrumentation:
     async def wait_for_flush(self, run_id: str) -> FlushResult:
         """Attend les retries du run puis rend l'état réel de sa file prête."""
         self.bind_loop()
+        current = asyncio.current_task()
         while True:
             with self._lock:
                 tasks = {
@@ -638,14 +655,14 @@ class ApiInstrumentation:
                     for (task_run_id, _), task in (
                         self._finalization_retry_tasks.items()
                     )
-                    if task_run_id == run_id
+                    if task_run_id == run_id and task is not current
                 }
                 tasks.update(
                     task
                     for (task_run_id, _), task in (
                         self._emission_inflight.items()
                     )
-                    if task_run_id == run_id
+                    if task_run_id == run_id and task is not current
                 )
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
@@ -657,8 +674,15 @@ class ApiInstrumentation:
                     for key in (
                         *self._finalization_retries,
                         *self._finalization_inflight,
-                        *self._emission_inflight,
                     )
+                ) or any(
+                    task_run_id == run_id and task is not current
+                    for (task_run_id, _), task in (
+                        self._emission_inflight.items()
+                    )
+                )
+                failed = any(
+                    key[0] == run_id for key in self.failed_finalizations
                 )
                 ready_remaining = any(
                     key[0] == run_id and pending.ready
@@ -666,6 +690,8 @@ class ApiInstrumentation:
                 )
             if active:
                 continue
+            if failed:
+                return FlushResult(completed=False)
             if ready_remaining and result.completed:
                 return FlushResult(completed=False, retryable=True)
             return result
@@ -708,7 +734,7 @@ class ApiInstrumentation:
         scenario_id: str,
         result: ScenarioResult,
     ) -> None:
-        initial = await self.flush_ready(run_id)
+        initial = await self.wait_for_flush(run_id)
         if not initial.completed:
             return
         data = result.result if isinstance(result.result, dict) else {}
@@ -788,7 +814,7 @@ class ApiInstrumentation:
                         ready=True,
                     )
 
-        settled = await self.flush_ready(run_id)
+        settled = await self.wait_for_flush(run_id)
         if not settled.completed:
             return
         completed = result.status == "completed"

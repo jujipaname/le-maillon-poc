@@ -719,7 +719,17 @@ async def test_finalization_retries_transient_errors_before_success_marker(
         key = (run_id, 0)
         assert key in instrumentation._finalized_heights
         assert not instrumentation.errors
+        pending = instrumentation._pending[
+            (run_id, f"{run_id}:0:BLOCK_FINALIZED")
+        ]
+        assert not pending.ready
+        assert not [
+            event
+            for event in instrumentation.emitted_events(run_id)
+            if event.type == "BLOCK_FINALIZED"
+        ]
         instrumentation.archive_synchronized(run_id, (block,))
+        assert pending.ready
         settled = await instrumentation.wait_for_flush(run_id)
         assert settled.completed
         block_events = [
@@ -732,10 +742,365 @@ async def test_finalization_retries_transient_errors_before_success_marker(
 
 
 @pytest.mark.asyncio
+async def test_real_finalize_archive_before_retry_orders_events_before_completion(
+    tmp_path, monkeypatch
+):
+    from le_maillon.domain.models import ScenarioResult
+    from le_maillon.scenarios.first_payment import (
+        _demo_transaction,
+        finalize_proposal,
+        synchronize_archive,
+    )
+
+    async with running_api(tmp_path) as (app, client):
+        simulator = app.state.simulator
+        run_id = simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        original_record = collector.record_finalized
+        original_archive = instrumentation.archive_synchronized
+        calls = 0
+        archive_call_counts = []
+
+        def fail_twice(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise RuntimeError("panne transient du vrai chemin injectée")
+            return original_record(*args, **kwargs)
+
+        def archive_spy(archive_run_id, blocks):
+            archive_call_counts.append(calls)
+            return original_archive(archive_run_id, blocks)
+
+        monkeypatch.setattr(collector, "record_finalized", fail_twice)
+        monkeypatch.setattr(instrumentation, "archive_synchronized", archive_spy)
+
+        async def one_payment(sim, config):
+            transaction = _demo_transaction(
+                sim,
+                sender="association-demo",
+                recipient="citizen-demo",
+                tx_type="mint",
+                amount=100_000_000,
+            )
+            finalized = await finalize_proposal(
+                sim,
+                (transaction,),
+                run_id=run_id,
+            )
+            # Seul le vrai hook du chemin finalize → archive est appelé, avant
+            # que la boucle ne laisse le retry naturel s'exécuter.
+            synchronize_archive(sim, (finalized.block,), run_id=run_id)
+            return ScenarioResult(
+                scenario_id="",
+                requested_name="first_payment",
+                canonical_name="first_payment",
+                status="completed",
+                result={},
+            )
+
+        await simulator.register_scenario("first_payment", one_payment)
+        response = await client.post(
+            "/scenario/first_payment",
+            json=scenario_payload("first_payment"),
+        )
+        assert response.status_code == 202, response.text
+        scenario_id = response.json()["scenario_id"]
+        result = await _scenario_result_from_history(app, scenario_id)
+        assert result.status == "completed", result.error
+        await _wait_for_watcher_exit(app, scenario_id)
+        settled = await instrumentation.wait_for_flush(run_id)
+
+        assert settled.completed
+        assert calls == 3
+        assert archive_call_counts == [1]
+        assert _finalized_total(app, run_id) == 1
+        events = instrumentation.emitted_events(run_id)
+        block_events = [
+            event
+            for event in events
+            if event.type in {"BLOCK_FINALIZED", "PAYMENT_ACCEPTED"}
+        ]
+        assert len(block_events) == 2
+        assert len({event.event_id for event in block_events}) == 2
+        completion_indexes = [
+            index
+            for index, event in enumerate(events)
+            if event.type == "SCENARIO_COMPLETED"
+        ]
+        assert completion_indexes == [len(events) - 1]
+        assert all(
+            events.index(event) < completion_indexes[0]
+            for event in block_events
+        )
+        assert not any(
+            pending.ready
+            for (pending_run_id, _), pending in instrumentation._pending.items()
+            if pending_run_id == run_id
+        )
+        assert not instrumentation.errors
+
+
+@pytest.mark.asyncio
+async def test_scenario_completion_waits_for_blocked_finalization_retry(
+    tmp_path, monkeypatch
+):
+    import threading
+    import time
+
+    from le_maillon.domain.models import ScenarioResult
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        original_record = collector.record_finalized
+        original_retry = instrumentation._retry_finalization
+        retry_entered = threading.Event()
+        release_retry = threading.Event()
+        calls = 0
+
+        async def gated_retry(key):
+            retry_entered.set()
+            await asyncio.to_thread(release_retry.wait)
+            await original_retry(key)
+
+        def fail_once(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("premier échec avant retry bloqué")
+            return original_record(*args, **kwargs)
+
+        monkeypatch.setattr(instrumentation, "_retry_finalization", gated_retry)
+        monkeypatch.setattr(collector, "record_finalized", fail_once)
+        block = _telemetry_block()
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            block,
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        instrumentation.archive_synchronized(run_id, (block,))
+        result = ScenarioResult(
+            scenario_id="scenario-concurrent",
+            requested_name="first_payment",
+            canonical_name="first_payment",
+            status="completed",
+            result={},
+        )
+        completion = asyncio.create_task(
+            instrumentation.emit_scenario_result(
+                run_id,
+                "scenario-concurrent",
+                result,
+            )
+        )
+        try:
+            entered = await asyncio.wait_for(
+                asyncio.to_thread(retry_entered.wait, 2),
+                timeout=3,
+            )
+            assert entered
+            await asyncio.sleep(0.05)
+            assert not completion.done()
+            assert "SCENARIO_COMPLETED" not in {
+                event.type
+                for event in instrumentation.emitted_events(run_id)
+            }
+        finally:
+            release_retry.set()
+
+        await asyncio.wait_for(completion, timeout=2)
+        settled = await instrumentation.wait_for_flush(run_id)
+        assert settled.completed
+        assert calls == 2
+        events = instrumentation.emitted_events(run_id)
+        block_indexes = [
+            index
+            for index, event in enumerate(events)
+            if event.type == "BLOCK_FINALIZED"
+        ]
+        completion_indexes = [
+            index
+            for index, event in enumerate(events)
+            if event.type == "SCENARIO_COMPLETED"
+        ]
+        assert len(block_indexes) == 1
+        assert completion_indexes == [len(events) - 1]
+        assert block_indexes[0] < completion_indexes[0]
+        assert not instrumentation.errors
+
+
+@pytest.mark.asyncio
+async def test_finalization_mark_is_atomic_for_concurrent_wait_for_flush(
+    tmp_path, monkeypatch
+):
+    import threading
+    import time
+
+    from le_maillon.api.app import _FinalizationRetry
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        collector = app.state.telemetry_collector
+        instrumentation = app.state.instrumentation
+        original_record = collector.record_finalized
+        original_queue = instrumentation._queue_event_locked
+        original_bind = instrumentation.bind_loop
+        block = _telemetry_block()
+        key = (run_id, 0)
+        commit_ns = time.monotonic_ns()
+        waiter_at_bind = threading.Event()
+        waiter_done = threading.Event()
+        waiter_thread = None
+        observations = []
+        waiter_errors = []
+
+        def record_and_seed_retry_state(*args, **kwargs):
+            # État représentatif du retry au moment où son enregistrement
+            # vient de réussir : le succès doit nettoyer le tout atomiquement.
+            with instrumentation._lock:
+                instrumentation._finalization_retries[key] = _FinalizationRetry(
+                    run_id=run_id,
+                    block=block,
+                    proposition_ns=commit_ns - 1_000,
+                    commit_ns=commit_ns,
+                    events=("BLOCK_FINALIZED",),
+                )
+                instrumentation.failed_finalizations[key] = RuntimeError(
+                    "ancien échec à nettoyer"
+                )
+            return original_record(*args, **kwargs)
+
+        def concurrent_waiter():
+            try:
+                result = asyncio.run(instrumentation.wait_for_flush(run_id))
+                with instrumentation._lock:
+                    observations.append(
+                        (
+                            result.completed,
+                            key in instrumentation._finalized_heights,
+                            key in instrumentation._finalization_retries,
+                            key in instrumentation._finalization_inflight,
+                            key in instrumentation.failed_finalizations,
+                            sum(
+                                pending_run_id == run_id
+                                for pending_run_id, _ in instrumentation._pending
+                            ),
+                        )
+                    )
+            except BaseException as exc:  # noqa: BLE001 - assertion du thread
+                waiter_errors.append(exc)
+            finally:
+                waiter_done.set()
+
+        def bind_spy():
+            if threading.current_thread().name == "a1-atomic-waiter":
+                waiter_at_bind.set()
+            return original_bind()
+
+        def queue_spy(*args, **kwargs):
+            nonlocal waiter_thread
+            if (
+                args[1] == f"{run_id}:0:BLOCK_FINALIZED"
+                and waiter_thread is None
+            ):
+                waiter_thread = threading.Thread(
+                    target=concurrent_waiter,
+                    name="a1-atomic-waiter",
+                    daemon=True,
+                )
+                waiter_thread.start()
+                assert waiter_at_bind.wait(timeout=1)
+                assert not waiter_done.wait(timeout=0.05), (
+                    "wait_for_flush est rendu pendant le marquage atomique"
+                )
+            return original_queue(*args, **kwargs)
+
+        monkeypatch.setattr(collector, "record_finalized", record_and_seed_retry_state)
+        monkeypatch.setattr(instrumentation, "bind_loop", bind_spy)
+        monkeypatch.setattr(instrumentation, "_queue_event_locked", queue_spy)
+        try:
+            await asyncio.to_thread(
+                instrumentation.finalization_succeeded,
+                run_id,
+                block,
+                commit_ns - 1_000,
+                commit_ns,
+                ("BLOCK_FINALIZED",),
+            )
+            assert waiter_thread is not None
+            assert await asyncio.to_thread(waiter_done.wait, 2)
+        finally:
+            if waiter_thread is not None:
+                await asyncio.to_thread(waiter_thread.join, 2)
+
+        assert not waiter_thread.is_alive()
+        assert not waiter_errors
+        assert observations == [(True, True, False, False, False, 1)]
+        instrumentation.bind_loop()
+        instrumentation.archive_synchronized(run_id, (block,))
+        settled = await instrumentation.wait_for_flush(run_id)
+        assert settled.completed
+        assert not instrumentation.errors
+
+
+@pytest.mark.asyncio
+async def test_wait_for_flush_from_emission_task_does_not_self_await(
+    tmp_path, monkeypatch
+):
+    import time
+
+    async with running_api(tmp_path) as (app, _client):
+        run_id = app.state.simulator.run_id
+        instrumentation = app.state.instrumentation
+        hub = app.state.telemetry_hub
+        original_emit = hub.emit_event
+        reentered = False
+        calls = 0
+
+        async def reentrant_emit(run_id, event_id, event_type, message):
+            nonlocal reentered, calls
+            calls += 1
+            if event_type == "BLOCK_FINALIZED" and not reentered:
+                reentered = True
+                nested = await instrumentation.wait_for_flush(run_id)
+                assert not nested.completed
+            return await original_emit(run_id, event_id, event_type, message)
+
+        monkeypatch.setattr(hub, "emit_event", reentrant_emit)
+        block = _telemetry_block()
+        commit_ns = time.monotonic_ns()
+        instrumentation.finalization_succeeded(
+            run_id,
+            block,
+            commit_ns - 1_000,
+            commit_ns,
+            ("BLOCK_FINALIZED",),
+        )
+        instrumentation.archive_synchronized(run_id, (block,))
+
+        settled = await asyncio.wait_for(
+            instrumentation.wait_for_flush(run_id),
+            timeout=2,
+        )
+        assert settled.completed
+        assert reentered
+        assert calls == 1
+        assert not instrumentation.errors
+
+
+@pytest.mark.asyncio
 async def test_finalization_permanent_failure_is_visible_and_bounded(
     tmp_path, monkeypatch
 ):
     import time
+
+    from le_maillon.domain.models import ScenarioResult
 
     async with running_api(tmp_path) as (app, _client):
         run_id = app.state.simulator.run_id
@@ -769,6 +1134,22 @@ async def test_finalization_permanent_failure_is_visible_and_bounded(
         assert key in instrumentation.failed_finalizations
         assert instrumentation.errors
         assert key not in instrumentation._finalization_inflight
+        await instrumentation.emit_scenario_result(
+            run_id,
+            "scenario-permanent",
+            ScenarioResult(
+                scenario_id="scenario-permanent",
+                requested_name="first_payment",
+                canonical_name="first_payment",
+                status="completed",
+                result={},
+            ),
+        )
+        assert "SCENARIO_COMPLETED" not in {
+            event.type for event in instrumentation.emitted_events(run_id)
+        }
+        assert key in instrumentation.failed_finalizations
+        assert instrumentation.errors
         await instrumentation.aclose()
         assert instrumentation._retry_tasks == set()
 
