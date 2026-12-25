@@ -56,7 +56,7 @@ Le corps `/tx` du HTML est précisément :
   "amount_eurc": 12.5,
   "from": "citizen-demo",
   "to": "merchant-demo",
-  "memo": "valeur du champ p0TxMemo"
+  "memo": "Monnaie locale de test — paiement de test"
 }
 ```
 
@@ -120,7 +120,7 @@ La première frame d’une nouvelle connexion est un snapshot réel :
 
 Le snapshot contient aussi `economy_model`, `storage`, `consensus`, `crypto`, `scenario`, `host` et `audit`. `p0Update()` accepte des alias de compatibilité (`blockHeight`, `real_tps`, `signature_latency_ms`, `fraud_count`, `node_id`, `fragments`) mais les champs canoniques ci-dessus sont ceux produits par FastAPI ; aucun identifiant n’est réécrit dans le HTML.
 
-Un événement est porté par `telemetry.event` avec `event_id`, `run_id`, `type` et `message`. Les fins de scénario sont `SCENARIO_COMPLETED` ou `SCENARIO_FAILED`, avec le même `scenario_id` dans `event_id` et `message` ; l’ID de succès est `{run_id}:{scenario_id}:completed`. `load_ramp` conserve son nom demandé et produit le résultat canonique `load_test`.
+Une frame d’événement contient `{telemetry:…,event:{…}}` ; le même événement est aussi porté par `telemetry.event`. Il possède `event_id`, `run_id`, `type` et `message`. Les fins de scénario sont `SCENARIO_COMPLETED` ou `SCENARIO_FAILED`, avec le même `scenario_id` dans `event_id` et `message` ; l’ID de succès est `{run_id}:{scenario_id}:completed`. `load_ramp` conserve son nom demandé et produit le résultat canonique `load_test`.
 
 Après le `POST /reset` final, une nouvelle connexion reçoit le snapshot du **nouveau** `run_id`, à hauteur 0, sans rejouer les anciens événements de completion pendant une fenêtre d’observation. Les événements d’un ancien run ne sont pas acceptés dans le nouveau.
 
@@ -128,11 +128,35 @@ Après le `POST /reset` final, une nouvelle connexion reçoit le snapshot du **n
 
 Les origines par défaut incluent `null`, `http://localhost:3000` et `http://127.0.0.1:3000`, ainsi que les variantes localhost/127.0.0.1 des ports 8080 et 5173. Les méthodes autorisées sont `GET`, `POST`, `OPTIONS` ; l’en-tête `content-type` est autorisé et les credentials sont désactivés. La sonde réelle effectue des preflights avec **`Origin: null`** et **`Origin: http://localhost:3000`**.
 
-## Résultats live réels
+## Résultats live réels — 2026-12-25
 
-_La sonde n’a pas encore été exécutée à ce stade du commit statique. Les statuts, IDs, métriques, durées et l’arrêt du PID seront consignés ici après exécution ; aucun résultat n’est prérempli._
+La sonde a été exécutée contre le vrai uvicorn `le_maillon.api.app:app`, dans la session tmux `le-maillon-task19-uvicorn`, après vérification du port 8000 libre et attente d’OpenAPI 200. **Le parcours s’est arrêté au handshake WebSocket initial ; il ne constitue pas une validation live réussie.**
 
-Les preuves machine détaillées sont écrites dans `.superpowers/sdd/PLAN_P0/task-19-live-results.json` (ignoré par Git) et consolidées dans `.superpowers/sdd/PLAN_P0/task-19-report.md`.
+| Étape du brief | Résultat réel |
+|---|---|
+| `GET /openapi.json` | **200**, corps OpenAPI avec `paths`, durée 0,002079 s |
+| Preflight `Origin: null` | **200**, `access-control-allow-origin: null`, durée 0,001248 s |
+| Preflight `Origin: http://localhost:3000` | **200**, origine renvoyée identique, durée 0,000945 s |
+| Première connexion `ws://127.0.0.1:8000/ws/telemetry` | **Échec du handshake HTTP 404**, aucune frame snapshot reçue, durée 0,001099 s |
+| `/config`, `/reset` initial, les trois `/tx` et les sept scénarios | **Non exécutés** : le brief impose le snapshot WS initial avant ces appels ; aucun statut ou ID n’est inventé |
+| `/reset` final et contrôle de rejeu | **Non exécutés** : aucun run n’avait été créé par le parcours |
+| Code de la sonde | **1**, `ok:false`, un échec `WebSocketError: handshake WebSocket refusé: b'HTTP/1.1 404 Not Found'` |
+
+Le log uvicorn donne la cause explicite : `No supported WebSocket library detected`, avec `websockets` et `wsproto` absents de `.venv`. Conformément au brief, **aucun paquet n’a été installé** et aucune bibliothèque serveur de substitution n’a été ajoutée. Les tests unitaires du client stdlib passent, mais ils ne doivent pas être confondus avec une connexion au vrai serveur.
+
+La tentative finale a eu lieu à `2026-12-25T20:45:06Z` avec la sonde SHA-256 `3a6b12f15be723494c4cd94502c148d9e32c1ae465778a4042c93ef9292ff909`. Le PID créé, **224191**, a reçu `SIGTERM`, s’est arrêté proprement et la session tmux a disparu. Le port 8000 est redevenu libre. Le log ne contient aucune traceback. Les preuves machine détaillées sont dans :
+
+- `.superpowers/sdd/PLAN_P0/task-19-live-results.json` ;
+- `.superpowers/sdd/PLAN_P0/task-19-server-results.json` ;
+- `~/le-maillon-task19-uvicorn.log` ;
+- `.superpowers/sdd/PLAN_P0/task-19-report.md` (ces fichiers `.superpowers/` sont ignorés par Git).
+
+### Gates locaux associés
+
+- Contrat statique + helper d’environnement + tests unitaires de la sonde : **14 passed**.
+- `tests/test_p0_loops.py` : **47 passed**.
+- Suite complète avec `LE_MAILLON_ORIGINAL_HTML` prescrit : **1313 passed, 8 skipped**. Les huit skips sont ceux de liboqs, absent ; `pqcrypto-ml-dsa-65` est bien réel, sélectionné par `auto` et testé (**19 passed, 8 skipped** dans `tests/crypto/test_mldsa.py`).
+- La sonde live reste en échec comme ci-dessus : le gate « sonde live code 0 » n’est donc **pas satisfait**.
 
 ## Reproduction
 
@@ -152,4 +176,12 @@ LE_MAILLON_BASE_URL=http://127.0.0.1:8000 \
   .venv/bin/python tests/contract/live_probe.py
 ```
 
-La sonde WebSocket utilise uniquement la bibliothèque standard : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Aucun package n’est installé.
+Tests unitaires de la sonde et suite complète avec la même source originale :
+
+```bash
+.venv/bin/pytest tests/contract/test_live_probe.py -v
+LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
+  .venv/bin/pytest -q
+```
+
+La sonde WebSocket utilise uniquement la bibliothèque standard : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Aucun package n’est installé. Dans l’environnement actuel, la commande live ci-dessus retourne 1 au handshake initial tant que le serveur uvicorn ne dispose pas de `websockets` ou `wsproto` ; il faut une autorisation explicite pour changer cet environnement avant de pouvoir exécuter les étapes métier.
