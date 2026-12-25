@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T21:24:34Z",
+  "updated_at": "2026-12-25T21:27:11Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -424,18 +424,36 @@
           "immediate_pause_reasons": [
             "task-19-live-probe-exit-status-ignores-ok"
           ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:27:11Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-live-scenario-preconditions-and-oracles"
+          ],
+          "decision": "Live ok=false : load_test/load_ramp exigent une genèse hauteur 0, network_partition une archive vide, et les oracles attaques de la sonde ignorent le paiement manuel hauteur 2→3. Arbitrage Flo requis avant correction sonde.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-live-preconditions-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-live-scenario-preconditions-and-oracles"
+          ]
         }
       ],
       "pause_lift": {
         "recorded_at": "2026-12-25T21:24:34Z",
         "scope": "task-19-live-probe-exit-fixed",
         "decision": "Correctif 56e22d793987936c6c2268a9b30d4172859f130b vérifié par le contrôleur : 10 tests sonde, 16 contrat, 47 détecteur, 1316 passed/8 skipped. Reprise live uniquement ; expire à la prochaine revue.",
-        "active": true,
+        "active": false,
         "model": "mammouth/mistral-5-flash#max",
         "preflight_session": "ses_d50ec626cffe7X6H9SI8NooXwr",
         "lift_reasons": [
           "immediate_pause:task-19-live-probe-exit-status-ignores-ok"
-        ]
+        ],
+        "expired_at": "2026-12-25T21:27:11Z",
+        "expiry_reason": "new_cycle_recorded"
       }
     }
   },
