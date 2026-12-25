@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T21:36:27Z",
+  "updated_at": "2026-12-25T21:47:16Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -440,17 +440,44 @@
           "immediate_pause_reasons": [
             "task-19-live-scenario-preconditions-and-oracles"
           ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:37:56Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota avant toute édition sur la correction préconditions ; repli Mistral 5 Flash #max autorisé. HEAD fe96ab5 inchangé.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-precondition-deepseek-quota.log"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T21:44:48Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-load-test-checkpoint-oracle-includes-genesis"
+          ],
+          "decision": "Revue contrôleur : oracle sonde attend checkpoints avec genèse 0 alors que load_test.py retourne [5,10,15,20,25,30]. Correction TDD sonde uniquement dans option 1 approuvée.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-load-checkpoint-oracle-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-load-test-checkpoint-oracle-includes-genesis"
+          ]
         }
       ],
       "pause_lift": {
-        "recorded_at": "2026-12-25T21:36:27Z",
-        "scope": "task-19-live-preconditions-probe-only",
-        "decision": "Flo approuve option 1 : correction sonde uniquement. Run initial first_payment + tx manuel + trois attaques avec hauteurs/archive mesurées avant/après ; resets explicites journalisés avant load_test, load_ramp et network_partition ; reset final sans rejeu. Aucun changement backend/économie/consensus.",
+        "recorded_at": "2026-12-25T21:47:16Z",
+        "scope": "task-19-load-checkpoint-oracle-fixed",
+        "decision": "Correctif a32334d25455ed0744edb12800ba25aa0d115f9a vérifié par le contrôleur : 24 tests sonde, 30 contrat, 47 détecteur, 1330 passed/8 skipped. Reprise du live option 1 uniquement ; expire à la prochaine revue.",
         "active": true,
-        "model": "opencode/deepseek-v4.1-flash-free",
-        "preflight_session": "ses_d50ddda8dffeV86NnXCVREYxYR",
+        "model": "mammouth/mistral-5-flash#max",
+        "preflight_session": "ses_d50dc52b0ffetOVW5vSyPFejIF",
         "lift_reasons": [
-          "immediate_pause:task-19-live-scenario-preconditions-and-oracles"
+          "immediate_pause:task-19-load-test-checkpoint-oracle-includes-genesis"
         ]
       }
     }
