@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import math
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -33,16 +35,17 @@ class _FinalizedSample:
 @dataclass
 class _RunTelemetryState:
     started_ns: int
-    block_height: int = 0
     last_latency_ms: float = 0.0
+    last_latency_key: tuple[int, int] | None = None
     finalized_samples: list[_FinalizedSample] = field(default_factory=list)
+    finalized_samples_pre_start: int = 0
     signature_durations_ns: deque[int] = field(
         default_factory=lambda: deque(maxlen=SIGNATURE_WINDOW)
     )
     total_signature_samples: int = 0
     total_finalized_samples: int = 0
-    fraud_alerts: int = 0
     seen_event_ids: set[str] = field(default_factory=set)
+    recorded_fraud_event_ids: set[str] = field(default_factory=set)
 
 
 def _require_int(value: object, label: str, *, minimum: int = 0) -> int:
@@ -110,6 +113,9 @@ class TelemetryCollector:
         self._collector_started_ns = self._monotonic_ns()
         self._initial_run_id = self.simulator.run_id
         self._states: dict[str, _RunTelemetryState] = {}
+        # RLock : les helpers internes (_state_for_current_run, _metrics)
+        # peuvent être appelés depuis les enregistrements et le snapshot.
+        self._lock = threading.RLock()
 
     # --- Lecture du run pointé par var/current -------------------------------
 
@@ -150,20 +156,21 @@ class TelemetryCollector:
             return False
 
     def _state_for_current_run(self) -> tuple[str, _RunTelemetryState]:
-        run_id = self._verify_current_run()
-        for stale_run_id in tuple(self._states):
-            if stale_run_id != run_id:
-                del self._states[stale_run_id]
-        state = self._states.get(run_id)
-        if state is None:
-            started_ns = (
-                self._collector_started_ns
-                if run_id == self._initial_run_id
-                else self._monotonic_ns()
-            )
-            state = _RunTelemetryState(started_ns=started_ns)
-            self._states[run_id] = state
-        return run_id, state
+        with self._lock:
+            run_id = self._verify_current_run()
+            for stale_run_id in tuple(self._states):
+                if stale_run_id != run_id:
+                    del self._states[stale_run_id]
+            state = self._states.get(run_id)
+            if state is None:
+                started_ns = (
+                    self._collector_started_ns
+                    if run_id == self._initial_run_id
+                    else self._monotonic_ns()
+                )
+                state = _RunTelemetryState(started_ns=started_ns)
+                self._states[run_id] = state
+            return run_id, state
 
     # --- Enregistrements publics pour la Task 18 -----------------------------
 
@@ -175,7 +182,13 @@ class TelemetryCollector:
         commit_ns: int,
         transaction_count: int | None = None,
     ) -> bool:
-        """Enregistre un bloc finalisé ; retourne ``False`` si run obsolète."""
+        """Enregistre un bloc finalisé ; retourne ``False`` si run obsolète.
+
+        L'échantillon TPS est horodaté au ``commit_ns`` réel et non à l'appel.
+        Les timestamps sont validés avant toute mutation ; les commits futurs
+        sont refusés et les commits antérieurs au démarrage du run sont exclus
+        de la fenêtre TPS puis comptés dans l'audit.
+        """
         _require_nonempty_str(run_id, "run_id")
         if not isinstance(block, Block):
             raise TypeError("block doit être une instance de Block")
@@ -191,32 +204,46 @@ class TelemetryCollector:
         if isinstance(height, bool) or not isinstance(height, int) or height < 0:
             raise ValueError("hauteur de bloc invalide")
 
-        if not self.is_current_run(run_id):
-            return False
-        current_run_id, state = self._state_for_current_run()
-        if current_run_id != run_id:
-            return False
-        now_ns = self._monotonic_ns()
-        state.block_height = max(state.block_height, height)
-        state.last_latency_ms = (commit - proposition) / 1_000_000.0
-        state.finalized_samples.append(
-            _FinalizedSample(at_ns=now_ns, transactions=count)
-        )
-        state.total_finalized_samples += 1
-        return True
+        with self._lock:
+            now_ns = self._monotonic_ns()
+            if commit > now_ns:
+                raise ValueError("commit_ns ne doit pas être dans le futur")
+            if not self.is_current_run(run_id):
+                return False
+            current_run_id, state = self._state_for_current_run()
+            if current_run_id != run_id:
+                return False
+            if commit < state.started_ns:
+                state.finalized_samples_pre_start += 1
+            else:
+                state.finalized_samples.append(
+                    _FinalizedSample(at_ns=commit, transactions=count)
+                )
+            state.total_finalized_samples += 1
+            latency_key = (commit, height)
+            if (
+                state.last_latency_key is None
+                or latency_key >= state.last_latency_key
+            ):
+                state.last_latency_key = latency_key
+                state.last_latency_ms = (
+                    commit - proposition
+                ) / 1_000_000.0
+            return True
 
     def record_signature(self, run_id: str, duration_ns: int) -> bool:
         """Ajoute une durée de signature ; retourne ``False`` si obsolète."""
         _require_nonempty_str(run_id, "run_id")
         duration = _require_int(duration_ns, "duration_ns")
-        if not self.is_current_run(run_id):
-            return False
-        current_run_id, state = self._state_for_current_run()
-        if current_run_id != run_id:
-            return False
-        state.signature_durations_ns.append(duration)
-        state.total_signature_samples += 1
-        return True
+        with self._lock:
+            if not self.is_current_run(run_id):
+                return False
+            current_run_id, state = self._state_for_current_run()
+            if current_run_id != run_id:
+                return False
+            state.signature_durations_ns.append(duration)
+            state.total_signature_samples += 1
+            return True
 
     def record_event(
         self,
@@ -231,32 +258,34 @@ class TelemetryCollector:
         _require_nonempty_str(type, "type")
         if message.__class__ is not str:
             raise TypeError("message doit être une chaîne")
-        if not self.is_current_run(run_id):
-            return None
-        current_run_id, state = self._state_for_current_run()
-        if current_run_id != run_id:
-            return None
-        if event_id in state.seen_event_ids:
-            return None
-        state.seen_event_ids.add(event_id)
-        if type == "FRAUD_DETECTED":
-            state.fraud_alerts += 1
-        return TelemetryEvent(
-            event_id=event_id,
-            run_id=run_id,
-            type=type,
-            message=message,
-        )
+        with self._lock:
+            if not self.is_current_run(run_id):
+                return None
+            current_run_id, state = self._state_for_current_run()
+            if current_run_id != run_id:
+                return None
+            if event_id in state.seen_event_ids:
+                return None
+            state.seen_event_ids.add(event_id)
+            if type == "FRAUD_DETECTED":
+                state.recorded_fraud_event_ids.add(event_id)
+            return TelemetryEvent(
+                event_id=event_id,
+                run_id=run_id,
+                type=type,
+                message=message,
+            )
 
     # --- Audit et snapshot ----------------------------------------------------
 
     @property
     def signature_sample_count(self) -> int:
         try:
-            _, state = self._state_for_current_run()
+            with self._lock:
+                _, state = self._state_for_current_run()
+                return state.total_signature_samples
         except RuntimeError:
             return 0
-        return state.total_signature_samples
 
     def _load_psutil(self) -> Any:
         if self._psutil is not None:
@@ -294,57 +323,136 @@ class TelemetryCollector:
         return host, cpu_pct, ram_mb
 
     def _metrics(
-        self, state: _RunTelemetryState, *, cpu_pct: float, ram_mb: float
-    ) -> tuple[dict[str, Any], dict[str, int]]:
-        now_ns = self._monotonic_ns()
-        cutoff_ns = now_ns - TPS_WINDOW_NS
-        samples = [
-            sample
-            for sample in state.finalized_samples
-            if cutoff_ns <= sample.at_ns <= now_ns
-        ]
-        state.finalized_samples = samples
-        transaction_total = sum(sample.transactions for sample in samples)
-        elapsed_ns = now_ns - state.started_ns
-        if elapsed_ns < 0:
-            elapsed_ns = 0
-        effective_window_ns = min(TPS_WINDOW_NS, elapsed_ns)
-        if transaction_total == 0 or effective_window_ns <= 0:
-            tps = 0.0
-        else:
-            tps = transaction_total / (effective_window_ns / 1_000_000_000.0)
+        self,
+        state: _RunTelemetryState,
+        *,
+        cpu_pct: float,
+        ram_mb: float,
+        block_height: int,
+        fraud_alerts: int,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        with self._lock:
+            now_ns = self._monotonic_ns()
+            window_start_ns = max(
+                state.started_ns, now_ns - TPS_WINDOW_NS
+            )
+            samples = [
+                sample
+                for sample in state.finalized_samples
+                if window_start_ns <= sample.at_ns <= now_ns
+            ]
+            state.finalized_samples = samples
+            transaction_total = sum(sample.transactions for sample in samples)
+            elapsed_ns = now_ns - state.started_ns
+            if elapsed_ns < 0:
+                elapsed_ns = 0
+            effective_window_ns = min(TPS_WINDOW_NS, elapsed_ns)
+            if transaction_total == 0 or effective_window_ns <= 0:
+                tps = 0.0
+            else:
+                tps = transaction_total / (
+                    effective_window_ns / 1_000_000_000.0
+                )
 
-        durations = state.signature_durations_ns
-        if durations:
-            pqc_signing_ms = (sum(durations) / len(durations)) / 1_000_000.0
-        else:
-            pqc_signing_ms = 0.0
+            durations = state.signature_durations_ns
+            if durations:
+                pqc_signing_ms = (
+                    sum(durations) / len(durations)
+                ) / 1_000_000.0
+            else:
+                pqc_signing_ms = 0.0
 
-        metrics = {
-            "block_height": state.block_height,
-            "tps": float(tps),
-            "block_latency_ms": float(state.last_latency_ms),
-            "pqc_signing_ms": float(pqc_signing_ms),
-            "cpu_pct": float(cpu_pct),
-            "ram_mb": float(ram_mb),
-            "fraud_alerts": state.fraud_alerts,
-        }
-        audit = {
-            "signature_samples_total": state.total_signature_samples,
-            "signature_samples_window": len(durations),
-            "finalized_samples_total": state.total_finalized_samples,
-            "finalized_samples_window": len(samples),
-        }
-        return metrics, audit
+            metrics = {
+                "block_height": block_height,
+                "tps": float(tps),
+                "block_latency_ms": float(state.last_latency_ms),
+                "pqc_signing_ms": float(pqc_signing_ms),
+                "cpu_pct": float(cpu_pct),
+                "ram_mb": float(ram_mb),
+                "fraud_alerts": fraud_alerts,
+            }
+            audit = {
+                "signature_samples_total": state.total_signature_samples,
+                "signature_samples_window": len(durations),
+                "finalized_samples_total": state.total_finalized_samples,
+                "finalized_samples_window": len(samples),
+                "finalized_samples_pre_start": (
+                    state.finalized_samples_pre_start
+                ),
+                "sources": {
+                    "block_height": "archive",
+                    "fraud_alerts": (
+                        "scenario_results_then_recorded_events"
+                    ),
+                    "tps": "explicit_monotonic_instrumentation",
+                    "latencies": "explicit_monotonic_instrumentation",
+                },
+            }
+            return metrics, audit
 
-    def _scenario_snapshot(self) -> dict[str, Any]:
+    def _archive_height(self) -> int:
+        height = 0
+        for block in self.simulator.archive_storage.iter_blocks():
+            height = block.proposal.header.height
+        return height
+
+    def _fraud_alerts(
+        self,
+        state: _RunTelemetryState,
+        results: tuple[Any, ...],
+    ) -> int:
+        """Compte les fraudes du run courant sans double comptage.
+
+        Priorité aux résultats de scénario du run courant : si au moins un
+        résultat expose ``fraud_alerts`` ou ``fraud_events``, on additionne
+        ``fraud_alerts`` quand il est présent, sinon ``len(fraud_events)``.
+        Les événements manuels ``FRAUD_DETECTED`` ne sont comptés uniques
+        qu'en l'absence de résultat de scénario ; la Task 18 ne doit donc pas
+        rejouer les mêmes fraudes en événements manuels.
+        """
+        scenario_total = 0
+        scenario_source = False
+        for result in results:
+            data = result.result
+            if not isinstance(data, dict):
+                continue
+            has_alerts = "fraud_alerts" in data
+            has_events = "fraud_events" in data
+            if not has_alerts and not has_events:
+                continue
+            scenario_source = True
+            if has_alerts:
+                value = data.get("fraud_alerts")
+                if (
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and value >= 0
+                ):
+                    scenario_total += value
+                    continue
+            events = data.get("fraud_events")
+            if isinstance(events, (list, tuple)):
+                scenario_total += len(events)
+        if scenario_source:
+            return scenario_total
+        with self._lock:
+            return len(state.recorded_fraud_event_ids)
+
+    def _scenario_snapshot(
+        self, scenario_results: tuple[Any, ...] | None = None
+    ) -> dict[str, Any]:
         active_tasks = self.simulator.scenario_tasks
         active = [
             {"scenario_id": scenario_id, "status": "running"}
             for scenario_id in sorted(active_tasks)
         ]
         results: list[dict[str, Any]] = []
-        for result in self.simulator.scenario_results:
+        source_results = (
+            self.simulator.scenario_results
+            if scenario_results is None
+            else scenario_results
+        )
+        for result in source_results:
             safe_result = _json_safe(result.result)
             results.append(
                 {
@@ -367,9 +475,15 @@ class TelemetryCollector:
     def snapshot(
         self, event: TelemetryEvent | None = None
     ) -> TelemetrySnapshot:
+        """Snapshot synchrone : à appeler hors de la boucle asyncio.
+
+        Dans une boucle événementielle (hub, API), utiliser ``snapshot_async``
+        qui exécute ce snapshot dans un thread de travail.
+        """
         if event is not None and not isinstance(event, TelemetryEvent):
             raise TypeError("event doit être une instance de TelemetryEvent")
-        run_id, state = self._state_for_current_run()
+        with self._lock:
+            run_id, state = self._state_for_current_run()
         if event is not None and event.run_id != run_id:
             event = None
 
@@ -432,10 +546,21 @@ class TelemetryCollector:
             "signature_bytes": backend_info.signature_bytes,
         }
 
+        scenario_results = self.simulator.scenario_results
+        scenario = self._scenario_snapshot(scenario_results)
+        block_height = self._archive_height()
+        fraud_alerts = self._fraud_alerts(state, scenario_results)
         host, cpu_pct, ram_mb = self._host_metrics()
-        metrics, audit = self._metrics(
-            state, cpu_pct=cpu_pct, ram_mb=ram_mb
-        )
+        with self._lock:
+            metrics, audit = self._metrics(
+                state,
+                cpu_pct=cpu_pct,
+                ram_mb=ram_mb,
+                block_height=block_height,
+                fraud_alerts=fraud_alerts,
+            )
+        if self.current_run_id != run_id:
+            raise RuntimeError("run courant changé pendant le snapshot")
         return TelemetrySnapshot(
             run_id=run_id,
             metrics=metrics,
@@ -445,11 +570,22 @@ class TelemetryCollector:
             storage=storage,
             consensus=consensus,
             crypto=crypto,
-            scenario=self._scenario_snapshot(),
+            scenario=scenario,
             host=host,
             audit=audit,
             event=event,
         )
+
+    async def snapshot_async(
+        self, event: TelemetryEvent | None = None
+    ) -> TelemetrySnapshot:
+        """Exécute ``snapshot()`` via ``asyncio.to_thread``.
+
+        La collecte lourde (SQLite, fichiers, archive) s'exécute hors de la
+        boucle asyncio ; ``snapshot()`` synchrone reste disponible pour les
+        appelants déjà hors boucle.
+        """
+        return await asyncio.to_thread(self.snapshot, event)
 
 
 __all__ = [

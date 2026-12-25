@@ -255,6 +255,13 @@ async def test_snapshot_exposes_all_contract_fields_and_host_label(
             "signature_samples_window": 0,
             "finalized_samples_total": 0,
             "finalized_samples_window": 0,
+            "finalized_samples_pre_start": 0,
+            "sources": {
+                "block_height": "archive",
+                "fraud_alerts": "scenario_results_then_recorded_events",
+                "tps": "explicit_monotonic_instrumentation",
+                "latencies": "explicit_monotonic_instrumentation",
+            },
         }
 
 
@@ -275,25 +282,26 @@ async def test_tps_uses_monotone_60s_window_and_last_latency(
         assert collector.record_finalized(
             run_id,
             _make_block(1),
-            proposition_ns=1_000_000,
-            commit_ns=5_000_000,
+            proposition_ns=0,
+            commit_ns=0,
             transaction_count=3,
         )
         initial = collector.snapshot()
-        assert initial.metrics["block_height"] == 1
-        assert initial.metrics["block_latency_ms"] == pytest.approx(4.0)
+        # La hauteur vient de l'archive, vide dans ce scénario instrumenté.
+        assert initial.metrics["block_height"] == 0
+        assert initial.metrics["block_latency_ms"] == pytest.approx(0.0)
         assert initial.metrics["tps"] == 0.0
 
         clock.advance_ns(30 * 10**9)
         assert collector.record_finalized(
             run_id,
             _make_block(2),
-            proposition_ns=10_000_000,
-            commit_ns=22_000_000,
+            proposition_ns=30 * 10**9 - 12_000_000,
+            commit_ns=30 * 10**9,
             transaction_count=6,
         )
         at_30 = collector.snapshot()
-        assert at_30.metrics["block_height"] == 2
+        assert at_30.metrics["block_height"] == 0
         assert at_30.metrics["block_latency_ms"] == pytest.approx(12.0)
         assert at_30.metrics["tps"] == pytest.approx((3 + 6) / 30.0)
         assert at_30.audit["finalized_samples_total"] == 2
@@ -303,12 +311,12 @@ async def test_tps_uses_monotone_60s_window_and_last_latency(
         assert collector.record_finalized(
             run_id,
             _make_block(3),
-            proposition_ns=1_000_000,
-            commit_ns=2_500_000,
+            proposition_ns=61 * 10**9 - 1_500_000,
+            commit_ns=61 * 10**9,
             transaction_count=1,
         )
         at_61 = collector.snapshot()
-        assert at_61.metrics["block_height"] == 3
+        assert at_61.metrics["block_height"] == 0
         assert at_61.metrics["block_latency_ms"] == pytest.approx(1.5)
         assert at_61.metrics["tps"] == pytest.approx((6 + 1) / 60.0)
         assert at_61.audit["finalized_samples_total"] == 3
@@ -331,8 +339,8 @@ async def test_tps_caps_window_at_60s_since_collector_start(
         assert collector.record_finalized(
             run_id,
             _make_block(1),
-            proposition_ns=0,
-            commit_ns=1_000_000,
+            proposition_ns=100 * 10**9,
+            commit_ns=100 * 10**9,
             transaction_count=10,
         )
         assert collector.snapshot().metrics["tps"] == pytest.approx(10 / 60.0)
@@ -341,14 +349,22 @@ async def test_tps_caps_window_at_60s_since_collector_start(
         assert collector.record_finalized(
             run_id,
             _make_block(2),
-            proposition_ns=0,
-            commit_ns=2_000_000,
+            proposition_ns=111 * 10**9,
+            commit_ns=111 * 10**9,
             transaction_count=5,
         )
         assert collector.snapshot().metrics["tps"] == pytest.approx(15 / 60.0)
 
+        # À 60 s exactement, l'échantillon de 111 s reste inclus.
         clock.advance_ns(60 * 10**9)
         assert collector.snapshot().metrics["tps"] == pytest.approx(5 / 60.0)
+        assert collector.snapshot().audit["finalized_samples_window"] == 1
+
+        # À 61 s, il est exclu.
+        clock.advance_ns(10**9)
+        at_61 = collector.snapshot()
+        assert at_61.metrics["tps"] == 0.0
+        assert at_61.audit["finalized_samples_window"] == 0
 
 
 @pytest.mark.asyncio
@@ -515,8 +531,8 @@ async def test_real_storage_economy_scenario_and_reset_stale_run(
         collector.record_finalized(
             old_run,
             _make_block(9),
-            proposition_ns=1_000_000,
-            commit_ns=3_000_000,
+            proposition_ns=0,
+            commit_ns=0,
             transaction_count=4,
         )
         old_event = collector.record_event(
@@ -544,14 +560,21 @@ async def test_real_storage_economy_scenario_and_reset_stale_run(
             "signature_samples_window": 0,
             "finalized_samples_total": 0,
             "finalized_samples_window": 0,
+            "finalized_samples_pre_start": 0,
+            "sources": {
+                "block_height": "archive",
+                "fraud_alerts": "scenario_results_then_recorded_events",
+                "tps": "explicit_monotonic_instrumentation",
+                "latencies": "explicit_monotonic_instrumentation",
+            },
         }
 
         assert collector.record_signature(old_run, 9_000_000) is False
         assert collector.record_finalized(
             old_run,
             _make_block(10),
-            proposition_ns=1_000_000,
-            commit_ns=2_000_000,
+            proposition_ns=0,
+            commit_ns=0,
             transaction_count=5,
         ) is False
         assert collector.record_event(
@@ -588,3 +611,261 @@ async def test_real_storage_economy_scenario_and_reset_stale_run(
             assert repr(secret.secret_key) not in rendered
 
         assert math.isfinite(collector.snapshot().metrics["cpu_pct"])
+
+
+@pytest.mark.asyncio
+async def test_tps_uses_commit_timestamp_for_backfill_and_pre_start(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        clock = FakeMonotonic()
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=clock,
+            psutil_module=FakePsutil(),
+        )
+        clock.advance_ns(100 * 10**9)
+
+        # Backfill récent dans la fenêtre : commit à 90 s, enregistré à 100 s.
+        assert collector.record_finalized(
+            run_id,
+            _make_block(1),
+            proposition_ns=89 * 10**9,
+            commit_ns=90 * 10**9,
+            transaction_count=6,
+        )
+        # Backfill ancien postérieur au démarrage mais hors fenêtre des 60 s.
+        assert collector.record_finalized(
+            run_id,
+            _make_block(2),
+            proposition_ns=9 * 10**9,
+            commit_ns=10 * 10**9,
+            transaction_count=4,
+        )
+        snapshot = collector.snapshot()
+        assert snapshot.metrics["tps"] == pytest.approx(6 / 60.0)
+        assert snapshot.audit["finalized_samples_total"] == 2
+        assert snapshot.audit["finalized_samples_window"] == 1
+        assert snapshot.audit["finalized_samples_pre_start"] == 0
+
+        # Le backfill vieillit réellement : à 151 s le commit de 90 s est hors
+        # fenêtre, contrairement à un horodatage à l'enregistrement.
+        clock.advance_ns(51 * 10**9)
+        aged = collector.snapshot()
+        assert aged.metrics["tps"] == 0.0
+        assert aged.audit["finalized_samples_window"] == 0
+
+        # Un commit antérieur au démarrage est exclu et compté séparément.
+        await simulator.reset(_config())
+        new_run = simulator.run_id
+        assert new_run is not None
+        reset_clock = FakeMonotonic(start_ns=200 * 10**9)
+        restarted = TelemetryCollector(
+            simulator,
+            monotonic_ns=reset_clock,
+            psutil_module=FakePsutil(),
+        )
+        reset_clock.advance_ns(10 * 10**9)
+        assert restarted.record_finalized(
+            new_run,
+            _make_block(1),
+            proposition_ns=50 * 10**9,
+            commit_ns=60 * 10**9,
+            transaction_count=3,
+        )
+        pre_start = restarted.snapshot()
+        assert pre_start.metrics["tps"] == 0.0
+        assert pre_start.audit["finalized_samples_pre_start"] == 1
+        assert pre_start.audit["finalized_samples_window"] == 0
+
+
+@pytest.mark.asyncio
+async def test_future_commit_timestamp_is_rejected_without_mutation(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        clock = FakeMonotonic(start_ns=10 * 10**9)
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=clock,
+            psutil_module=FakePsutil(),
+        )
+        now_ns = clock.now_ns
+        with pytest.raises(ValueError):
+            collector.record_finalized(
+                run_id,
+                _make_block(1),
+                proposition_ns=now_ns,
+                commit_ns=now_ns + 1,
+                transaction_count=9,
+            )
+        snapshot = collector.snapshot()
+        assert snapshot.metrics["block_latency_ms"] == 0.0
+        assert snapshot.metrics["tps"] == 0.0
+        assert snapshot.audit["finalized_samples_total"] == 0
+        assert snapshot.audit["finalized_samples_window"] == 0
+        assert snapshot.audit["finalized_samples_pre_start"] == 0
+
+
+@pytest.mark.asyncio
+async def test_last_latency_ignores_out_of_order_commits(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        clock = FakeMonotonic()
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=clock,
+            psutil_module=FakePsutil(),
+        )
+        clock.advance_ns(100 * 10**9)
+        assert collector.record_finalized(
+            run_id,
+            _make_block(5),
+            proposition_ns=100 * 10**9 - 10_000_000,
+            commit_ns=100 * 10**9,
+            transaction_count=1,
+        )
+        assert collector.snapshot().metrics["block_latency_ms"] == pytest.approx(
+            10.0
+        )
+        # Commit plus ancien enregistré après : ne remplace pas la latence.
+        assert collector.record_finalized(
+            run_id,
+            _make_block(4),
+            proposition_ns=80 * 10**9,
+            commit_ns=90 * 10**9,
+            transaction_count=1,
+        )
+        assert collector.snapshot().metrics["block_latency_ms"] == pytest.approx(
+            10.0
+        )
+        # Même commit mais hauteur plus élevée : tuple (commit, height) gagne.
+        assert collector.record_finalized(
+            run_id,
+            _make_block(6),
+            proposition_ns=100 * 10**9 - 2_000_000,
+            commit_ns=100 * 10**9,
+            transaction_count=1,
+        )
+        assert collector.snapshot().metrics["block_latency_ms"] == pytest.approx(
+            2.0
+        )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_async_runs_sync_snapshot_in_worker_thread(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        original = collector.snapshot
+        threads: list[int] = []
+
+        def tracked(event=None):
+            threads.append(threading.get_ident())
+            return original(event)
+
+        collector.snapshot = tracked  # type: ignore[method-assign]
+        snapshot = await collector.snapshot_async()
+        assert snapshot.run_id == simulator.run_id
+        assert len(threads) == 1
+        assert threads[0] != threading.get_ident()
+
+
+@pytest.mark.asyncio
+async def test_real_scenario_derives_height_and_fraud_without_instrumentation(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        registry = importlib.import_module("le_maillon.scenarios.registry")
+        await registry.register_scenarios(simulator)
+        payment = await simulator.run_scenario("first_payment")
+        assert payment.status == "completed", payment.error
+        attack = await simulator.run_scenario("attack_corrupt_node")
+        assert attack.status == "completed", attack.error
+
+        blocks = list(simulator.archive_storage.iter_blocks())
+        assert blocks
+        expected_height = blocks[-1].proposal.header.height
+        assert expected_height > 0
+        expected_fraud = attack.result["fraud_alerts"]
+        assert expected_fraud > 0
+
+        snapshot = collector.snapshot()
+        assert snapshot.metrics["block_height"] == expected_height
+        assert snapshot.metrics["fraud_alerts"] == expected_fraud
+        # TPS/latences restent explicitement non instrumentés : zéro honnête.
+        assert snapshot.metrics["tps"] == 0.0
+        assert snapshot.metrics["block_latency_ms"] == 0.0
+        assert snapshot.audit["finalized_samples_total"] == 0
+        assert snapshot.audit["sources"]["block_height"] == "archive"
+        assert (
+            snapshot.audit["sources"]["fraud_alerts"]
+            == "scenario_results_then_recorded_events"
+        )
+
+        # Un événement manuel FRAUD_DETECTED ne double pas le résultat réel.
+        run_id = simulator.run_id
+        assert run_id is not None
+        assert collector.record_event(
+            run_id, "manual-fraud", "FRAUD_DETECTED", "alerte doublon"
+        )
+        assert collector.snapshot().metrics["fraud_alerts"] == expected_fraud
+
+        # Sans instrumentation record_finalized, la hauteur suit toujours
+        # l'archive réelle.
+        assert collector.snapshot().metrics["block_height"] == expected_height
+
+
+@pytest.mark.asyncio
+async def test_fraud_alerts_prioritize_scenario_results_over_manual_events(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        run_id = simulator.run_id
+        assert run_id is not None
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+
+        async def alerts_and_events(_sim, _config):
+            return {
+                "fraud_alerts": 5,
+                "fraud_events": [{"id": 1}, {"id": 2}],
+            }
+
+        async def events_only(_sim, _config):
+            return {"fraud_events": [{"id": 3}, {"id": 4}]}
+
+        first = await simulator.run_scenario(
+            "alerts_and_events", runner=alerts_and_events
+        )
+        second = await simulator.run_scenario(
+            "events_only", runner=events_only
+        )
+        assert first.status == "completed", first.error
+        assert second.status == "completed", second.error
+        assert collector.record_event(
+            run_id, "manual-1", "FRAUD_DETECTED", "alerte manuelle"
+        )
+        snapshot = collector.snapshot()
+        # 5 (fraud_alerts prioritaire sur ses 2 fraud_events) + 2 events_only.
+        # L'événement manuel n'est pas ajouté en présence de résultats.
+        assert snapshot.metrics["fraud_alerts"] == 7

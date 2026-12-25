@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import warnings
 from contextlib import asynccontextmanager
@@ -10,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from starlette.applications import Starlette
+from starlette.routing import WebSocketRoute
 
 from le_maillon.config import (
     EconomyConfig,
@@ -95,7 +98,13 @@ class FakeWebSocket:
     def __init__(self, *, gate: asyncio.Event | None = None) -> None:
         self.gate = gate
         self.sent: list[dict] = []
+        self.accepted = False
+        self.closed = False
+        self.close_calls = 0
         self._disconnect = asyncio.Event()
+
+    async def accept(self) -> None:
+        self.accepted = True
 
     async def send_json(self, data: dict) -> None:
         if self.gate is not None:
@@ -105,6 +114,11 @@ class FakeWebSocket:
     async def receive(self) -> dict:
         await self._disconnect.wait()
         return {"type": "websocket.disconnect", "code": 1000}
+
+    async def close(self) -> None:
+        self.closed = True
+        self.close_calls += 1
+        self._disconnect.set()
 
     def disconnect(self) -> None:
         self._disconnect.set()
@@ -147,7 +161,7 @@ async def test_hub_immediate_snapshot_tick_and_default_period(
             assert socket.sent[0]["telemetry"]["run_id"] == simulator.run_id
 
             collector.record_signature(simulator.run_id, 2_000_000)
-            assert hub.publish() == 1
+            assert await hub.publish() == 1
             await _wait_until(lambda: len(socket.sent) >= 2)
             assert socket.sent[1]["telemetry"]["metrics"][
                 "pqc_signing_ms"
@@ -203,7 +217,7 @@ async def test_hub_publishes_event_once_and_deduplicates(tmp_path: Path) -> None
                 run_id, "evt-1", "BLOCK_FINALIZED", "bloc 1"
             )
             assert event is not None
-            assert hub.publish_event(event) is True
+            assert await hub.publish_event(event) is True
             await _wait_until(lambda: len(_event_frames(socket)) == 1)
             frame = _event_frames(socket)[0]
             expected_event = {
@@ -216,14 +230,14 @@ async def test_hub_publishes_event_once_and_deduplicates(tmp_path: Path) -> None
             assert frame["telemetry"]["event"] == expected_event
 
             before = len(socket.sent)
-            assert hub.publish_event(event) is False
-            assert hub.emit_event(
+            assert await hub.publish_event(event) is False
+            assert await hub.emit_event(
                 run_id, "evt-1", "FRAUD_DETECTED", "doublon"
             ) is None
             await asyncio.sleep(0.03)
             assert len(socket.sent) == before
 
-            published = hub.emit_event(
+            published = await hub.emit_event(
                 run_id, "evt-2", "PAYMENT_ACCEPTED", "paiement accepté"
             )
             assert published is not None
@@ -259,7 +273,7 @@ async def test_hub_reconnect_has_no_history_and_no_duplicate(
             run_id, "evt-1", "BLOCK_FINALIZED", "premier"
         )
         assert event1 is not None
-        assert hub.publish_event(event1) is True
+        assert await hub.publish_event(event1) is True
         await _wait_until(lambda: len(_event_frames(first)) == 1)
         first.disconnect()
         await asyncio.wait_for(first_task, 2.0)
@@ -274,7 +288,7 @@ async def test_hub_reconnect_has_no_history_and_no_duplicate(
             assert "event" not in second.sent[0]
             assert "event" not in second.sent[0]["telemetry"]
 
-            assert hub.publish_event(event1) is False
+            assert await hub.publish_event(event1) is False
             await asyncio.sleep(0.03)
             assert len(second.sent) == 1
 
@@ -282,7 +296,7 @@ async def test_hub_reconnect_has_no_history_and_no_duplicate(
                 run_id, "evt-2", "PQC_VERIFIED", "vérifié"
             )
             assert event2 is not None
-            assert hub.publish_event(event2) is True
+            assert await hub.publish_event(event2) is True
             await _wait_until(lambda: len(_event_frames(second)) == 1)
             assert [f["event"]["event_id"] for f in _event_frames(second)] == [
                 "evt-2"
@@ -324,7 +338,7 @@ async def test_hub_slow_client_latest_wins_without_blocking_others(
                 )
                 assert event is not None
                 started = time.monotonic()
-                assert hub.publish_event(event) is True
+                assert await hub.publish_event(event) is True
                 assert time.monotonic() - started < 0.05
                 await asyncio.sleep(0.01)
 
@@ -375,13 +389,13 @@ async def test_hub_rejects_stale_run_and_forgets_event_ids_on_reset(
                 old_run, "same-event", "BLOCK_FINALIZED", "ancien"
             )
             assert old_event is not None
-            assert hub.publish_event(old_event) is True
+            assert await hub.publish_event(old_event) is True
             await _wait_until(lambda: len(_event_frames(socket)) == 1)
 
             await simulator.reset(_config())
             new_run = simulator.run_id
             assert new_run != old_run
-            assert hub.publish_event(old_event) is False
+            assert await hub.publish_event(old_event) is False
             await asyncio.sleep(0.03)
             assert len(_event_frames(socket)) == 1
 
@@ -389,7 +403,7 @@ async def test_hub_rejects_stale_run_and_forgets_event_ids_on_reset(
                 new_run, "same-event", "BLOCK_FINALIZED", "nouveau"
             )
             assert new_event is not None
-            assert hub.publish_event(new_event) is True
+            assert await hub.publish_event(new_event) is True
             await _wait_until(lambda: len(_event_frames(socket)) == 2)
             latest = _event_frames(socket)[1]
             assert latest["event"]["run_id"] == new_run
@@ -417,3 +431,230 @@ async def test_hub_start_and_close_cleanup_periodic_task(
         await hub.close()
         await hub.close()
         assert hub.client_count == 0
+        with pytest.raises(RuntimeError):
+            await hub.start()
+
+
+@pytest.mark.asyncio
+async def test_hub_snapshot_async_keeps_event_loop_responsive(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        started = threading.Event()
+        release = threading.Event()
+        original = collector.snapshot
+
+        def blocking_snapshot(event=None):
+            started.set()
+            assert release.wait(timeout=2.0)
+            return original(event)
+
+        collector.snapshot = blocking_snapshot  # type: ignore[method-assign]
+        hub = TelemetryHub(collector)
+
+        async def trigger() -> int | bool:
+            return await hub.publish()
+
+        publish_task = asyncio.create_task(trigger())
+        try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2.0
+            while not started.is_set():
+                assert loop.time() < deadline
+                await asyncio.sleep(0.005)
+
+            heartbeat_ran = False
+
+            async def heartbeat() -> None:
+                nonlocal heartbeat_ran
+                await asyncio.sleep(0.01)
+                heartbeat_ran = True
+
+            await asyncio.wait_for(heartbeat(), 0.5)
+            assert heartbeat_ran is True
+            assert not publish_task.done()
+        finally:
+            release.set()
+
+        assert await asyncio.wait_for(publish_task, 2.0) == 0
+        await hub.close()
+
+
+@pytest.mark.asyncio
+async def test_hub_close_cleans_connected_client_and_is_terminal(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector, period=0.05)
+        await hub.start()
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            assert socket.accepted is True
+            assert hub.client_count == 1
+            sender = hub._clients[0].sender_task
+            assert sender is not None
+
+            await asyncio.wait_for(hub.close(), 2.0)
+            assert hub.client_count == 0
+            assert socket.closed is True
+            assert hub._periodic_task is None
+            assert hub._clients == []
+            assert hub._connection_tasks == set()
+            assert hub._sender_tasks == set()
+            assert sender.done()
+            try:
+                await asyncio.wait_for(connection, 2.0)
+            except asyncio.CancelledError:
+                pass
+            assert connection.done()
+            assert await hub.publish() is False
+            with pytest.raises(RuntimeError):
+                await hub.start()
+            current = asyncio.current_task()
+            leftovers = [
+                task
+                for task in asyncio.all_tasks()
+                if task is not current
+                and not task.done()
+                and task.get_name().startswith("le-maillon:telemetry")
+            ]
+            assert leftovers == []
+            await hub.close()
+        finally:
+            if not connection.done():
+                connection.cancel()
+                try:
+                    await connection
+                except asyncio.CancelledError:
+                    pass
+            await hub.close()
+
+
+@pytest.mark.asyncio
+async def test_hub_handle_socket_closes_on_snapshot_error(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+
+        async def failing_snapshot(event=None):
+            raise RuntimeError("var/current en cours de reset")
+
+        collector.snapshot_async = failing_snapshot  # type: ignore[method-assign]
+        hub = TelemetryHub(collector)
+        socket = FakeWebSocket()
+        await asyncio.wait_for(hub.handle_socket(socket), 2.0)
+        assert socket.accepted is True
+        assert socket.closed is True
+        assert hub.client_count == 0
+        assert hub._connection_tasks == set()
+        await hub.close()
+
+
+@pytest.mark.asyncio
+async def test_hub_periodic_ignores_reset_frame_then_retries_next_tick(
+    tmp_path: Path,
+) -> None:
+    async with _running_simulator(tmp_path) as (simulator, _backend_used):
+        collector = TelemetryCollector(
+            simulator,
+            monotonic_ns=FakeMonotonic(),
+            psutil_module=FakePsutil(),
+        )
+        hub = TelemetryHub(collector, period=0.02)
+        socket = FakeWebSocket()
+        connection = asyncio.create_task(hub.handle_socket(socket))
+        try:
+            await _wait_until(lambda: len(socket.sent) >= 1)
+            original = collector.snapshot_async
+            calls = 0
+
+            async def flaky_snapshot(event=None):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("var/current en cours de reset")
+                return await original(event)
+
+            collector.snapshot_async = flaky_snapshot  # type: ignore[method-assign]
+            await hub.start()
+            await _wait_until(lambda: len(socket.sent) >= 2)
+            assert calls >= 2
+            assert (
+                socket.sent[0]["telemetry"]["run_id"] == simulator.run_id
+            )
+            assert (
+                socket.sent[-1]["telemetry"]["run_id"] == simulator.run_id
+            )
+            periodic = hub._periodic_task
+            assert periodic is not None and not periodic.done()
+        finally:
+            socket.disconnect()
+            if not connection.done():
+                try:
+                    await asyncio.wait_for(connection, 2.0)
+                except asyncio.CancelledError:
+                    pass
+            await hub.close()
+
+
+def test_hub_real_starlette_websocket_accepts_and_sends_snapshot(
+    tmp_path: Path,
+) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        from starlette.testclient import TestClient
+
+    backend = _backend()
+    simulator = NetworkSimulator(
+        var_root=tmp_path,
+        backend=backend,
+        clock=SimulatedClock(start_ms=START_MS),
+    )
+    asyncio.run(simulator.configure(_config(backend)))
+    collector = TelemetryCollector(
+        simulator,
+        monotonic_ns=FakeMonotonic(),
+        psutil_module=FakePsutil(),
+    )
+    hub = TelemetryHub(collector)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            await hub.close()
+
+    app = Starlette(
+        routes=[WebSocketRoute("/ws/telemetry", hub.handle_socket)],
+        lifespan=lifespan,
+    )
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/telemetry") as socket:
+                frame = socket.receive_json()
+                assert frame["telemetry"]["run_id"] == simulator.run_id
+                assert frame["telemetry"]["audit"]["sources"]["block_height"] == (
+                    "archive"
+                )
+                assert hub.client_count == 1
+            assert hub.client_count == 0
+    finally:
+        asyncio.run(simulator.close())

@@ -38,7 +38,7 @@ class TelemetrySnapshot:
     crypto: dict[str, Any]
     scenario: dict[str, Any]
     host: dict[str, Any]
-    audit: dict[str, int]
+    audit: dict[str, Any]
     event: TelemetryEvent | None = None
 
     def to_dict(self) -> dict[str, Any]:

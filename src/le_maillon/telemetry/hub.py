@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any
 
 from le_maillon.telemetry.collector import TelemetryCollector
 from le_maillon.telemetry.models import TelemetryEvent
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(eq=False)
@@ -17,6 +20,7 @@ class _ClientState:
         default_factory=lambda: asyncio.Queue(maxsize=1)
     )
     sender_task: asyncio.Task[None] | None = None
+    websocket: Any = None
 
 
 class TelemetryHub:
@@ -39,8 +43,11 @@ class TelemetryHub:
         self.period = float(period)
         self._clients: list[_ClientState] = []
         self._periodic_task: asyncio.Task[None] | None = None
+        self._connection_tasks: set[asyncio.Task[Any]] = set()
+        self._sender_tasks: set[asyncio.Task[None]] = set()
         self._dedup_run_id: str | None = None
         self._published_event_ids: set[tuple[str, str]] = set()
+        self._closed = False
 
     @property
     def client_count(self) -> int:
@@ -63,12 +70,20 @@ class TelemetryHub:
             except (asyncio.QueueEmpty, asyncio.QueueFull):
                 pass
 
-    def _snapshot_frame(self) -> dict[str, Any]:
-        return {"telemetry": self.collector.snapshot().to_dict()}
+    async def _snapshot_frame_async(
+        self, event: TelemetryEvent | None = None
+    ) -> dict[str, Any]:
+        telemetry = await self.collector.snapshot_async(event)
+        return {"telemetry": telemetry.to_dict()}
 
-    def publish(self) -> int:
-        """Enfile un snapshot frais chez chaque client, sans aucun ``await``."""
-        return self._broadcast(self._snapshot_frame())
+    async def publish(self) -> int | bool:
+        """Collecte hors boucle et enfile un snapshot ; ``False`` si fermé."""
+        if self._closed:
+            return False
+        frame = await self._snapshot_frame_async()
+        if self._closed:
+            return False
+        return self._broadcast(frame)
 
     def _broadcast(self, frame: dict[str, Any]) -> int:
         delivered = 0
@@ -77,10 +92,12 @@ class TelemetryHub:
             delivered += 1
         return delivered
 
-    def publish_event(self, event: TelemetryEvent) -> bool:
+    async def publish_event(self, event: TelemetryEvent) -> bool:
         """Diffuse un événement dédupliqué ``(run_id, event_id)`` une seule fois."""
         if not isinstance(event, TelemetryEvent):
             raise TypeError("event doit être une instance de TelemetryEvent")
+        if self._closed:
+            return False
         current_run_id = self.collector.current_run_id
         if current_run_id != self._dedup_run_id:
             self._published_event_ids.clear()
@@ -90,13 +107,27 @@ class TelemetryHub:
         key = (event.run_id, event.event_id)
         if key in self._published_event_ids:
             return False
-        telemetry = self.collector.snapshot(event=event).to_dict()
-        frame = {"telemetry": telemetry, "event": event.to_dict()}
         self._published_event_ids.add(key)
+        try:
+            snapshot = await self.collector.snapshot_async(event=event)
+        except BaseException:
+            self._published_event_ids.discard(key)
+            raise
+        if (
+            self._closed
+            or snapshot.run_id != event.run_id
+            or self.collector.current_run_id != event.run_id
+        ):
+            self._published_event_ids.discard(key)
+            return False
+        frame = {
+            "telemetry": snapshot.to_dict(),
+            "event": event.to_dict(),
+        }
         self._broadcast(frame)
         return True
 
-    def emit_event(
+    async def emit_event(
         self,
         run_id: str,
         event_id: str,
@@ -109,11 +140,14 @@ class TelemetryHub:
         )
         if event is None:
             return None
-        if not self.publish_event(event):
+        if not await self.publish_event(event):
             return None
         return event
 
     async def start(self) -> None:
+        """Démarre la boucle périodique ; refuse un hub définitivement fermé."""
+        if self._closed:
+            raise RuntimeError("hub de télémétrie fermé")
         if self._periodic_task is not None and not self._periodic_task.done():
             return
         self._periodic_task = asyncio.create_task(
@@ -126,36 +160,68 @@ class TelemetryHub:
             while True:
                 await asyncio.sleep(self.period)
                 try:
-                    self.publish()
-                except Exception:  # noqa: BLE001 - un tick transitoire ne tue pas le hub
+                    await self.publish()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - reset transitoire
+                    logger.warning("tick télémétrie ignoré: %s", exc)
                     continue
         except asyncio.CancelledError:
             raise
 
+    @staticmethod
+    async def _safe_close_socket(websocket: Any) -> None:
+        if websocket is None:
+            return
+        close = getattr(websocket, "close", None)
+        if not callable(close):
+            return
+        try:
+            await close()
+        except Exception:  # noqa: BLE001 - fermeture au mieux
+            pass
+
+    @staticmethod
+    async def _cancel_and_wait(
+        tasks: set[asyncio.Task[Any]],
+    ) -> None:
+        current = asyncio.current_task()
+        selected = {
+            task
+            for task in tasks
+            if task is not None and task is not current
+        }
+        for task in selected:
+            if not task.done():
+                task.cancel()
+        if selected:
+            await asyncio.gather(*selected, return_exceptions=True)
+
     async def close(self) -> None:
+        """Ferme définitivement le hub et attend toutes ses tâches."""
+        self._closed = True
         periodic = self._periodic_task
         self._periodic_task = None
-        if periodic is not None:
-            if not periodic.done():
-                periodic.cancel()
-            try:
-                await periodic
-            except asyncio.CancelledError:
-                pass
-            except Exception:  # noqa: BLE001 - fermeture au mieux
-                pass
+        if periodic is not None and not periodic.done():
+            periodic.cancel()
+
         clients = tuple(self._clients)
         for client in clients:
-            task = client.sender_task
-            if task is not None and not task.done():
-                task.cancel()
+            await self._safe_close_socket(client.websocket)
+
+        tasks: set[asyncio.Task[Any]] = set()
+        if periodic is not None:
+            tasks.add(periodic)
+        tasks.update(self._sender_tasks)
         for client in clients:
-            task = client.sender_task
-            if task is not None:
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+            if client.sender_task is not None:
+                tasks.add(client.sender_task)
+        tasks.update(self._connection_tasks)
+
+        await self._cancel_and_wait(tasks)
+        self._clients.clear()
+        self._sender_tasks.clear()
+        self._connection_tasks.clear()
 
     async def _sender_loop(
         self, websocket: Any, client: _ClientState
@@ -170,21 +236,42 @@ class TelemetryHub:
             return
 
     async def handle_socket(self, websocket: Any) -> None:
-        client = _ClientState()
+        """Accepte lui-même le WebSocket ; l'appelant ne doit pas accepter avant."""
+        current = asyncio.current_task()
+        if self._closed:
+            await self._safe_close_socket(websocket)
+            return
+        if current is not None:
+            self._connection_tasks.add(current)
+        client = _ClientState(websocket=websocket)
         self._clients.append(client)
         try:
+            await websocket.accept()
             # Snapshot immédiat avant la boucle périodique et les événements.
-            await websocket.send_json(self._snapshot_frame())
-            client.sender_task = asyncio.create_task(
+            frame = await self._snapshot_frame_async()
+            if self._closed:
+                return
+            await websocket.send_json(frame)
+            if self._closed:
+                return
+            sender = asyncio.create_task(
                 self._sender_loop(websocket, client),
                 name="le-maillon:telemetry-client",
             )
+            client.sender_task = sender
+            self._sender_tasks.add(sender)
             while True:
                 message = await websocket.receive()
-                if isinstance(message, dict) and (
-                    message.get("type") == "websocket.disconnect"
+                if message is None or (
+                    isinstance(message, dict)
+                    and message.get("type") == "websocket.disconnect"
                 ):
                     break
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - snapshot/reset ou socket rompu
+            logger.warning("connexion télémétrie fermée après erreur")
+            await self._safe_close_socket(websocket)
         finally:
             if client in self._clients:
                 self._clients.remove(client)
@@ -196,6 +283,9 @@ class TelemetryHub:
                     await sender
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
+                self._sender_tasks.discard(sender)
+            if current is not None:
+                self._connection_tasks.discard(current)
 
 
 __all__ = ["TelemetryHub"]
