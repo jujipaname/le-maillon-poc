@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-26T05:00:03Z",
+  "updated_at": "2026-12-26T05:03:16Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -558,6 +558,25 @@
             ".superpowers/sdd/PLAN_P0/task-20-deepseek-quota.md"
           ],
           "close": false
+        },
+        {
+          "recorded_at": "2026-12-26T05:02:45Z",
+          "verdict": "KO",
+          "findings": [
+            "task-20-p1-commit-persistence-contract-mismatch",
+            "task-20-documentation-tests-substring-only"
+          ],
+          "decision": "Revue indépendante ses_d4f47c101ffec1U2GFBuvtR02Y : SPEC KO / QUALITY KO / Ready No, deux Important. Option recommandée consignée avant correction : clarifier docs/P1_PORTING.md sur les chemins append_block sans provider, append_block_with_state avec provider et commits stagés, sans modifier le backend/consensus ; renforcer les tests documentaires avec assertions structurées/sémantiques et cas négatifs. Nouvelle revue requise.",
+          "commits": [
+            "ac14d157e0f7dc8a2599f9f76335c7abcde4b710"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-20-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-20-controller-verification.md",
+            ".superpowers/sdd/PLAN_P0/task-20-verify-root.log",
+            ".superpowers/sdd/PLAN_P0/task-20-verify-docs.log"
+          ],
+          "close": false
         }
       ]
     }
@@ -622,6 +641,10 @@
     {
       "id": "task-20-independent-review-start",
       "decision": "Revue indépendante Task 20 démarrée le 2026-12-26T05:00:03Z dans la nouvelle session ses_d4f47c101ffec1U2GFBuvtR02Y (preflight Mistral #max avec raisonnement OK, coût 0.000509565), distincte de l’implémentation ses_d50c2fed5ffeYUOERdoQRSDQ5K. Range à relire : 041f83aeed1dd640e2698cb72284fd8ebb25b918..HEAD, avec les preuves verify racine/docs et controller-verification. Revue seule, aucun code/registre modifiable par le reviewer. Le détecteur n’accepte pas de verdict review_pending : la tentative argparse a été refusée sans écriture ; le démarrage est conservé dans tasks.task-20.review et le dernier cycle PROVIDER_ERROR reste visible jusqu’au verdict réel OK/KO/BLOCKED."
+    },
+    {
+      "id": "task-20-review-ko-fix-scope",
+      "decision": "Après le KO de revue du 2026-12-26T05:02:45Z (deux Important, 1 KO consécutif/cumulé, aucune pause automatique), option recommandée enregistrée avant exécution : correction limitée à docs/P1_PORTING.md et tests/scripts/test_documentation.py, avec RED observé puis GREEN et logs conservés. Documenter séparément stockage absent, append_block sans provider, append_block_with_state avec provider, transaction non stagée et staging avant COMMIT/ROLLBACK ; ne modifier aucun fichier src, économie ou consensus. Remplacer/compléter les simples sous-chaînes par tables Markdown et vecteurs dorés comparés aux primitives, relations de commandes et cas négatifs, dont une régression du finding commit. Contrôleur puis nouvelle revue indépendante obligatoires avant toute levée ou clôture."
     }
   ]
 }

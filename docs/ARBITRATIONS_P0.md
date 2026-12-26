@@ -132,7 +132,7 @@ Le cycle **OK close** est enregistré à `2026-12-25T22:01:20Z` avec le commit `
 
 ### Task 20 — Guide utilisateur, scripts et préparation P1
 
-**État courant : in_progress, revue indépendante en cours dans `ses_d4f47c101ffec1U2GFBuvtR02Y` ; dernier cycle technique PROVIDER_ERROR conservé jusqu’au verdict réel.** Task 20 est autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 dans `992b53aa7cf33b459b323512f13c1cc9ff676982`. Plane : Task 20 **In Progress**, commentaire de démarrage `aa0ca3a3-2e69-431e-89c3-fa1f3e6375c9` ; pointeur Task 19 clos avec commentaire `22131d8a-48e8-4136-b09b-cac8094ecb14` ; nouveau pointeur `next-step-task-20` créé et relu `be929c51-721e-41f1-8ca7-7915b057af36`.
+**État courant : in_progress, revue KO avec deux findings Important ; 1 KO consécutif et 1 cumulé, sans pause automatique ; correction docs/tests en préparation.** Task 20 est autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 dans `992b53aa7cf33b459b323512f13c1cc9ff676982`. Plane : Task 20 **In Progress**, commentaire de démarrage `aa0ca3a3-2e69-431e-89c3-fa1f3e6375c9` ; pointeur Task 19 clos avec commentaire `22131d8a-48e8-4136-b09b-cac8094ecb14` ; nouveau pointeur `next-step-task-20` créé et relu `be929c51-721e-41f1-8ca7-7915b057af36`.
 
 Périmètre du plan lignes 848–879 : créer `scripts/dev.sh`, `scripts/verify.sh` et `docs/P1_PORTING.md` avec leurs tests ; modifier `README.md`, `docs/API_P0.md` et `VERSION`. Tester `push-all.sh` uniquement avec un faux exécutable `git` dans un `PATH` temporaire qui journalise les arguments, jamais contre les vrais remotes, en conservant l’ordre origin puis gitea et l’arrêt si le premier push échoue. `dev.sh` utilise le venv V3 et le port 8000 ; `verify.sh` exécute les tests sans installation ni modification réseau. Le README doit documenter prérequis, avertissement « réseau local de confiance, sans authentification », installation validée, tmux, URLs HTTP/WebSocket, ouverture MacBook, scénarios, limites, fallback simulé, mesures hôte, conservation des runs et dépannage sans modification firewall. `P1_PORTING.md` documente formats canoniques, entiers, domaines, vecteurs BLAKE3/Merkle/ML-DSA, machines prepare/commit/checkpoint, hash sans cercle, archive et interfaces Rust/Rattle, sans implémenter P1. Exécution réelle de `scripts/verify.sh` requise avant revue et clôture.
 
@@ -156,6 +156,17 @@ Routage : DeepSeek free après preflight, Mistral 5 Flash `#max` Mammouth en rep
 Nouvelle session `ses_d4f47c101ffec1U2GFBuvtR02Y`, distincte de l’implémentation `ses_d50c2fed5ffeYUOERdoQRSDQ5K`, preflight Mistral `#max` avec raisonnement OK à coût 0.000509565. Range : `041f83aeed1dd640e2698cb72284fd8ebb25b918..HEAD`, avec les rapports d’implémentation, contrôleur et les deux logs verify. Revue seule : aucun code ou registre modifiable par le reviewer.
 
 Le détecteur n’accepte pas de verdict `review_pending` ; la tentative argparse a été refusée **sans écriture**. Le démarrage est donc conservé dans `tasks.task-20.review` et dans cette documentation. Le dernier cycle `PROVIDER_ERROR` reste visible dans le check jusqu’au verdict réel `OK`, `KO` ou `BLOCKED` ; il ne doit pas être présenté comme un nouveau KO. Aucune clôture n’est enregistrée avant le rapport de revue.
+
+### KO de revue Task 20 et correction recommandée
+
+La revue indépendante `ses_d4f47c101ffec1U2GFBuvtR02Y` a rendu **SPEC KO / QUALITY KO / Ready No** dans `.superpowers/sdd/PLAN_P0/task-20-final-review-report.md`, sans modifier le code ou les documents suivis. Deux findings Important :
+
+1. `task-20-p1-commit-persistence-contract-mismatch` : `docs/P1_PORTING.md:100` affirme sans restriction la persistance atomique bloc+LedgerState avant la finalité. Le code réel distingue `consensus.py:943-976` : aucune écriture sans stockage, `append_block(block)` seul sans provider, `append_block_with_state` avec provider ; `active_node.py:302-324` peut laisser la transaction stagée sans COMMIT tandis que `consensus.py:899-903` fixe ensuite la finalité. Le contrôleur a relu ces lignes et confirme le finding.
+2. `task-20-documentation-tests-substring-only` : `tests/scripts/test_documentation.py:13-16,19-127` ne recherche que des sous-chaînes et ne valide ni structure, ni relations, ni vecteurs contre les primitives. Le finding 1 passe donc malgré la suite verte.
+
+Cycle KO enregistré à `2026-12-26T05:02:45Z` avec le rapport et les preuves verify : **1 KO consécutif, 1 cumulé, zéro provider consécutif**, état `in_progress`, reasons `review_pending` sur les deux findings, aucune pause automatique ; **47 tests p0_loops passed in 1.61s**.
+
+Option recommandée consignée avant exécution : correction limitée à `docs/P1_PORTING.md` et `tests/scripts/test_documentation.py`. Documenter séparément stockage absent, `append_block` sans provider, `append_block_with_state` avec provider, transaction non stagée et staging avant COMMIT/ROLLBACK, sans modifier `src/`, l’économie ou le consensus. Compléter les tests par tables Markdown structurées, vecteurs dorés comparés aux primitives, relations de commandes et cas négatifs, dont une régression du finding commit. RED doit être observé avant la correction puis GREEN, avec logs conservés. Contrôleur et nouvelle revue indépendante restent obligatoires avant toute levée ou clôture.
 
 ## Politique de détection de boucles
 
