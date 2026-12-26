@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-25T22:06:49Z",
+  "updated_at": "2026-12-26T05:00:03Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -535,7 +535,17 @@
       "status": "in_progress",
       "review": {
         "state": "pending",
-        "finding_id": "task-20-operation-p1-guides"
+        "finding_id": "task-20-operation-p1-guides",
+        "started_at": "2026-12-26T05:00:03Z",
+        "reviewer_session": "ses_d4f47c101ffec1U2GFBuvtR02Y",
+        "implementation_session": "ses_d50c2fed5ffeYUOERdoQRSDQ5K",
+        "commit": "ef0af665617527302d21d65c07ece2304e0dd870",
+        "reports": [
+          ".superpowers/sdd/PLAN_P0/task-20-implementation-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-controller-verification.md",
+          ".superpowers/sdd/PLAN_P0/task-20-verify-root.log",
+          ".superpowers/sdd/PLAN_P0/task-20-verify-docs.log"
+        ]
       },
       "cycles": [
         {
@@ -608,6 +618,10 @@
     {
       "id": "task-20-provider-fallback-mistral-max",
       "decision": "DeepSeek Task 20 en quota au preflight ses_d50c33712ffeobRQgqtoLWj5Ab (retryAfterMs=3988000), sans édition. Implémentation autorisée sur mammouth/mistral-5-flash#max avec --thinking dans la nouvelle session ses_d50c2fed5ffeYUOERdoQRSDQ5K, preflight OK avec raisonnement à coût 0.000129785. Plan SHA-256 cf7205572434e1828e42fe8c013e841de1491301ddebd9d969b999b5c1004acc. Revue indépendante obligatoire dans une autre session."
+    },
+    {
+      "id": "task-20-independent-review-start",
+      "decision": "Revue indépendante Task 20 démarrée le 2026-12-26T05:00:03Z dans la nouvelle session ses_d4f47c101ffec1U2GFBuvtR02Y (preflight Mistral #max avec raisonnement OK, coût 0.000509565), distincte de l’implémentation ses_d50c2fed5ffeYUOERdoQRSDQ5K. Range à relire : 041f83aeed1dd640e2698cb72284fd8ebb25b918..HEAD, avec les preuves verify racine/docs et controller-verification. Revue seule, aucun code/registre modifiable par le reviewer. Le détecteur n’accepte pas de verdict review_pending : la tentative argparse a été refusée sans écriture ; le démarrage est conservé dans tasks.task-20.review et le dernier cycle PROVIDER_ERROR reste visible jusqu’au verdict réel OK/KO/BLOCKED."
     }
   ]
 }
