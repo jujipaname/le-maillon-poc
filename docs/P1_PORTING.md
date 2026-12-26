@@ -97,9 +97,17 @@ Le quorum est strictement supérieur aux deux tiers : **floor(2*n/3) + 1**. Le c
 | Machine | Transitions et invariants à porter |
 |---|---|
 | `prepare` | La proposition et sa cible doivent être connues et cohérentes. Les votes signés de membres sont comptés une fois. Au quorum, `prepared_target` est fixé ; une autre cible préparée est refusée. |
-| `commit` | Uniquement sur la cible déjà `prepare`. Au quorum, le bloc complet et le `LedgerState` sont persistés atomiquement avant `finalized_target` et `BLOCK_FINALIZED`. `advance_height` est refusé sans finalité. |
+| `commit` | Uniquement sur la cible déjà `prepare`. Au quorum, `_append_finalized_block` est appelé avant `finalized_target`/`BLOCK_FINALIZED`, et les garanties de persistance dépendent du stockage/provider/staging détaillés dans la sous-section `Garanties réelles du commit P0`. `advance_height` est refusé sans finalité. |
 | `checkpoint` | La cible lie hauteur, hash de bloc et racine d’état, votes exclus. Au quorum, le checkpoint est finalisé ; ses hash doivent correspondre à la proposition pour être attaché au bloc. Il peut être finalisé avant le commit et rester en mémoire jusqu’à son ajout au bloc. |
 | `pruning` | Seulement après validation du checkpoint canonique, de son quorum et du header. La purge et son journal sont transactionnels ; l’échec de compactage est explicitement signalé. |
+
+### Garanties réelles du commit P0
+
+- **`_storage is None`** : aucune écriture, finalité seulement en mémoire. Références : `src/le_maillon/network/consensus.py:943-944` et `src/le_maillon/network/consensus.py:899-903`.
+- **Stockage sans `block_state_provider`** : `append_block(block)` seul, aucun `LedgerState` écrit. Référence : `src/le_maillon/network/consensus.py:963-965`.
+- **Provider présent** : type `LedgerState`, `state_root` et méthode `append_block_with_state` validés, écriture bloc+état dans une transaction. Références : `src/le_maillon/network/consensus.py:966-976` et `src/le_maillon/storage/active_node.py:302-324`.
+- **Transaction non stagée** : `COMMIT` dans `append_block_with_state` avant retour, puis finalité. Références : `src/le_maillon/storage/active_node.py:321-324` et `src/le_maillon/network/consensus.py:899-903`.
+- **`defer_block_commits`** : `BEGIN IMMEDIATE` et écritures stagées sans `COMMIT`, puis `finalized_target`/`BLOCK_FINALIZED` peuvent être fixés avant le `COMMIT` ou `ROLLBACK` ultérieur du coordinateur. Ne jamais prétendre à une persistance durable avant ce `COMMIT`. Références : `src/le_maillon/storage/active_node.py:314-324`, `src/le_maillon/scenarios/first_payment.py:470-480` et `src/le_maillon/network/consensus.py:899-903`.
 
 Aucun view-change automatique n’est introduit par ce guide.
 
@@ -125,7 +133,7 @@ Les noms P1 ci-dessous sont des **cibles de conception**, pas du code existant. 
 |---|---|---|
 | `SignatureBackend` | `generate_keypair`, `sign`, `verify`, tailles exactes, mode réel/simulé visible | trait **Rust** de signature ML-DSA-65 et adaptateur de messages **Rattle**, sans fallback silencieux |
 | `domain/serialization.py`, `models.py`, `util/ids.py` | version 0x01, big-endian, domaines, tris, décodage strict et hash sans cercle | codecs **Rust** versionnés et fixtures dorés partagés, exposés aux acteurs **Rattle** |
-| `ConsensusEngine` | comités figés, quorum, verrous, equivocation, atomicité et événements | machine à états **Rust** pilotée par messages **Rattle** `prepare`/`commit`/`checkpoint` |
+| `ConsensusEngine` | comités figés, quorum, verrous, equivocation, atomicité seulement selon les conditions de persistance de la sous-section `Garanties réelles du commit P0` et événements | machine à états **Rust** pilotée par messages **Rattle** `prepare`/`commit`/`checkpoint` |
 | `ActiveNodeStorage` | BLOB autoritaire, transactions, état courant, headers et pruning journalisé | adaptateur de persistance **Rust** et commandes **Rattle** avec les mêmes invariants |
 | `ArchiveStorage` | trames `LMB1`, index, chaînage, append/fsync/rollback et lecture intégrale | adaptateur **Rust** d’archive et interface **Rattle** de resynchronisation |
 | Télémétrie et scénarios | compteurs, modes crypto, mesures hôte et événements observables | projections **Rust/Rattle** additives, sans changer le contrat HTML P0 implicitement |
