@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-26T05:03:16Z",
+  "updated_at": "2026-12-26T05:08:58Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -536,15 +536,20 @@
       "review": {
         "state": "pending",
         "finding_id": "task-20-operation-p1-guides",
-        "started_at": "2026-12-26T05:00:03Z",
-        "reviewer_session": "ses_d4f47c101ffec1U2GFBuvtR02Y",
+        "started_at": "2026-12-26T05:08:58Z",
+        "reviewer_session": "ses_d4f3f85d1ffe0rORL4QPzRBPBf",
+        "previous_reviewer_session": "ses_d4f47c101ffec1U2GFBuvtR02Y",
         "implementation_session": "ses_d50c2fed5ffeYUOERdoQRSDQ5K",
-        "commit": "ef0af665617527302d21d65c07ece2304e0dd870",
+        "fix_session": "ses_d4f4426d6ffeEvZ1pF4qtL6KjX",
+        "commit": "8b08818c33b02a7640ed605accd400ae6c4be0f9",
         "reports": [
-          ".superpowers/sdd/PLAN_P0/task-20-implementation-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-final-review-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-red.log",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-green.log",
           ".superpowers/sdd/PLAN_P0/task-20-controller-verification.md",
-          ".superpowers/sdd/PLAN_P0/task-20-verify-root.log",
-          ".superpowers/sdd/PLAN_P0/task-20-verify-docs.log"
+          ".superpowers/sdd/PLAN_P0/task-20-fix-verify-root.log",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-verify-docs.log"
         ]
       },
       "cycles": [
@@ -645,6 +650,10 @@
     {
       "id": "task-20-review-ko-fix-scope",
       "decision": "Après le KO de revue du 2026-12-26T05:02:45Z (deux Important, 1 KO consécutif/cumulé, aucune pause automatique), option recommandée enregistrée avant exécution : correction limitée à docs/P1_PORTING.md et tests/scripts/test_documentation.py, avec RED observé puis GREEN et logs conservés. Documenter séparément stockage absent, append_block sans provider, append_block_with_state avec provider, transaction non stagée et staging avant COMMIT/ROLLBACK ; ne modifier aucun fichier src, économie ou consensus. Remplacer/compléter les simples sous-chaînes par tables Markdown et vecteurs dorés comparés aux primitives, relations de commandes et cas négatifs, dont une régression du finding commit. Contrôleur puis nouvelle revue indépendante obligatoires avant toute levée ou clôture."
+    },
+    {
+      "id": "task-20-fix-reevaluation-start",
+      "decision": "Correctif Task 20 commité dans 8b08818c33b02a7640ed605accd400ae6c4be0f9, limité à P1_PORTING.md et test_documentation.py. RED 1 failed/12 passed puis GREEN 13 passed ; contrôleur 69 targeted passed, verify racine 1352 passed+8 skipped in 46.34s et docs 1352+8 in 46.56s, PASS/codes 0, diff check 0. Nouvelle réévaluation indépendante démarrée le 2026-12-26T05:08:58Z dans ses_d4f3f85d1ffe0rORL4QPzRBPBf (preflight coût 0.000083325), distincte de la première revue ses_d4f47c101ffec1U2GFBuvtR02Y et du fix ses_d4f4426d6ffeEvZ1pF4qtL6KjX. Elle doit statuer sur chacun des deux anciens finding IDs, réutiliser un ancien ID seulement s’il est non résolu et créer un nouvel ID pour tout nouveau problème. Revue seule, aucun cycle OK/clôture avant verdict."
     }
   ]
 }
