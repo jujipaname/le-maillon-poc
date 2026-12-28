@@ -140,3 +140,57 @@ def test_dashboard_v3_scene_rebuilt_without_flicker():
     # Reconstruction conditionnelle : la scène n'est pas effacée si les
     # données sont identiques (animations continues, pas de clignotement).
     assert "signatureScene" in text
+
+
+def _bloc_fonction(text: str, nom: str, nom_suivant: str) -> str:
+    debut = text.index(nom)
+    fin = text.index(nom_suivant, debut)
+    return text[debut:fin]
+
+
+def test_dashboard_v4_endpoint_actif_and_offline_links():
+    text = DASHBOARD.read_text("utf-8")
+    assert "endpointActif" in text
+    bloc = _bloc_fonction(
+        text, "function rendreLien", "function dessinerFourmiliere"
+    )
+    assert "endpointActif" in bloc
+    # Lien avec extrémité hors ligne : gris, mention, AUCUN paquet animé.
+    hors_ligne = bloc.index("nœud hors ligne")
+    premier_paquet = bloc.index("<animateMotion")
+    assert hors_ligne < premier_paquet
+    # Branches visibles : partition prioritaire, latence ambre, suspect rouge.
+    assert "lien coupé" in bloc
+    assert "var(--fraude)" in bloc
+    assert "paquets suspects" in bloc
+
+
+def test_dashboard_v4_legend_offline_suspects_proposer():
+    text = DASHBOARD.read_text("utf-8")
+    assert "nœud hors ligne : aucun paquet" in text
+    assert "paquets suspects" in text
+    assert "cercle bleu pointillé = proposeur actif" in text
+    assert "dépenses animées" in text
+    # Le marqueur du proposeur n'est plus orange (confusion latence).
+    assert 'stroke="var(--latence)" stroke-width="1.5" stroke-dasharray="4 3"' not in text
+    assert 'stroke="var(--accue)" stroke-width="1.5" stroke-dasharray="4 3"' in text
+    # Étiquette proposeur près du nœud concerné.
+    assert "proposeur" in text
+
+
+def test_dashboard_v4_spending_only_to_active_nodes():
+    text = DASHBOARD.read_text("utf-8")
+    bloc = _bloc_fonction(
+        text, "function dessinerDepenses", "function dessinerPanneauPopulation"
+    )
+    assert "endpointActif" in bloc
+    # Tous les nœuds hors ligne → aucune dépense dessinée.
+    assert "aucune dépense" in bloc
+    # Visibilité renforcée : au moins 12 flux, rayon 4,5 px.
+    assert "12 +" in text
+    assert 'r="4.5"' in bloc
+
+
+def test_dashboard_v4_offline_node_keeps_maintenance_badge():
+    text = DASHBOARD.read_text("utf-8")
+    assert "maintenance" in text

@@ -78,6 +78,11 @@
   .legende .depenses-legende::before {
     background: linear-gradient(90deg, var(--accue), var(--sain));
   }
+  .legende .horsligne-paquets::before { background: var(--horsligne); }
+  .legende .suspects-legende::before { background: var(--fraude); }
+  .legende .proposeur-legende::before {
+    background: transparent; border: 1.5px dashed var(--accue);
+  }
   .phases { display: grid; gap: 6px; }
   .phase { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px;
            background: #0d1220; border: 1px solid var(--bord); border-radius: 8px; }
@@ -146,6 +151,9 @@
       <span class="clients-legende">clients (fourmis)</span>
       <span class="commercants-legende">commerçants (fourmis)</span>
       <span class="depenses-legende">dépenses animées</span>
+      <span class="horsligne-paquets">nœud hors ligne : aucun paquet</span>
+      <span class="suspects-legende">paquets suspects</span>
+      <span class="proposeur-legende">cercle bleu pointillé = proposeur actif</span>
     </div>
   </section>
 
@@ -356,10 +364,10 @@
       typeof utilisateurs.queued === "number" ? utilisateurs.queued : 0;
     const transactionsTotal =
       typeof etat?.transactions_total === "number" ? etat.transactions_total : 0;
-    // Dépenses : 8 flux permanents, jusqu'à 20 selon la charge.
+    // Dépenses : 12 flux permanents, jusqu'à 20 selon la charge.
     const depenses = Math.min(
       20,
-      8 + Math.min(12, Math.floor(transactionsTotal / 20) + queued)
+      12 + Math.min(8, Math.floor(transactionsTotal / 20) + queued)
     );
     return { clients, commercants, multiplicateur, total, merchants, depenses };
   }
@@ -401,18 +409,21 @@
     return `<g id="fourmis-population">${fourmis}</g>`;
   }
 
-  function dessinerDepenses(population, positionsNoeuds) {
-    if (!positionsNoeuds.length) return "";
-    const noeudIds = Object.keys(positionsNoeuds);
+  function dessinerDepenses(population, positionsNoeuds, noeuds) {
+    const noeudsActifs = (noeuds || []).filter(endpointActif);
+    if (!noeudsActifs.length || !positionsNoeuds) {
+      // Tous les nœuds hors ligne : aucune dépense dessinée.
+      return "";
+    }
     let flux = "";
     for (let k = 0; k < population.depenses; k++) {
       const [x, y] = positionFourmi(k, false);
-      const nodeId = noeudIds[k % noeudIds.length];
+      const nodeId = noeudsActifs[k % noeudsActifs.length].node_id;
       const [nx, ny] = positionsNoeuds[nodeId];
       const couleur = k % 2 === 0 ? "var(--accue)" : "var(--sain)";
       const duree = 1.8 + (k % 5) * 0.4;
       const depart = -(k * 0.3).toFixed(1);
-      flux += `<circle r="3.5" fill="${couleur}" opacity="0.95">
+      flux += `<circle r="4.5" fill="${couleur}" opacity="0.95">
           <animateMotion dur="${duree}s" begin="${depart}s" repeatCount="indefinite"
             path="M ${x.toFixed(1)} ${y.toFixed(1)} L ${nx} ${ny}"></animateMotion>
         </circle>`;
@@ -454,6 +465,61 @@
     });
   }
 
+  function endpointActif(noeud) {
+    // Un nœud hors ligne n'émet ni n'accepte aucun paquet animé.
+    return !!noeud && noeud.status !== "offline";
+  }
+
+  function rendreLien(noeudA, noeudB, positions, etat) {
+    const [x1, y1] = positions[noeudA.node_id];
+    const [x2, y2] = positions[noeudB.node_id];
+    const milieuX = (x1 + x2) / 2;
+    const milieuY = (y1 + y2) / 2;
+    const partition = etat.partition || {};
+    const coupe = partition.groups
+      ? partition.groups.some(
+          (g) => g.includes(noeudA.node_id) !== g.includes(noeudB.node_id)
+        )
+      : false;
+    if (coupe) {
+      // Partition prioritaire : lien coupé violet, aucune pulsation.
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+          stroke="var(--partition)" stroke-width="2.5" stroke-dasharray="6 5"></line>
+        <text x="${milieuX}" y="${milieuY - 4}" text-anchor="middle" font-size="9"
+          fill="var(--partition)">lien coupé</text>`;
+    }
+    if (!endpointActif(noeudA) || !endpointActif(noeudB)) {
+      // Nœud hors ligne : maintenance grise, aucun paquet animé.
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+          stroke="var(--horsligne)" stroke-width="1" stroke-dasharray="3 6"></line>
+        <text x="${milieuX}" y="${milieuY - 4}" text-anchor="middle" font-size="9"
+          fill="var(--horsligne)">nœud hors ligne</text>`;
+    }
+    const latences = (etat.latency && etat.latency.injected_ms) || {};
+    const latent =
+      (latences[noeudA.node_id] || 0) > 0 ||
+      (latences[noeudB.node_id] || 0) > 0;
+    const suspect =
+      noeudA.status === "compromised" || noeudB.status === "compromised";
+    const couleurLigne = suspect
+      ? "var(--fraude)"
+      : latent
+        ? "var(--latence)"
+        : "#2a3550";
+    const couleurPulse = suspect
+      ? "var(--fraude)"
+      : latent
+        ? "var(--latence)"
+        : "var(--accue)";
+    const pointilles = suspect || latent ? 'stroke-dasharray="2 4"' : "";
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+        stroke="${couleurLigne}" stroke-width="${latent || suspect ? 1.5 : 1}" ${pointilles}></line>
+      <circle r="2.5" fill="${couleurPulse}">
+        <animateMotion dur="${2 + (noeudA.node_id.length % 3)}s" repeatCount="indefinite"
+          path="M ${x1} ${y1} L ${x2} ${y2}"></animateMotion></circle>
+      ${suspect ? `<text x="${milieuX}" y="${milieuY + 12}" text-anchor="middle" font-size="9" fill="var(--fraude)">paquets suspects</text>` : ""}`;
+  }
+
   function dessinerFourmiliere(etat) {
     const svg = $("fourmiliere");
     const noeuds = (etat.nodes || []).map((n) =>
@@ -481,31 +547,10 @@
     });
     const comite = etat.committee || {};
     const membres = new Set(comite.member_ids || []);
-    const partition = etat.partition || {};
-    const latences = (etat.latency && etat.latency.injected_ms) || {};
     let liens = "";
     for (let i = 0; i < noeuds.length; i++) {
       for (let j = i + 1; j < noeuds.length; j++) {
-        const a = noeuds[i].node_id, b = noeuds[j].node_id;
-        const coupe = partition.groups
-          ? partition.groups.some((g) => g.includes(a) !== g.includes(b))
-          : false;
-        const latent =
-          !coupe && ((latences[a] || 0) > 0 || (latences[b] || 0) > 0);
-        const [x1, y1] = positions[a], [x2, y2] = positions[b];
-        liens += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
-          stroke="${coupe ? "var(--partition)" : latent ? "var(--latence)" : "#2a3550"}"
-          stroke-width="${coupe ? 2.5 : latent ? 1.5 : 1}"
-          ${coupe ? 'stroke-dasharray="6 5"' : latent ? 'stroke-dasharray="2 4"' : ""}></line>`;
-        if (coupe) {
-          liens += `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 4}"
-            text-anchor="middle" font-size="9" fill="var(--partition)">lien coupé</text>`;
-        }
-        if (!coupe) {
-          liens += `<circle r="2.5" fill="${latent ? "var(--latence)" : "var(--accue)"}">
-            <animateMotion dur="${(2 + ((i + j) % 3))}s" repeatCount="indefinite"
-              path="M ${x1} ${y1} L ${x2} ${y2}"></animateMotion></circle>`;
-        }
+        liens += rendreLien(noeuds[i], noeuds[j], positions, etat);
       }
     }
     const badges = transitionsNoeuds(etat);
@@ -519,15 +564,21 @@
         : "";
       const marqueur =
         n.node_id === comite.proposer_id
-          ? `<circle cx="${x}" cy="${y}" r="34" fill="none" stroke="var(--latence)" stroke-width="1.5" stroke-dasharray="4 3"></circle>`
+          ? `<circle cx="${x}" cy="${y}" r="34" fill="none" stroke="var(--accue)" stroke-width="1.5" stroke-dasharray="4 3"></circle>`
           : "";
       const badge = badgeParNoeud[n.node_id]
         ? surBadge(badgeParNoeud[n.node_id], x, y)
         : "";
+      const etatNoeudTexte =
+        n.status === "offline"
+          ? `${n.status} · maintenance`
+          : n.node_id === comite.proposer_id
+            ? `${n.status} · proposeur`
+            : n.status;
       return `${anneau}${marqueur}
         <circle cx="${x}" cy="${y}" r="18" fill="${couleur}"></circle>
         <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" fill="#0d1220" font-weight="700">${n.node_id.replace("rpi-", "")}</text>
-        <text x="${x}" y="${y + 34}" text-anchor="middle" font-size="10" fill="#8fa1bd">${n.status}</text>
+        <text x="${x}" y="${y + 34}" text-anchor="middle" font-size="10" fill="#8fa1bd">${etatNoeudTexte}</text>
         ${badge}`;
     });
     const population = populationExacte(etat);
@@ -536,7 +587,7 @@
     svg.innerHTML =
       zoneColonie +
       liens +
-      dessinerDepenses(population, positions) +
+      dessinerDepenses(population, positions, noeuds) +
       dessinerFourmis(population) +
       points.join("") +
       dessinerPanneauPopulation(population);
