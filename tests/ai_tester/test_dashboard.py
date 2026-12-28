@@ -101,3 +101,42 @@ def test_dashboard_node_transition_labels():
     text = DASHBOARD.read_text("utf-8")
     for expected in ("nœud apparu", "nœud dégradé", "nœud restauré"):
         assert expected in text, expected
+
+
+def test_dashboard_v3_exact_population_and_spending_flows():
+    text = DASHBOARD.read_text("utf-8")
+    for expected in (
+        "population-exacte",
+        "depenses-animées",
+        "population ×",
+        "dépenses animées",
+        "dépenses ×",
+        "clients",
+        "commerçants",
+    ):
+        assert expected in text, expected
+
+
+def test_dashboard_v3_population_no_longer_capped_at_eight():
+    text = DASHBOARD.read_text("utf-8")
+    # total <= 100 : exactement total clients (au moins 8 même à vide).
+    assert "total <= 100" in text or "total<=100" in text
+    assert "Math.max(total, 8)" in text
+    # total > 100 : au plus 100 clients + étiquette population ×N.
+    assert "Math.min(total, 100)" in text
+    assert "Math.ceil(total / 100)" in text
+    # L'ancien plafond/échelle à 8 clients est retiré.
+    assert "bornes(total / 25, 8, 60)" not in text
+
+
+def test_dashboard_v3_spending_flows_modulated_by_load():
+    text = DASHBOARD.read_text("utf-8")
+    assert "queued" in text
+    assert "transactions_total" in text
+
+
+def test_dashboard_v3_scene_rebuilt_without_flicker():
+    text = DASHBOARD.read_text("utf-8")
+    # Reconstruction conditionnelle : la scène n'est pas effacée si les
+    # données sont identiques (animations continues, pas de clignotement).
+    assert "signatureScene" in text
