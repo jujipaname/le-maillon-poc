@@ -128,6 +128,52 @@ def assert_in_order(text: str, fragments: tuple[str, ...]) -> None:
         position = index + len(fragment)
 
 
+def normalize_bash_command(command: str) -> str:
+    normalized: list[str] = []
+    pending_space = False
+    quote: str | None = None
+    escaped = False
+    for character in command:
+        if quote == "'":
+            normalized.append(character)
+            if character == "'":
+                quote = None
+            continue
+        if escaped:
+            normalized.append(character)
+            escaped = False
+            continue
+        if quote == '"':
+            normalized.append(character)
+            if character == "\\":
+                escaped = True
+            elif character == '"':
+                quote = None
+            continue
+        if character in ("'", '"'):
+            if pending_space and normalized:
+                normalized.append(" ")
+            pending_space = False
+            normalized.append(character)
+            quote = character
+        elif character == "\\":
+            if pending_space and normalized:
+                normalized.append(" ")
+            pending_space = False
+            normalized.append(character)
+            escaped = True
+        elif character.isspace():
+            pending_space = True
+        else:
+            if pending_space and normalized:
+                normalized.append(" ")
+            pending_space = False
+            normalized.append(character)
+    assert quote is None, f"Guillemet non fermé dans la commande Bash : {command!r}"
+    assert not escaped, f"Échappement incomplet dans la commande Bash : {command!r}"
+    return "".join(normalized)
+
+
 def extract_bash_blocks(document: str) -> tuple[BashBlock, ...]:
     blocks = []
     section = ""
@@ -142,7 +188,7 @@ def extract_bash_blocks(document: str) -> tuple[BashBlock, ...]:
         elif line.strip() == "```":
             logical_lines = "\n".join(body).replace("\\\n", " ").splitlines()
             commands = tuple(
-                " ".join(command.split())
+                normalize_bash_command(command)
                 for command in logical_lines
                 if command.strip() and not command.lstrip().startswith("#")
             )
@@ -152,6 +198,41 @@ def extract_bash_blocks(document: str) -> tuple[BashBlock, ...]:
             body.append(line)
     assert body is None, "Bloc Bash non terminé"
     return tuple(blocks)
+
+
+API_REPRODUCTION_COMMANDS = (
+    "scripts/dev.sh",
+    "LE_MAILLON_BASE_URL=http://127.0.0.1:8000 "
+    ".venv/bin/python tests/contract/live_probe.py",
+    "scripts/verify.sh",
+    'LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" '
+    ".venv/bin/python -m pytest tests/contract/test_html_contract.py -v",
+)
+
+
+def assert_reproduction_commands(document: str) -> None:
+    reproduction_commands = tuple(
+        command
+        for block in extract_bash_blocks(document)
+        if block.section == "Reproduction"
+        for command in block.commands
+    )
+    assert reproduction_commands == API_REPRODUCTION_COMMANDS, (
+        f"Commandes API Reproduction inattendues : {reproduction_commands!r}"
+    )
+
+
+def test_normalize_bash_command_preserves_quoted_whitespace():
+    assert normalize_bash_command(
+        "  echo   'a  b\tc'   \"d  e\tf\"   g   h  "
+    ) == "echo 'a  b\tc' \"d  e\tf\" g h"
+    assert normalize_bash_command("printf  'a\\  b'  \"c\\\"  d\"  e") == (
+        "printf 'a\\  b' \"c\\\"  d\" e"
+    )
+    with pytest.raises(AssertionError, match="Guillemet non fermé"):
+        normalize_bash_command("echo 'foo  bar")
+    with pytest.raises(AssertionError, match="Guillemet non fermé"):
+        normalize_bash_command('echo "foo  bar')
 
 
 DOMAIN_FIXTURES = (
@@ -561,20 +642,7 @@ def test_readme_and_api_bash_blocks_match_real_command_interfaces_and_safety():
         assert variable in startup
     assert "scripts/verify.sh" in startup
 
-    reproduction_commands = tuple(
-        command
-        for block in api_blocks
-        if block.section == "Reproduction"
-        for command in block.commands
-    )
-    assert reproduction_commands == (
-        "scripts/dev.sh",
-        "LE_MAILLON_BASE_URL=http://127.0.0.1:8000 "
-        ".venv/bin/python tests/contract/live_probe.py",
-        "scripts/verify.sh",
-        'LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" '
-        ".venv/bin/python -m pytest tests/contract/test_html_contract.py -v",
-    )
+    assert_reproduction_commands(api)
 
     dev_source = read_document("scripts/dev.sh")
     assert_in_order(
@@ -599,6 +667,18 @@ def test_readme_and_api_bash_blocks_match_real_command_interfaces_and_safety():
     )
     assert "pip install" not in dev_source
     assert "pip install" not in verify_source
+
+
+def test_reproduction_guard_rejects_double_space_in_original_html_quote():
+    document = read_document("docs/API_P0.md")
+    mutated = document.replace(
+        'LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html"',
+        'LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le  maillon v2.html"',
+        1,
+    )
+    assert mutated != document
+    with pytest.raises(AssertionError):
+        assert_reproduction_commands(mutated)
 
 
 def test_markdown_table_parser_rejects_malformed_table():
