@@ -4,6 +4,10 @@
 
 PoC Python/FastAPI d’une monnaie territoriale locale de test, la Monnaie de singe (MDS), avec nœuds virtuels, consensus BFT simplifié, preuves post-quantiques, State Pruning et archive intégrale.
 
+## Release V0.1.0 — 2026-12-28
+
+Version P0 `V0.1.0` publiée sur GitHub et Gitea après revue technique indépendante **SPEC OK / QUALITY OK / Ready Yes**, correction du finding de resynchronisation d’archive sans checkpoint, **1354 tests passés et 8 ignorés** avec backend réel `pqcrypto-ml-dsa-65`. Le test LAN de confiance est actif sur `http://192.168.1.169:8000` ; le retour fonctionnel MacBook de Flo reste attendu pour clôturer Task 21. Aucun secret n’est inclus et P1 reste hors implémentation.
+
 ## État
 
 Initialisation du dépôt après validation du plan par Flo le 2026-12-23. Le code métier et la suite de tests sont implémentés tâche par tâche selon le plan ; le guide de lancement et les vecteurs de portage P1 sont documentés ci-dessous.
