@@ -29,6 +29,7 @@ from le_maillon.domain.models import (
 from le_maillon.network.committee import select_committee
 from le_maillon.network.consensus import ConsensusEngine, sign_vote
 from le_maillon.network.simulator import NetworkSimulator
+from le_maillon.scenarios.first_payment import ensure_demo_funds
 from le_maillon.storage.active_node import ActiveNodeStorage
 from le_maillon.storage.archive import ArchiveStorage
 from le_maillon.storage.metrics import StorageMetrics
@@ -1624,6 +1625,137 @@ async def test_a1_i5_required_checkpoint_absent_is_still_rejected(tmp_path):
             old_snapshot,
             archive_hashes,
         )
+
+
+@pytest.mark.asyncio
+async def test_resync_archive_without_checkpoint_from_first_payment_succeeds(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        demo = await ensure_demo_funds(simulator)
+        archived = list(simulator.archive_storage.iter_blocks())
+        assert archived == list(demo.blocks)
+        assert [block.proposal.header.height for block in archived] == [0, 1, 2]
+        assert all(block.checkpoint is None for block in archived)
+
+        source = "rpi-01"
+        target = "rpi-02"
+        source_snapshot = logical_snapshot(
+            simulator.active_storages[source], simulator.ledger_for(source)
+        )
+        old_storage = simulator.active_storages[target]
+        old_ledger = simulator.ledger_for(target)
+        old_engine = simulator.consensus_for(target)
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+
+        prune_calls: list[int] = []
+        original_prune = ConsensusEngine.prune_through_checkpoint
+
+        def recording_prune(engine, height):
+            prune_calls.append(height)
+            return original_prune(engine, height)
+
+        monkeypatch.setattr(
+            ConsensusEngine, "prune_through_checkpoint", recording_prune
+        )
+
+        result = await simulator.resync_from_archive(target)
+
+        assert result.node_id == target
+        assert result.restored_blocks == 3
+        assert result.restored_transactions == 3
+        assert result.checkpoint_height is None
+        assert result.purged_through_height == -1
+        assert (result.active_window_start, result.active_window_end) == (0, 2)
+        assert result.state_root == simulator.ledger_for(source).state_root()
+        new_storage = simulator.active_storages[target]
+        new_ledger = simulator.ledger_for(target)
+        new_engine = simulator.consensus_for(target)
+        assert new_storage is not old_storage
+        assert new_ledger is not old_ledger
+        assert new_engine is not old_engine
+        assert old_storage._conn is None
+        assert logical_snapshot(new_storage, new_ledger) == source_snapshot
+        assert new_ledger.state_root() == result.state_root
+        assert prune_calls == []
+        assert new_engine.drain_events() == []
+        assert (
+            new_storage._require_conn()
+            .execute("SELECT COUNT(*) FROM prune_log")
+            .fetchone()[0]
+            == 0
+        )
+        assert file_hashes(archive_paths) == archive_hashes
+        assert list(simulator.archive_storage.iter_blocks()) == archived
+        assert simulator._run is not None and simulator._run.accepting
+        assert_no_resync_temporary(simulator, target)
+
+
+@pytest.mark.asyncio
+async def test_resync_genesis_only_archive_without_checkpoint_succeeds(
+    tmp_path, monkeypatch
+):
+    async with running_simulator(tmp_path, "fallback") as simulator:
+        fixture = build_simulator_fixture(simulator, "fallback")
+        genesis = fixture.blocks[0]
+        assert genesis.proposal.header.height == 0
+        assert genesis.checkpoint is None
+        simulator.archive_storage.append_block(genesis)
+
+        target = "rpi-02"
+        old_storage = simulator.active_storages[target]
+        old_ledger = simulator.ledger_for(target)
+        old_engine = simulator.consensus_for(target)
+        archive_paths = (
+            simulator.archive_storage.blocks_path,
+            simulator.archive_storage.index_path,
+        )
+        archive_hashes = file_hashes(archive_paths)
+
+        prune_calls: list[int] = []
+        original_prune = ConsensusEngine.prune_through_checkpoint
+
+        def recording_prune(engine, height):
+            prune_calls.append(height)
+            return original_prune(engine, height)
+
+        monkeypatch.setattr(
+            ConsensusEngine, "prune_through_checkpoint", recording_prune
+        )
+
+        result = await simulator.resync_from_archive(target)
+
+        assert result.node_id == target
+        assert result.restored_blocks == 1
+        assert result.restored_transactions == 0
+        assert result.checkpoint_height is None
+        assert result.purged_through_height == -1
+        assert (result.active_window_start, result.active_window_end) == (0, 0)
+        assert result.state_root == genesis.proposal.header.state_root
+        new_storage = simulator.active_storages[target]
+        new_ledger = simulator.ledger_for(target)
+        new_engine = simulator.consensus_for(target)
+        assert new_storage is not old_storage
+        assert new_ledger is not old_ledger
+        assert new_engine is not old_engine
+        assert list(new_storage.iter_blocks()) == [genesis]
+        assert new_ledger.state_root() == result.state_root
+        assert prune_calls == []
+        assert new_engine.drain_events() == []
+        assert (
+            new_storage._require_conn()
+            .execute("SELECT COUNT(*) FROM prune_log")
+            .fetchone()[0]
+            == 0
+        )
+        assert file_hashes(archive_paths) == archive_hashes
+        assert list(simulator.archive_storage.iter_blocks()) == [genesis]
+        assert simulator._run is not None and simulator._run.accepting
+        assert_no_resync_temporary(simulator, target)
 
 
 def test_a1_i3_append_block_rejects_checkpoint_state_root_without_persistence(
