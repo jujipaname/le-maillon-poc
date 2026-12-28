@@ -74,3 +74,30 @@ def test_dashboard_polls_live_state_and_tolerates_missing_json():
     # Polling de l'état live et gestion d'un JSON absent/vide.
     assert "live_state.json" in text
     assert "catch" in text
+
+
+def test_dashboard_scenario_banner_ids_present():
+    text = DASHBOARD.read_text("utf-8")
+    for ident in (
+        "phase-titre",
+        "scenario-hypothesis",
+        "scenario-action",
+        "phase-statut",
+    ):
+        assert f'id="{ident}"' in text, ident
+    # La phase courante provient de runner.phase, le statut de runner.status.
+    assert "runner" in text
+
+
+def test_dashboard_colony_population_labels():
+    text = DASHBOARD.read_text("utf-8")
+    for expected in ("clients", "commerçants", "fourmis"):
+        assert expected in text, expected
+    # Population bornée pilotée par virtual_users (total + merchants).
+    assert "virtual_users" in text
+
+
+def test_dashboard_node_transition_labels():
+    text = DASHBOARD.read_text("utf-8")
+    for expected in ("nœud apparu", "nœud dégradé", "nœud restauré"):
+        assert expected in text, expected
