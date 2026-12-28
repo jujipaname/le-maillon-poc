@@ -272,6 +272,7 @@ class LifecycleRunner:
         metrics: dict[str, Any] = {}
         memory_sample: dict[str, Any] = {}
         correction_error: str | None = None
+        dernier_tour_duree: float | None = None
         started_at = time.monotonic()
 
         def journal(entry: dict[str, Any]) -> None:
@@ -289,6 +290,11 @@ class LifecycleRunner:
                     "phase": max(1, len(phases) if phases else 1),
                     "step": step,
                     "turns": turns,
+                    "last_turn_duration_s": (
+                        round(dernier_tour_duree, 3)
+                        if dernier_tour_duree is not None
+                        else None
+                    ),
                 },
             }
             try:
@@ -461,6 +467,7 @@ class LifecycleRunner:
                     pending_directive=directive,
                     correction_error=correction_error,
                 )
+                tour_debut = time.monotonic()
                 try:
                     raw = await llm.complete(messages)
                 except LLMClientError as exc:
@@ -489,6 +496,7 @@ class LifecycleRunner:
                 step += 1
                 turns += 1
                 phase_record["turns"] += 1
+                dernier_tour_duree = time.monotonic() - tour_debut
 
                 try:
                     parsed = parse_llm_response(raw)
@@ -607,6 +615,7 @@ class LifecycleRunner:
                         "event": "turn",
                         "step": step,
                         "phase": current_phase,
+                        "duration_s": round(dernier_tour_duree, 3),
                         "hypothesis": parsed.response.hypothesis,
                         "tool": parsed.tool,
                         "arguments": parsed.arguments_dict(),

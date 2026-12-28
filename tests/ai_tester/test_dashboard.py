@@ -236,3 +236,60 @@ def test_dashboard_v5_spending_follows_same_rule():
     assert "dureeParDistance(" in bloc
     assert "jitter" in bloc
     assert "facteurLatence" in bloc
+
+
+def test_dashboard_v6_clients_over_full_surface():
+    text = DASHBOARD.read_text("utf-8")
+    # Répartition déterministe par grille sur tout le rectangle de la scène.
+    assert "repartitionClients" in text
+    bloc = _bloc_fonction(
+        text, "function repartitionClients", "function dessinerClients"
+    )
+    assert "LARGEUR_SCENE" in bloc
+    assert "HAUTEUR_SCENE" in bloc
+    # Évitement des nœuds et des commerçants.
+    assert "noeud" in bloc.lower() or "nœud" in bloc
+    assert "commerçant" in bloc.lower() or "commercant" in bloc
+
+
+def test_dashboard_v6_merchants_are_sedentary():
+    text = DASHBOARD.read_text("utf-8")
+    assert "sédentaire" in text
+    bloc = _bloc_fonction(
+        text, "function dessinerCommercants", "function dessinerPanneauPopulation"
+    )
+    # Aucune animation de mouvement pour les commerçants.
+    assert "animateTransform" not in bloc
+
+
+def test_dashboard_v6_red_transaction_chain():
+    text = DASHBOARD.read_text("utf-8")
+    assert "client → commerçant → nœud" in text
+    bloc = _bloc_fonction(
+        text, "function dessinerDepenses", "function dessinerPanneauPopulation"
+    )
+    # Transactions rouges, jamais bleues.
+    assert "var(--fraude)" in bloc
+    assert "var(--accue)" not in bloc
+    # Chemin en deux segments : client → commerçant puis commerçant → nœud.
+    assert "L ${mx" in bloc
+    assert "L ${nx" in bloc
+
+
+def test_dashboard_v6_orange_node_packets_and_bicolor_corrupted():
+    text = DASHBOARD.read_text("utf-8")
+    assert "--orange" in text
+    bloc = _bloc_fonction(
+        text, "function rendreLien", "function dessinerFourmiliere"
+    )
+    assert "var(--orange)" in bloc
+    assert "rouge/jaune bicolore" in bloc
+    # Bord jaune du paquet bicolore (rouge + jaune).
+    assert 'stroke="var(--jaune)"' in bloc
+
+
+def test_dashboard_v6_turn_timer_and_transaction_counter():
+    text = DASHBOARD.read_text("utf-8")
+    assert "durée du dernier tour" in text
+    assert "last_turn_duration_s" in text
+    assert "transactions :" in text
