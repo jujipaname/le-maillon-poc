@@ -16,6 +16,7 @@ from le_maillon.ai_tester.memory import (
 )
 from le_maillon.ai_tester.runner import LifecycleRunner, RunnerConfig
 from le_maillon.ai_tester.testbed import LifecycleTestbed, TestbedConfig
+from ai_tester.fixtures import ScriptedLLM
 
 GB = 1024**3
 
@@ -152,8 +153,6 @@ class _GuardBreachingAtSecondCheck:
 
 @pytest.mark.asyncio
 async def test_memory_guard_breach_stops_run_cleanly(tmp_path):
-    from tests.ai_tester.test_runner import ScriptedLLM
-
     llm = ScriptedLLM([])
     guard = _GuardBreachingAtSecondCheck()
     runner = LifecycleRunner(
@@ -176,8 +175,6 @@ async def test_memory_guard_breach_stops_run_cleanly(tmp_path):
 @pytest.mark.asyncio
 async def test_runner_close_after_memory_guard_has_no_orphan_tasks(tmp_path):
     import asyncio
-
-    from tests.ai_tester.test_runner import ScriptedLLM
 
     before = asyncio.all_tasks()
     llm = ScriptedLLM([])

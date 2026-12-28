@@ -13,28 +13,7 @@ from le_maillon.ai_tester.runner import (
     LifecycleRunner,
     RunnerConfig,
 )
-
-
-class ScriptedLLM:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls: list[list[dict]] = []
-
-    async def complete(self, messages):
-        self.calls.append([dict(message) for message in messages])
-        if not self.responses:
-            return json.dumps(
-                {
-                    "hypothesis": "Observation de l'état courant.",
-                    "tool": "get_network_state",
-                    "arguments": {},
-                    "findings": [],
-                }
-            )
-        response = self.responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        return response
+from ai_tester.fixtures import ScriptedLLM
 
 
 def _config(tmp_path: Path, **overrides) -> RunnerConfig:
