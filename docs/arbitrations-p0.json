@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-28T09:33:25Z",
+  "updated_at": "2026-12-28T09:36:06Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -612,6 +612,15 @@
           "close": true
         }
       ]
+    },
+    "task-21": {
+      "title": "Revue, validation complète et double publication",
+      "status": "in_progress",
+      "review": {
+        "state": "pending",
+        "finding_id": "task-21-final-validation"
+      },
+      "cycles": []
     }
   },
   "standing_decisions": [
@@ -686,6 +695,10 @@
     {
       "id": "task-20-minor-bash-followup-accepted",
       "decision": "Clôture Task 20 enregistrée OK à 2026-12-26T05:13:21Z après réévaluation SPEC OK / QUALITY OK / Ready Yes. Les deux Important sont résolus. Le Minor task-20-bash-block-whitespace-normalization est accepté explicitement comme durcissement non bloquant, sans masquage : il reste dans les findings du cycle OK et dans review.accepted_minor. Suivi Plane LEMAILLON-41 a8740806-fb90-4603-a793-1a6015d0a973 en Todo avec l’étiquette A valider relue 8db5f0d8-6ec4-41d7-bdb8-30d793906e4b et commentaire de détail 25e622ca-0558-4827-a14d-49e6669ae61d. Aucun correctif Bash ne sera exécuté sans validation de Flo. Commentaire de clôture Task 20 publié et relu avant Done : 2d3c2766-dd0b-4dfa-afae-b4b6c723e9c0. Les identifiants d’étiquette/Todo obsolètes ayant provoqué 400/409 ont été remplacés par les valeurs GET du projet ; aucun doublon de work item."
+    },
+    {
+      "id": "task-21-final-validation-launch",
+      "decision": "Task 21 ouverte après Task 20 Done : exécuter la suite dans les modes disponibles, scripts/verify.sh, puis revue indépendante fraîche de tout le diff P0 (secrets/sécurité, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie). DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. La validation fonctionnelle finale doit être faite par Flo depuis Le maillon.html sur le MacBook. Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo. Task 13 reste ouverte ; Minor LEMAILLON-41 reste A valider."
     }
   ]
 }

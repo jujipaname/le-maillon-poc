@@ -186,6 +186,12 @@ Un nouveau **Minor non bloquant** est conservé : `task-20-bash-block-whitespace
 
 Cycle **OK close** enregistré à `2026-12-26T05:13:21Z` avec les commits `8b08818c33b02a7640ed605accd400ae6c4be0f9` et `9874d583693c1f0999bf88a256fbf2a493233e92` : détecteur **green**, `reasons=[]`, **1 KO historique conservé**, zéro KO/provider consécutif. Preuves fraîches : RED **1 failed, 12 passed**, GREEN **13 passed**, ciblé **69 passed**, `verify.sh` racine **1352 passed, 8 skipped in 46.34s** et `docs/` **1352 passed, 8 skipped in 46.56s**, PASS/codes 0. Le commentaire Plane de clôture `2d3c2766-dd0b-4dfa-afae-b4b6c723e9c0` a été publié et relu avant Done. Aucun push ou merge ; Gemma reste arrêté ; Task 13 reste ouverte pour sa revue indépendante.
 
+### Task 21 — Revue, validation complète et double publication
+
+**État initial : in_progress, pending `task-21-final-validation`, zéro cycle.** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
+
+Périmètre du plan lignes 881–908 : exécuter la suite dans les modes disponibles avec backend réel/simulé et `scripts/verify.sh` ; faire relire tout le diff P0 par un reviewer indépendant frais (sécurité/secrets, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie) ; relever les sorties réelles des sept scénarios, compteurs archive/active et tailles crypto ; faire valider par Flo depuis `Le maillon.html` sur le MacBook ; préparer ensuite la branche de release `p0/g5-release`, `VERSION`/README `V0.1.0`, tag et double publication. **Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo.** DeepSeek free après preflight, Mistral 5 Flash `#max` Mammouth en repli, Haiku Mammouth seulement si Mistral échoue, jamais Gemma 4. Task 13 reste ouverte et le Minor **LEMAILLON-41** reste `A valider`, non exécuté.
+
 ## Politique de détection de boucles
 
 Les seuils sont dans `loop_policy` et ne sont modifiables que par une nouvelle décision consignée.
