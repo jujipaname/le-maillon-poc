@@ -1,6 +1,6 @@
 # Registre des arbitrages P0
 
-- **Date de consolidation :** 2026-12-25
+- **Date de consolidation :** 2026-12-28
 - **Autorité :** Flo
 - **Source machine :** [`docs/arbitrations-p0.json`](arbitrations-p0.json)
 - **Brief gouvernant :** `.superpowers/sdd/PLAN_P0/p0-governance-brief.md`
@@ -16,8 +16,9 @@ Ce registre consolide les décisions et leurs preuves. Il ne transforme pas une 
 | Task 15 | **green**, closed | Noms publics exacts et attaques refusées sans mutation des données valides. Commit `01386ebe974574bc67939d55f2ee2581362dd0db`. |
 | Task 16 | **green**, closed | Partition 2+2, quorum et archive validés ; restriction au run frais documentée comme réserve non bloquante. Commit `d04f1e1e51840c2905e11409eaaaa4a5846a4e21`. |
 | Task 17 | **green**, closed | Cinq KO historiques puis revue de clôture **SPEC OK / QUALITY OK / Ready Yes** ; Task 17 Done dans Plane. Le OK final réinitialise les compteurs consécutifs, pas le total historique de cinq KO. |
-| Task 18 | **watch**, trois KO consécutifs sous levée scopée | L’historique des trois KO est préservé. Seule `pause_consecutive_kos` est levée pour `task-18-lifecycle-shutdown-singleflight` ; `watch_consecutive_kos` et la portée restent visibles. Tout nouveau `record_cycle` expire la levée et un nouveau KO rétablit la pause. |
-| Task 19 | **in_progress**, levée scopée, code 0 | Flo a validé l’**option 1** et le nouvel original de SHA `2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89`. Seule la raison immédiate exacte est levée pour `task-19-html-contract-option1-v2` ; `pause_lift:<scope>` et `review_pending:task-19-html-missing-three-p0-scenarios` restent visibles. |
+| Task 18 | **green**, closed | Revue de clôture **SPEC OK / QUALITY OK / Ready Yes**, trois KO historiques conservés et compteurs consécutifs réinitialisés par le OK final. Commit `2bd1818cde742f9571014878e72b2ebe291c57a2` ; Task 18 Done dans Plane. |
+| Task 19 | **green**, closed | Réévaluation indépendante OK, live 7 scénarios et 5 resets, 5 KO historiques conservés. Cycle OK close `2026-12-25T22:01:20Z`, commit `992b53aa7cf33b459b323512f13c1cc9ff676982` ; Task 19 Done dans Plane. |
+| Task 20 | **green**, closed | Réévaluation du correctif **SPEC OK / QUALITY OK / Ready Yes**, deux Important résolus, 1 KO historique conservé. Minor Bash accepté non bloquant avec suivi **LEMAILLON-41 A valider**. Cycle OK close `2026-12-26T05:13:21Z`, commits `8b08818` et `9874d58`. |
 
 ## Règles durables
 
@@ -132,7 +133,7 @@ Le cycle **OK close** est enregistré à `2026-12-25T22:01:20Z` avec le commit `
 
 ### Task 20 — Guide utilisateur, scripts et préparation P1
 
-**État courant : in_progress, réévaluation indépendante en cours dans `ses_d4f3f85d1ffe0rORL4QPzRBPBf` ; dernier cycle KO conservé jusqu’au verdict réel.** Task 20 est autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 dans `992b53aa7cf33b459b323512f13c1cc9ff676982`. Plane : Task 20 **In Progress**, commentaire de démarrage `aa0ca3a3-2e69-431e-89c3-fa1f3e6375c9` ; pointeur Task 19 clos avec commentaire `22131d8a-48e8-4136-b09b-cac8094ecb14` ; nouveau pointeur `next-step-task-20` créé et relu `be929c51-721e-41f1-8ca7-7915b057af36`.
+**État actuel : closed / green après réévaluation du correctif OK ; cycle OK enregistré à `2026-12-26T05:13:21Z`.** Task 20 est autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 dans `992b53aa7cf33b459b323512f13c1cc9ff676982`. Plane : commentaire de clôture `2d3c2766-dd0b-4dfa-afae-b4b6c723e9c0` publié et relu avant Done ; commentaire de démarrage `aa0ca3a3-2e69-431e-89c3-fa1f3e6375c9` ; pointeur Task 19 clos avec commentaire `22131d8a-48e8-4136-b09b-cac8094ecb14` ; nouveau pointeur `next-step-task-20` créé et relu `be929c51-721e-41f1-8ca7-7915b057af36`.
 
 Périmètre du plan lignes 848–879 : créer `scripts/dev.sh`, `scripts/verify.sh` et `docs/P1_PORTING.md` avec leurs tests ; modifier `README.md`, `docs/API_P0.md` et `VERSION`. Tester `push-all.sh` uniquement avec un faux exécutable `git` dans un `PATH` temporaire qui journalise les arguments, jamais contre les vrais remotes, en conservant l’ordre origin puis gitea et l’arrêt si le premier push échoue. `dev.sh` utilise le venv V3 et le port 8000 ; `verify.sh` exécute les tests sans installation ni modification réseau. Le README doit documenter prérequis, avertissement « réseau local de confiance, sans authentification », installation validée, tmux, URLs HTTP/WebSocket, ouverture MacBook, scénarios, limites, fallback simulé, mesures hôte, conservation des runs et dépannage sans modification firewall. `P1_PORTING.md` documente formats canoniques, entiers, domaines, vecteurs BLAKE3/Merkle/ML-DSA, machines prepare/commit/checkpoint, hash sans cercle, archive et interfaces Rust/Rattle, sans implémenter P1. Exécution réelle de `scripts/verify.sh` requise avant revue et clôture.
 
@@ -176,6 +177,14 @@ Option recommandée consignée avant exécution : correction limitée à `docs/P
 - Gates contrôleur : **69 targeted passed in 1.74s**. `verify.sh` racine : **1352 passed, 8 skipped in 46.34s**, PASS/code 0 (`task-20-fix-verify-root.log`). Depuis `docs/` : **1352 passed, 8 skipped in 46.56s**, PASS/code 0 (`task-20-fix-verify-docs.log`). Diff check 0, correctif limité aux deux fichiers, seul `opencode.jsonc` non suivi.
 
 Nouvelle réévaluation indépendante `ses_d4f3f85d1ffe0rORL4QPzRBPBf`, preflight Mistral `#max` OK à coût 0.000083325, distincte de la première revue `ses_d4f47c101ffec1U2GFBuvtR02Y` et du correctif `ses_d4f4426d6ffeEvZ1pF4qtL6KjX`. Elle doit statuer explicitement sur chacun des deux anciens finding IDs, réutiliser un ancien ID seulement s’il est non résolu et créer un nouvel ID pour tout nouveau problème. Revue seule, aucun cycle OK ou clôture avant son verdict.
+
+### Clôture Task 20 et suivi Minor
+
+La réévaluation a rendu **REEVALUATION SPEC OK / QUALITY OK / Ready Yes**. Les deux anciens Important sont **résolus** : les cinq chemins de persistance du `commit` correspondent au code relu, et les tests structurés comparent tables, domaines, digests BLAKE3 recalculés, relations temporelles et cas négatifs sans reposer sur les seules sous-chaînes.
+
+Un nouveau **Minor non bloquant** est conservé : `task-20-bash-block-whitespace-normalization`. La normalisation `split/join` des commandes Bash peut masquer un double espace sémantique à l’intérieur du chemin entre guillemets `Le maillon v2.html`. Le document actuel est correct après relecture manuelle. Le Minor est **accepté explicitement** comme durcissement futur, sans masquage : il figure dans les findings du cycle OK et dans `review.accepted_minor`. Son suivi Plane **LEMAILLON-41** (`a8740806-fb90-4603-a793-1a6015d0a973`) est en Todo avec l’étiquette **A valider** `8db5f0d8-6ec4-41d7-bdb8-30d793906e4b` et le commentaire de détail `25e622ca-0558-4827-a14d-49e6669ae61d`. **Aucun correctif Bash ne sera exécuté sans validation de Flo.**
+
+Cycle **OK close** enregistré à `2026-12-26T05:13:21Z` avec les commits `8b08818c33b02a7640ed605accd400ae6c4be0f9` et `9874d583693c1f0999bf88a256fbf2a493233e92` : détecteur **green**, `reasons=[]`, **1 KO historique conservé**, zéro KO/provider consécutif. Preuves fraîches : RED **1 failed, 12 passed**, GREEN **13 passed**, ciblé **69 passed**, `verify.sh` racine **1352 passed, 8 skipped in 46.34s** et `docs/` **1352 passed, 8 skipped in 46.56s**, PASS/codes 0. Le commentaire Plane de clôture `2d3c2766-dd0b-4dfa-afae-b4b6c723e9c0` a été publié et relu avant Done. Aucun push ou merge ; Gemma reste arrêté ; Task 13 reste ouverte pour sa revue indépendante.
 
 ## Politique de détection de boucles
 

@@ -16,6 +16,13 @@ Initialisation du dépôt après validation du plan par Flo le 2026-12-23. Le co
 - **Task 19 closed / green après réévaluation indépendante OK** : `ok:true`, sept scénarios completed, cinq `reset_events` tous 200 à hauteur/archive 0, `/tx` 409/422 sans mutation puis 201 avec hauteur 2 → 3, reset final sans rejeu pendant 1,5 s, `LIVE_PROBE_RETURN=0` et `PROBE_EXIT=0`. La séquence approuvée par Flo utilise des resets explicites journalisés avant `load_test`, `load_ramp` et `network_partition`. `websockets==17.4` a été installé avec son autorisation. Le PID **234133** est arrêté et le port 8000 est libre.
 - Les warnings de snapshots transitoires ont été analysés en revue : les **2 tests de recovery passent**, le rejet avant publication et le retry sont démontrés, et les trois findings sont résolus. Cycle OK close enregistré à `2026-12-25T22:01:20Z`, sans pending et avec les 5 KO historiques conservés.
 
+### Task 20 — exploitation et portage P1
+
+- `scripts/dev.sh` et `scripts/verify.sh` sont exécutables (`100755`), sans installation implicite ni modification réseau/firewall. `push-all.sh` conserve l’ordre `origin` puis `gitea` et n’est démontré qu’avec un faux `git` dans les tests, jamais contre les vrais remotes.
+- Les vecteurs et interfaces du futur portage sont dans [docs/P1_PORTING.md](docs/P1_PORTING.md) ; **P1 hors implémentation**. La section `Garanties réelles du commit P0` distingue stockage absent, `append_block` sans provider, provider avec `append_block_with_state` et écriture stagée avant COMMIT/ROLLBACK.
+- **Task 20 closed / green** après réévaluation indépendante OK : deux findings Important résolus, 1 KO historique conservé. Les gates contrôleur réels passent **1352 tests, 8 ignorés** depuis la racine et depuis `docs/` avec `PASS — suite P0 vérifiée` et code 0.
+- Le Minor Bash non bloquant reste suivi dans Plane **LEMAILLON-41** avec l’étiquette **A valider** : aucun durcissement du parseur documentaire n’est exécuté sans validation de Flo.
+
 ## Prérequis et sécurité
 
 - Python **>=3.11** (la preuve P0 utilise Python 3.14.4) et le **.venv existant** du dépôt. Les scripts n’effectuent **aucune installation implicite**, aucun accès réseau d’installation et aucune modification du firewall.

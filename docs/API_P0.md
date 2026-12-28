@@ -190,3 +190,7 @@ LE_MAILLON_ORIGINAL_HTML="$PWD/.superpowers/sdd/PLAN_P0/Le maillon v2.html" \
 ```
 
 La sonde WebSocket utilise uniquement la bibliothèque standard côté client : handshake et validation `Sec-WebSocket-Accept`, frames client masquées, longueurs 7/16/64 bits, fragmentation, ping/pong et close. Côté serveur, `websockets==17.4` est installé dans le `.venv` avec l’autorisation explicite de Flo. Pour la sonde live, les **codes de sortie `0/1`** signifient succès complet / tout écart consigné ; dans la preuve du 2026-12-25 elle a retourné **0** avec sept scénarios. Tout écart futur doit retourner **1**, jamais être masqué par un reset non journalisé. `verify.sh` retourne quant à lui le code non nul de pytest en échec et n’affiche jamais `PASS` dans ce cas.
+
+### Vérification Task 20
+
+La réévaluation indépendante du correctif rend **SPEC OK / QUALITY OK / Ready Yes** : les deux findings Important sont résolus et **1 KO historique** est conservé. Cycle OK close `2026-12-26T05:13:21Z`. Les gates contrôleur réels comprennent **69 tests ciblés**, puis `scripts/verify.sh` depuis la racine (**1352 passed, 8 skipped in 46.34s**, `PASS — suite P0 vérifiée`, code 0) et depuis `docs/` (**1352 passed, 8 skipped in 46.56s**, même PASS, code 0). Le Minor non bloquant `task-20-bash-block-whitespace-normalization` reste suivi dans Plane **LEMAILLON-41** avec **A valider** ; aucun correctif n’est exécuté sans validation de Flo. Aucun push ou merge n’a été effectué.
