@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-28T09:54:52Z",
+  "updated_at": "2026-12-28T10:00:49Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -623,6 +623,9 @@
         "reviewer_session": "ses_d43fbea5fffeLpdJ4E8IqhGAF5",
         "reviewer_model": "DeepSeek free (opencode/deepseek-v4.1-flash-free)",
         "fix_session": "ses_d43ed3374ffe8u5P6UWWk5JKsA",
+        "fix_commit": "a0b548fda0bb2ffbeceeae822da2483bf268d06b",
+        "reevaluation_session": "ses_d43e7cf17ffeQv7T7VN9FxW6y3",
+        "reevaluation_started_at": "2026-12-28T10:00:49Z",
         "last_verdict": "KO",
         "last_findings": [
           "task-21-resync-archive-without-checkpoint"
@@ -633,7 +636,13 @@
           ".superpowers/sdd/PLAN_P0/task-21-real.log",
           ".superpowers/sdd/PLAN_P0/task-21-modes-probe.log",
           ".superpowers/sdd/PLAN_P0/task-21-verify.log",
-          ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md"
+          ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-report.md",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-red.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-green.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-pruning-check.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-verify-root.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-verify-docs.log"
         ]
       },
       "cycles": [
@@ -752,6 +761,10 @@
     {
       "id": "task-21-review-ko-resync-fix",
       "decision": "KO final Task 21 du 2026-12-28T09:54:20Z : un Important task-21-resync-archive-without-checkpoint confirmé par le contrôleur. 1 KO consécutif/cumulé, zéro provider consécutif, aucune pause automatique. Option recommandée enregistrée avant exécution : checkpoint_height optionnel None dans ResyncResult/_ReplayedArchive et purged_through_height=-1 sans appel de purge quand aucun checkpoint n’est rencontré ; fenêtre complète 0..H, validations existantes et rejet checkpoint requis absent conservés ; tests de régression sur le vrai scénario first_payment et archive genèse seule avec intégrité archive. Fichiers limités à domain/models.py, network/simulator.py et tests/storage/test_pruning.py. Aucun changement consensus/économie/crypto. Correction TDD démarrée dans la nouvelle session DeepSeek free ses_d43ed3374ffe8u5P6UWWk5JKsA (preflight OK coût 0), RED puis GREEN obligatoires, contrôleur puis nouvelle revue indépendante avant clôture."
+    },
+    {
+      "id": "task-21-fix-reevaluation-start",
+      "decision": "Correctif Task 21 commité dans 87562e0f20697c8c9c06bee01cde69a51cfd9551 (tests) puis a0b548fda0bb2ffbeceeae822da2483bf268d06b (fix), limité à models.py, simulator.py et test_pruning.py. RED 2 failed/33 passed in 2.79s, GREEN 35 passed in 2.80s ; contrôleur ciblé 35 passed in 2.81s, verify racine 1354 passed+8 skipped in 47.13s et docs 1354+8 in 47.28s, PASS/codes 0. Réévaluation indépendante démarrée le 2026-12-28T10:00:49Z dans la nouvelle session DeepSeek free ses_d43e7cf17ffeQv7T7VN9FxW6y3 (preflight OK coût 0), distincte de la revue initiale et du fix. Elle doit statuer explicitement sur task-21-resync-archive-without-checkpoint et signaler tout nouveau problème avec nouvel ID ; revue seule, aucun OK/clôture avant verdict."
     }
   ]
 }
