@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le Maillon — banc Gemma 4 · vue fourmilière</title>
+<style>
+  :root {
+    --fond: #10151c;
+    --panneau: #182130;
+    --bord: #2a3550;
+    --texte: #dbe4f0;
+    --attenué: #8fa1bd;
+    --sain: #3fb950;
+    --horsligne: #6e7681;
+    --corrompu: #d1242f;
+    --latence: #d29922;
+    --partition: #a371f7;
+    --fraude: #ff5d5d;
+    --accue: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fond); color: var(--texte);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline;
+    padding: 12px 16px; border-bottom: 1px solid var(--bord);
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header .statut { color: var(--attenué); font-size: 12px; }
+  main { display: grid; gap: 12px; padding: 12px 16px; max-width: 1400px; margin: 0 auto; }
+  @media (min-width: 980px) {
+    main { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+    .pleine-largeur { grid-column: 1 / -1; }
+  }
+  section {
+    background: var(--panneau); border: 1px solid var(--bord);
+    border-radius: 10px; padding: 10px 12px; min-width: 0;
+  }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--accue); margin: 0 0 8px; }
+  .grille-metriques { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .metrique { background: #0d1220; border: 1px solid var(--bord); border-radius: 8px; padding: 6px 8px; }
+  .metrique .cle { color: var(--attenué); font-size: 11px; }
+  .metrique .valeur { font-size: 15px; font-weight: 600; word-break: break-all; }
+  svg { width: 100%; height: auto; display: block; }
+  .legende { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--attenué); }
+  .legende span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+                          border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .legende .sain::before { background: var(--sain); }
+  .legende .hors-ligne::before { background: var(--horsligne); }
+  .legende .corrompu::before { background: var(--corrompu); }
+  .legende .latence-injectee::before { background: var(--latence); }
+  .legende .partitionne::before { background: var(--partition); }
+  .phases { display: grid; gap: 6px; }
+  .phase { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px;
+           background: #0d1220; border: 1px solid var(--bord); border-radius: 8px; }
+  .phase .numero { font-weight: 700; color: var(--accue); }
+  .phase .etat { margin-left: auto; font-size: 11px; color: var(--attenué); }
+  .phase.terminee .etat { color: var(--sain); }
+  .journal { max-height: 260px; overflow-y: auto; font-size: 12px; }
+  .journal .ligne { padding: 4px 6px; border-bottom: 1px solid #202940; }
+  .journal .moment { color: var(--attenué); font-size: 10px; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px;
+         border: 1px solid var(--bord); margin-right: 4px; }
+  .tag.critique { color: var(--fraude); border-color: var(--fraude); }
+  .tag.majeur { color: var(--latence); border-color: var(--latence); }
+  .tag.mineur { color: var(--attenué); }
+  .alerte-fraude { color: var(--fraude); font-weight: 600; }
+  .barre-outils { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+  button, input[type="file"]::file-selector-button {
+    background: #0d1220; color: var(--texte); border: 1px solid var(--bord);
+    border-radius: 8px; padding: 5px 10px; cursor: pointer; font: inherit;
+  }
+  button.actif { border-color: var(--accue); color: var(--accue); }
+  .vide { color: var(--attenué); font-style: italic; }
+  footer { padding: 10px 16px 20px; color: var(--attenué); font-size: 11px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Le Maillon — banc Gemma 4 · vue fourmilière</h1>
+  <span class="statut" id="statut-lecture">lecture de reports/live_state.json…</span>
+</header>
+<main>
+  <section class="pleine-largeur">
+    <div class="barre-outils">
+      <button id="btn-live" class="actif" type="button">Mode live (polling 1 s)</button>
+      <button id="btn-replay" type="button">Mode replay (charger un état)</button>
+      <input id="fichier-replay" type="file" accept=".json,.jsonl" hidden>
+      <span class="vide" id="info-replay" hidden>Mode replay : état et événements chargés localement, aucun appel réseau.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Fourmilière — nœuds et flux</h2>
+    <svg id="fourmiliere" viewBox="0 0 520 420" role="img" aria-label="vue fourmilière du réseau"></svg>
+    <div class="legende">
+      <span class="sain">sain</span>
+      <span class="hors-ligne">hors ligne</span>
+      <span class="corrompu">corrompu</span>
+      <span class="latence-injectee">latence injectée</span>
+      <span class="partitionne">partitionné</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Métriques temps réel</h2>
+    <div class="grille-metriques" id="metriques">
+      <div class="metrique"><div class="cle">hauteur</div><div class="valeur" id="m-hauteur">—</div></div>
+      <div class="metrique"><div class="cle">TPS</div><div class="valeur" id="m-tps">—</div></div>
+      <div class="metrique"><div class="cle">latence injectée max</div><div class="valeur" id="m-latence">—</div></div>
+      <div class="metrique"><div class="cle">comité / quorum</div><div class="valeur" id="m-comite">—</div></div>
+      <div class="metrique"><div class="cle">proposeur</div><div class="valeur" id="m-proposeur">—</div></div>
+      <div class="metrique"><div class="cle">CPU hôte (WSL2)</div><div class="valeur" id="m-cpu">—</div></div>
+      <div class="metrique"><div class="cle">RAM hôte (WSL2)</div><div class="valeur" id="m-ram">—</div></div>
+      <div class="metrique"><div class="cle">stockage actif</div><div class="valeur" id="m-stockage-actif">—</div></div>
+      <div class="metrique"><div class="cle">stockage archive</div><div class="valeur" id="m-stockage-archive">—</div></div>
+      <div class="metrique"><div class="cle">pruning (purges)</div><div class="valeur" id="m-pruning">—</div></div>
+      <div class="metrique"><div class="cle">checkpoints</div><div class="valeur" id="m-checkpoints">—</div></div>
+      <div class="metrique"><div class="cle">utilisateurs virtuels</div><div class="valeur" id="m-utilisateurs">—</div></div>
+      <div class="metrique"><div class="cle">Mémoire simulation (wsl)</div><div class="valeur" id="m-memoire-wsl">—</div></div>
+      <div class="metrique"><div class="cle">Mémoire Gemma (windows_host)</div><div class="valeur" id="m-memoire-gemma">—</div></div>
+    </div>
+    <p id="alertes" style="margin:8px 0 0"></p>
+  </section>
+
+  <section>
+    <h2>Chronologie des cinq phases</h2>
+    <div class="phases" id="phases">
+      <div class="phase" data-phase="1"><span class="numero">1</span> Mise en service <span class="etat">—</span></div>
+      <div class="phase" data-phase="2"><span class="numero">2</span> Montée en puissance <span class="etat">—</span></div>
+      <div class="phase" data-phase="3"><span class="numero">3</span> Transitions critiques <span class="etat">—</span></div>
+      <div class="phase" data-phase="4"><span class="numero">4</span> Dégradation progressive <span class="etat">—</span></div>
+      <div class="phase" data-phase="5"><span class="numero">5</span> Extinction <span class="etat">—</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Hypothèses de Gemma &amp; actions</h2>
+    <div class="journal" id="journal-gemma"><p class="vide">Aucun événement chargé (reports/gemma4-lifecycle-events.jsonl).</p></div>
+  </section>
+
+  <section>
+    <h2>Findings &amp; points de vigilance</h2>
+    <div class="journal" id="journal-findings"><p class="vide">Aucun finding.</p></div>
+  </section>
+</main>
+<footer>
+  Dashboard autonome, lecture seule : lit reports/live_state.json (polling 1 s) et
+  reports/gemma4-lifecycle-events.jsonl. N'appelle jamais l'API de contrôle du réseau.
+</footer>
+
+<script>
+"use strict";
+(() => {
+  const ETAT_CIBLES = {
+    1: "Mise en service", 2: "Montée en puissance", 3: "Transitions critiques",
+    4: "Dégradation progressive", 5: "Extinction"
+  };
+  let mode = "live";
+  let etatCourant = null;
+  let evenements = [];
+  const $ = (id) => document.getElementById(id);
+
+  function texteOctets(v) {
+    if (typeof v !== "number" || !isFinite(v)) return "—";
+    let u = ["o", "Kio", "Mio", "Gio"], i = 0, n = v;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return n.toFixed(1) + " " + u[i];
+  }
+
+  function statutPhase(evenements, numero) {
+    const complets = evenements.filter(e => e.event === "phase_completed" && e.phase === numero);
+    if (complets.length) {
+      const dernier = complets[complets.length - 1];
+      return { texte: `terminée · ${dernier.turns ?? "?"} tours · intégrité ` +
+        (dernier.python_integrity_ok ? "OK" : "ÉCHEC"), ok: true };
+    }
+    const limites = evenements.filter(e => e.event === "phase_turn_limit" && e.phase === numero);
+    if (limites.length) return { texte: "limite de tours", ok: false };
+    const demarres = evenements.filter(e => e.event === "turn" && e.phase === numero);
+    if (demarres.length) return { texte: `en cours · ${demarres.length} tours`, ok: false };
+    return { texte: "—", ok: false };
+  }
+
+  function afficherPhases() {
+    for (let numero = 1; numero <= 5; numero++) {
+      const bloc = document.querySelector(`.phase[data-phase="${numero}"]`);
+      if (!bloc) continue;
+      const info = statutPhase(evenements, numero);
+      bloc.classList.toggle("terminee", info.ok);
+      bloc.querySelector(".etat").textContent = info.texte;
+      bloc.title = `Phase ${numero} — ${ETAT_CIBLES[numero]}`;
+    }
+  }
+
+  function afficherMetriques(etat) {
+    $("m-hauteur").textContent = etat.height ?? "—";
+    $("m-tps").textContent = typeof etat.tps === "number" ? etat.tps.toFixed(2) : "—";
+    const latence = etat.latency || {};
+    $("m-latence").textContent = latence.max_injected_ms != null ? latence.max_injected_ms + " ms" : "—";
+    const comite = etat.committee || {};
+    $("m-comite").textContent = comite.size != null ? `${comite.size} membres · quorum ${comite.quorum}` : "—";
+    $("m-proposeur").textContent = comite.proposer_id || "—";
+    const hote = etat.host || {};
+    $("m-cpu").textContent = hote.cpu_percent != null ? hote.cpu_percent.toFixed(1) + " %" : "—";
+    $("m-ram").textContent = hote.ram_available_bytes != null ? texteOctets(hote.ram_available_bytes) + " libres" : "—";
+    const stockage = etat.storage || {};
+    $("m-stockage-actif").textContent = texteOctets(stockage.active_bytes);
+    $("m-stockage-archive").textContent = texteOctets(stockage.archive_bytes);
+    const pruning = etat.pruning || {};
+    $("m-pruning").textContent = pruning.events != null ? pruning.events + " événement(s)" : "—";
+    const checkpoints = etat.checkpoints || [];
+    $("m-checkpoints").textContent = checkpoints.length + " · dernier h" + (checkpoints.length ? checkpoints[checkpoints.length - 1].height : "?");
+    const utilisateurs = etat.virtual_users || {};
+    $("m-utilisateurs").textContent = utilisateurs.total != null ? utilisateurs.total : "—";
+    const memoire = etat.memory || {};
+    const wsl = memoire.wsl || {}, windows = memoire.windows_host || {};
+    $("m-memoire-wsl").textContent = wsl.rss_bytes != null ? texteOctets(wsl.rss_bytes) : "—";
+    $("m-memoire-gemma").textContent = windows.rss_bytes != null ? texteOctets(windows.rss_bytes)
+      : (windows.available ? "—" : "non surveillée");
+    const alertes = etat.fraud_alerts || [];
+    $("alertes").innerHTML = alertes.length
+      ? `<span class="alerte-fraude">⚠ FRAUD_DETECTED × ${alertes.length}</span>` : "";
+  }
+
+  function couleurNoeud(noeud, etat) {
+    const latence = (etat.latency && etat.latency.injected_ms) || {};
+    const partition = etat.partition || {};
+    if ((partition.isolated || null) === noeud.node_id) return "var(--partition)";
+    if (noeud.status === "compromised") return "var(--corrompu)";
+    if (noeud.status === "offline") return "var(--horsligne)";
+    if ((latence[noeud.node_id] || 0) > 0) return "var(--latence)";
+    return "var(--sain)";
+  }
+
+  function dessinerFourmiliere(etat) {
+    const svg = $("fourmiliere");
+    const noeuds = (etat.nodes || []).map(n => n.node_id ? n : { node_id: String(n), status: "healthy" });
+    if (!noeuds.length) {
+      svg.innerHTML = '<text x="20" y="60" fill="#8fa1bd">Aucun état réseau : lance le banc ou charge un replay.</text>';
+      return;
+    }
+    const cx = 260, cy = 210, rayon = 150;
+    const positions = {};
+    noeuds.forEach((n, i) => {
+      const angle = (2 * Math.PI * i) / noeuds.length - Math.PI / 2;
+      positions[n.node_id] = [cx + rayon * Math.cos(angle), cy + rayon * Math.sin(angle)];
+    });
+    const comite = etat.committee || {};
+    const membres = new Set(comite.member_ids || []);
+    const partition = etat.partition || {};
+    let liens = "";
+    for (let i = 0; i < noeuds.length; i++) {
+      for (let j = i + 1; j < noeuds.length; j++) {
+        const a = noeuds[i].node_id, b = noeuds[j].node_id;
+        const coupe = partition.groups ? partition.groups.some(
+          g => g.includes(a) !== g.includes(b)) : false;
+        const [x1, y1] = positions[a], [x2, y2] = positions[b];
+        liens += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+          stroke="${coupe ? "var(--partition)" : "#2a3550"}"
+          stroke-width="${coupe ? 2 : 1}" ${coupe ? 'stroke-dasharray="6 5"' : ""}></line>`;
+        if (!coupe) {
+          liens += `<circle r="2.5" fill="var(--accue)"><animateMotion dur="${(2 + (i + j) % 3)}s" repeatCount="indefinite"
+            path="M ${x1} ${y1} L ${x2} ${y2}"></animateMotion></circle>`;
+        }
+      }
+    }
+    const points = noeuds.map(n => {
+      const [x, y] = positions[n.node_id];
+      const couleur = couleurNoeud(n, etat);
+      const anneau = membres.has(n.node_id) ? `<circle cx="${x}" cy="${y}" r="26" fill="none" stroke="var(--accue)" stroke-width="1.5"></circle>` : "";
+      const marqueur = n.node_id === comite.proposer_id
+        ? `<circle cx="${x}" cy="${y}" r="34" fill="none" stroke="var(--latence)" stroke-width="1.5" stroke-dasharray="4 3"></circle>` : "";
+      return `${anneau}${marqueur}
+        <circle cx="${x}" cy="${y}" r="18" fill="${couleur}"></circle>
+        <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" fill="#0d1220" font-weight="700">${n.node_id.replace("rpi-", "")}</text>
+        <text x="${x}" y="${y + 34}" text-anchor="middle" font-size="10" fill="#8fa1bd">${n.status}</text>`;
+    });
+    svg.innerHTML = liens + points.join("");
+  }
+
+  function afficherEvenements() {
+    const journal = $("journal-gemma");
+    const tours = evenements.filter(e => e.event === "turn" || e.event === "harness_action").slice(-40).reverse();
+    if (!tours.length) {
+      journal.innerHTML = '<p class="vide">Aucune hypothèse ni action chargée (reports/gemma4-lifecycle-events.jsonl).</p>';
+    } else {
+      journal.innerHTML = tours.map(e => `<div class="ligne">
+        <span class="moment">tour ${e.step ?? "?"} · phase ${e.phase ?? "?"}</span><br>
+        <span class="tag">${e.tool}</span> ${e.hypothesis ?? e.summary ?? ""}
+      </div>`).join("");
+    }
+    const findings = evenements.filter(e => e.event === "validation_error" || e.event === "action_error"
+      || e.event === "memory_guard" || (e.findings && e.findings.length));
+    const bloc = $("journal-findings");
+    if (!findings.length) {
+      bloc.innerHTML = '<p class="vide">Aucun finding ni point de vigilance.</p>';
+    } else {
+      bloc.innerHTML = findings.slice(-40).reverse().map(e => {
+        let severite = "mineur";
+        if (e.event === "memory_guard" || e.event === "action_error") severite = "critique";
+        if (e.event === "validation_error") severite = "majeur";
+        const libelles = { critique: "Critique", majeur: "Majeur", mineur: "Mineur" };
+        return `<div class="ligne"><span class="tag ${severite}">${libelles[severite]}</span>
+          <span class="moment">${e.event}</span><br>${e.error ?? e.reason ?? ""}</div>`;
+      }).join("");
+    }
+    afficherPhases();
+  }
+
+  function appliquerEtat(etat) {
+    etatCourant = etat || {};
+    dessinerFourmiliere(etatCourant);
+    afficherMetriques(etatCourant);
+  }
+
+  async function lireLiveState() {
+    const reponse = await fetch("reports/live_state.json", { cache: "no-store" });
+    if (!reponse.ok) throw new Error("live_state.json indisponible (HTTP " + reponse.status + ")");
+    return reponse.json();
+  }
+
+  async function lireEvenements() {
+    const reponse = await fetch("reports/gemma4-lifecycle-events.jsonl", { cache: "no-store" });
+    if (!reponse.ok) return [];
+    const texte = await reponse.text();
+    const lignes = texte.split("\n").filter(l => l.trim());
+    try {
+      return lignes.slice(-200).map(l => JSON.parse(l));
+    } catch (erreur) {
+      return lignes.slice(-200).map(l => { try { return JSON.parse(l); } catch (_) { return null; } })
+        .filter(Boolean);
+    }
+  }
+
+  function activerModeLive() {
+    mode = "live";
+    $("btn-live").classList.add("actif");
+    $("btn-replay").classList.remove("actif");
+    $("info-replay").hidden = true;
+  }
+
+  function activerModeReplay() {
+    mode = "replay";
+    $("btn-live").classList.remove("actif");
+    $("btn-replay").classList.add("actif");
+    $("info-replay").hidden = false;
+    $("fichier-replay").click();
+  }
+
+  function chargerReplay(fichier) {
+    const lecteur = new FileReader();
+    lecteur.onload = () => {
+      const contenu = String(lecteur.result || "");
+      if (fichier.name.endsWith(".jsonl") || (!contenu.trim().startsWith("{") && contenu.includes("\n"))) {
+        evenements = contenu.split("\n").filter(l => l.trim())
+          .map(l => { try { return JSON.parse(l); } catch (_) { return null; } }).filter(Boolean);
+        afficherEvenements();
+      } else {
+        try { appliquerEtat(JSON.parse(contenu)); } catch (_) { appliquerEtat({}); }
+      }
+    };
+    lecteur.readAsText(fichier);
+  }
+
+  async function boucle() {
+    if (mode !== "live") { window.setTimeout(boucle, 1000); return; }
+    try {
+      const etat = await lireLiveState();
+      $("statut-lecture").textContent = "live_state.json lu · h" + (etat.height ?? "?");
+      appliquerEtat(etat);
+    } catch (erreur) {
+      $("statut-lecture").textContent = "live_state.json absent ou vide — en attente du banc.";
+      appliquerEtat({});
+    }
+    try {
+      const nouveaux = await lireEvenements();
+      if (nouveaux.length) { evenements = nouveaux; afficherEvenements(); }
+    } catch (erreur) { /* journal absent : toléré */ }
+    window.setTimeout(boucle, 1000);
+  }
+
+  $("btn-live").addEventListener("click", activerModeLive);
+  $("btn-replay").addEventListener("click", activerModeReplay);
+  $("fichier-replay").addEventListener("change", (e) => {
+    if (e.target.files && e.target.files[0]) chargerReplay(e.target.files[0]);
+  });
+  window.addEventListener("unhandledrejection", () => {});
+  boucle();
+})();
+</script>
+</body>
+</html>
