@@ -1,0 +1,1 @@
+"""Utilitaires transverses Le Maillon."""

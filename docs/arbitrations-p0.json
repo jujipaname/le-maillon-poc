@@ -1,0 +1,804 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-28T10:14:29Z",
+  "authority": {
+    "name": "Flo",
+    "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
+    "valid_until": "fin de P0",
+    "record_before_execution": true,
+    "stop_triggers": [
+      "installation",
+      "nouvelle décision métier",
+      "changement de règle économique ou de consensus",
+      "action destructive",
+      "secret exposé",
+      "push ou merge sans gate séparé",
+      "ordre explicite de Flo",
+      "boucle détectée"
+    ],
+    "model_policy": {
+      "preferred": "DeepSeek free si preflight OK",
+      "fallback": "Mistral 5 Flash uniquement en repli sur quota",
+      "forbidden": "Gemma 4",
+      "gemma_processes": "Gemma reste arrêté ; Hermes ne le relance pas et ne gère pas ses processus."
+    },
+    "push_or_merge": "Gate séparé obligatoire."
+  },
+  "loop_policy": {
+    "warn_consecutive_kos": 2,
+    "pause_consecutive_kos": 3,
+    "pause_total_cycles": 6,
+    "pause_same_finding_after_fix": 2,
+    "pause_consecutive_provider_failures": 3,
+    "provider_verdicts": [
+      "BLOCKED",
+      "PROVIDER_ERROR"
+    ],
+    "ok_resets": [
+      "consecutive_kos",
+      "consecutive_provider_failures"
+    ],
+    "immediate_pause_triggers": [
+      "nouvelle décision métier",
+      "installation",
+      "action destructive",
+      "secret exposé",
+      "push ou merge non autorisé"
+    ],
+    "finding_id_rule": "Identifier la cause racine précise ; ne jamais réutiliser un ID pour un défaut différent."
+  },
+  "tasks": {
+    "task-13": {
+      "title": "Scénario first_payment",
+      "status": "open",
+      "initial_commit": "c915febaefa5c289727a8fa8a9fea10dd991c3bc",
+      "review": {
+        "state": "blocked",
+        "reason": "ExceededBudget",
+        "verdict": "Revue indépendante non aboutie ; ne jamais présenter Task 13 comme validée.",
+        "resolution_required": "Résolution en fin de P0 ou arbitrage explicite de Flo."
+      },
+      "cycles": []
+    },
+    "task-14": {
+      "title": "Scénario load_test et alias load_ramp",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:00:51Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Option A conservée : aucun rollback global ni prévalidation économique introduisant un nouveau contrat ; effets partiels genèse/horloge documentés et testés. Alias load_ramp → load_test sur succès/erreur/annulation, en-têtes purgés comparés à l’archive, bornes/rafales/annulation/reset et message dynamique validés.",
+          "commits": [
+            "125ed0dbd8c95655b687acd9d62a81cfed32381c",
+            "4890e5d93eb55d70ebd3f968aaf7b82522cb5714",
+            "b657e95fc3caed40e672e06b6f4e4f06b8224811"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-14-report.md",
+            ".superpowers/sdd/PLAN_P0/task-14-final-review-report.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-15": {
+      "title": "Scénarios byzantins et fraude",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes ; quatre Minor non bloquantes différées"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:18:18Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Noms publics exacts attack_corrupt_node, attack_sybil_flood et byzantine_attack, sans alias implicite. Les attaques refusées ne mutent ni archive, ni ledgers, ni preuves, ni transactions ou votes valides.",
+          "commits": [
+            "01386ebe974574bc67939d55f2ee2581362dd0db"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-15-report.md",
+            ".superpowers/sdd/PLAN_P0/task-15-review-report.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-16": {
+      "title": "Scénario network_partition",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes ; réserve run frais non bloquante"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:31:34Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Partition 2+2, quorum et archive validés. La restriction au run frais est documentée comme réserve non bloquante.",
+          "commits": [
+            "d04f1e1e51840c2905e11409eaaaa4a5846a4e21"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-16-report.md",
+            ".superpowers/sdd/PLAN_P0/task-16-review-report.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-17": {
+      "title": "Télémétrie et hub WebSocket",
+      "status": "closed",
+      "initial_commit": "11eb252d965de12c83172da96142fcbd42f9c72e",
+      "review": {
+        "state": "closed",
+        "verdict": "SPEC OK / QUALITY OK / Ready Yes",
+        "plane": "Done",
+        "accepted_limits": "docs/TELEMETRY_LIMITS.md"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T09:46:17Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-tps-uses-record-time-not-commit",
+            "task-17-sync-archive-reads-block-event-loop",
+            "task-17-websocket-accept-contract-missing",
+            "task-17-close-leaves-clients-and-connections",
+            "task-17-real-counters-not-derived",
+            "task-17-tps-61s-boundary-untested",
+            "task-17-latency-depends-on-call-order"
+          ],
+          "decision": "A complète : TPS au commit, lectures async, Starlette accept/close, compteurs réels, bornes 60/61 s et latence désordonnée.",
+          "commits": [
+            "3b9c666d4e43a43992f9b191e09924bb2d9b6b61"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a-brief.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T12:00:33Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-emit-event-dedup-not-rolled-back",
+            "task-17-worker-reads-shared-state-without-synchronization",
+            "task-17-pre-start-commit-updates-latency",
+            "task-17-invalid-fraud-fields-mask-manual-fallback",
+            "task-17-emit-event-mutates-after-close",
+            "task-17-close-does-not-await-inflight-workers"
+          ],
+          "decision": "A2 complète : retry emit_event, concurrence simulateur/archive, latence pré-start, fraude invalide, mutation après close et workers en vol.",
+          "commits": [
+            "fb6372c07aad64fd9564b0e7fc3eb1a50d18d32d"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a2-brief.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T12:28:57Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-context-version-omits-telemetry",
+            "task-17-external-cancellation-cancels-snapshot",
+            "task-17-stat-fingerprints-aba",
+            "task-17-partial-broadcast-non-transactional"
+          ],
+          "decision": "A3 : version context.telemetry et annulation externe ; acceptation documentée par Flo des limites ABA et at-most-once.",
+          "commits": [
+            "3112eafe106f6321f27d6f5e85331c647f0dc68a"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a2-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a3-brief.md",
+            "docs/TELEMETRY_LIMITS.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T13:51:43Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-verification-recapture-self-prunes",
+            "task-17-broadcast-total-counts-targeted-not-attempted",
+            "task-17-abandoned-shielded-exception-not-consumed"
+          ],
+          "decision": "A4 : prune=False à la vérification, total clients ciblés et exception shieldée consommée.",
+          "commits": [
+            "6f96058a280943b192916b4e70ed4907e3b53508"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a3-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a4-brief.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T14:23:17Z",
+          "verdict": "KO",
+          "findings": [
+            "task-17-python-314-shield-double-log"
+          ],
+          "decision": "Acceptation et versionnage par Flo du double log Python 3.14, sans corruption ni fuite démontrée ; aucun hack sur une API privée asyncio.",
+          "commits": [
+            "4032e6b14bd92aee0aa6ac82a7938c4494083e1c",
+            "6bbf54bcf103866d2eb6adb9d0af580972898c22"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-fix-a4-review-report.md",
+            "docs/TELEMETRY_LIMITS.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T14:45:43Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Revue de clôture SPEC OK / QUALITY OK / Ready Yes ; Task 17 Done dans Plane. Les limites acceptées restent dans docs/TELEMETRY_LIMITS.md.",
+          "commits": [
+            "6bbf54bcf103866d2eb6adb9d0af580972898c22"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-17-closure-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-17-report.md",
+            "docs/TELEMETRY_LIMITS.md"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-18": {
+      "title": "API FastAPI, CORS et WebSocket",
+      "status": "closed",
+      "initial_commit": "31deb92bc08fa2669ba66e6b71eaebbfdb381b9e",
+      "review": {
+        "state": "pending",
+        "finding_id": "task-18-delayed-finalization-events-lost-or-after-completion",
+        "verdict": "Implémentation A1 commitée ; revue indépendante encore à venir, aucun verdict inventé.",
+        "implementation_commit": "5a8f245e696e618ce80c9d191ef85428432a88d8"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T15:19:54Z",
+          "verdict": "KO",
+          "findings": [
+            "task-18-finalization-transient-measurement-lost",
+            "task-18-scenario-failed-filtered-on-suspended-run",
+            "task-18-pruning-duplicated-and-misattributed",
+            "task-18-ready-events-lack-retry-after-broadcast-failure",
+            "task-18-concurrent-dedup-marks-failed-event-emitted",
+            "task-18-partial-archive-append-lacks-per-block-hook",
+            "task-18-http-mapping-uses-text-markers",
+            "task-18-202-response-contradicts-prestart-telemetry",
+            "task-18-owned-simulator-flag-ignored",
+            "task-18-cors-local-ports-too-restricted",
+            "task-18-crypto-fallback-event-missing"
+          ],
+          "decision": "A complète avec fault injection pour les 7 Important et 4 Minor initiaux.",
+          "commits": [
+            "f2fe9362dd94cff58a5be5ceb775c567a4d92deb",
+            "ad466ff6e7e4df58f5210d132aa01be9171df3f6"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a-brief.md",
+            ".superpowers/sdd/PLAN_P0/task-18-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T16:42:09Z",
+          "verdict": "KO",
+          "findings": [
+            "task-18-delayed-finalization-events-lost-or-after-completion"
+          ],
+          "decision": "A1 ciblé sur _archived_heights, ready à la création, atomicité RLock et wait_for_flush, avec test du vrai chemin sans appel archive manuel tardif. Implémentation commitée dans 5a8f245e696e618ce80c9d191ef85428432a88d8 ; revue encore à venir.",
+          "commits": [
+            "5a8f245e696e618ce80c9d191ef85428432a88d8"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a1-brief.md",
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a1-addendum.md",
+            ".superpowers/sdd/PLAN_P0/task-18-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T17:18:09Z",
+          "verdict": "KO",
+          "findings": [
+            "task-18-shutdown-deadlock-active-finalization-retry",
+            "task-18-waiter-cancellation-propagates-to-shared-singleflight"
+          ],
+          "decision": "PAUSE obligatoire : troisième KO consécutif ; arbitrage explicite Flo requis avant tout correctif.",
+          "commits": [
+            "5a8f245e696e618ce80c9d191ef85428432a88d8"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-fix-a1-review-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T18:48:47Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Revue indépendante SPEC OK / QUALITY OK / Ready Yes ; commentaire Plane 2e7ca00e-5d14-499a-9c85-572cdadcbcd4 vérifié avant clôture.",
+          "commits": [
+            "2bd1818cde742f9571014878e72b2ebe291c57a2"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-18-lifecycle-review-report.md"
+          ],
+          "close": true
+        }
+      ],
+      "pause_lift": {
+        "recorded_at": "2026-12-25T18:27:00Z",
+        "scope": "task-18-lifecycle-shutdown-singleflight",
+        "decision": "autorisation explicite de Flo pour ce troisième chantier A uniquement, avec Mistral `#max`, expiration à la prochaine revue",
+        "active": false,
+        "model": "mammouth/mistral-5-flash#max",
+        "preflight_session": "ses_d518e7660ffeYheezc4Cs1sRTc",
+        "expired_at": "2026-12-25T18:48:47Z",
+        "expiry_reason": "new_cycle_recorded"
+      }
+    },
+    "task-19": {
+      "title": "Copie HTML et validation du contrat réel",
+      "status": "closed",
+      "review": {
+        "state": "pending",
+        "finding_id": "task-19-live-contract"
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T18:59:01Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota avant toute édition ; repli Mistral 5 Flash #max autorisé dans ses_d516e149cffeFquN6rQHzJOtMz. Aucun code modifié.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-deepseek-quota.log"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T19:04:45Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-html-missing-three-p0-scenarios"
+          ],
+          "decision": "Arrêt au gate statique : original avec quatre scénarios P0 sur sept requis ; arbitrage explicite Flo requis avant copie ou live.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-html-missing-three-p0-scenarios"
+          ]
+        },
+        {
+          "recorded_at": "2026-12-25T20:50:52Z",
+          "verdict": "BLOCKED",
+          "findings": [
+            "task-19-websocket-server-dependency-missing"
+          ],
+          "decision": "Live WebSocket 404 : uvicorn sans websockets/wsproto ; installation websockets==17.4 soumise à approbation explicite Flo. Aucun scénario exécuté.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-websocket-blocker-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-websocket-server-dependency-missing"
+          ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:20:15Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-live-probe-exit-status-ignores-ok"
+          ],
+          "decision": "Contrôleur : main retourne 0 même si results.ok est false ; correction TDD requise avant le live. websockets==17.4 installé avec autorisation explicite Flo.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-exit-status-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-live-probe-exit-status-ignores-ok"
+          ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:27:11Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-live-scenario-preconditions-and-oracles"
+          ],
+          "decision": "Live ok=false : load_test/load_ramp exigent une genèse hauteur 0, network_partition une archive vide, et les oracles attaques de la sonde ignorent le paiement manuel hauteur 2→3. Arbitrage Flo requis avant correction sonde.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-live-preconditions-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-live-scenario-preconditions-and-oracles"
+          ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:37:56Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota avant toute édition sur la correction préconditions ; repli Mistral 5 Flash #max autorisé. HEAD fe96ab5 inchangé.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-precondition-deepseek-quota.log"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T21:44:48Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-load-test-checkpoint-oracle-includes-genesis"
+          ],
+          "decision": "Revue contrôleur : oracle sonde attend checkpoints avec genèse 0 alors que load_test.py retourne [5,10,15,20,25,30]. Correction TDD sonde uniquement dans option 1 approuvée.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-load-checkpoint-oracle-report.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-load-test-checkpoint-oracle-includes-genesis"
+          ]
+        },
+        {
+          "recorded_at": "2026-12-25T21:50:48Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota avant la revue indépendante Task 19 ; nouvelle session Mistral #max autorisée. Aucun code ou résultat modifié.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-final-review-deepseek-quota.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-25T21:57:54Z",
+          "verdict": "KO",
+          "findings": [
+            "task-19-telemetry-periodic-recovery-unproven",
+            "task-19-current-status-stale-after-provider-cycle",
+            "task-19-cleanup-claims-lack-raw-evidence"
+          ],
+          "decision": "Revue indépendante SPEC OK / QUALITY KO / Ready No. Important : récupération périodique non prouvée dans le JSON. Mineurs : statut à actualiser et preuves post-stop désormais collectées. Réévaluation demandée avec les tests de recovery existants.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-19-post-stop-evidence.md"
+          ],
+          "close": false,
+          "immediate_pause_reasons": [
+            "task-19-telemetry-periodic-recovery-unproven"
+          ]
+        },
+        {
+          "recorded_at": "2026-12-25T22:01:20Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Clôture Task 19 après réévaluation indépendante SPEC OK / QUALITY OK / Ready Yes. Live ok:true, 7 scénarios, 5 reset_events, codes 0 ; recovery 2 passed ; gates contrôleur 24 sonde/30 contrat/47 détecteur/1330 passed+8 skipped. Les trois findings de revue sont résolus.",
+          "commits": [
+            "24f68bffc755f8723e55b8fda11279921e6b1dca"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-19-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-19-telemetry-recovery-tests.log",
+            ".superpowers/sdd/PLAN_P0/task-19-telemetry-recovery-evidence.md",
+            ".superpowers/sdd/PLAN_P0/task-19-post-stop-evidence.md",
+            ".superpowers/sdd/PLAN_P0/task-19-live-results.json"
+          ],
+          "close": true
+        }
+      ],
+      "pause_lift": {
+        "recorded_at": "2026-12-25T21:47:16Z",
+        "scope": "task-19-load-checkpoint-oracle-fixed",
+        "decision": "Correctif a32334d25455ed0744edb12800ba25aa0d115f9a vérifié par le contrôleur : 24 tests sonde, 30 contrat, 47 détecteur, 1330 passed/8 skipped. Reprise du live option 1 uniquement ; expire à la prochaine revue.",
+        "active": false,
+        "model": "mammouth/mistral-5-flash#max",
+        "preflight_session": "ses_d50dc52b0ffetOVW5vSyPFejIF",
+        "lift_reasons": [
+          "immediate_pause:task-19-load-test-checkpoint-oracle-includes-genesis"
+        ],
+        "expired_at": "2026-12-25T21:50:48Z",
+        "expiry_reason": "new_cycle_recorded"
+      }
+    },
+    "task-20": {
+      "title": "Guide utilisateur, scripts et préparation P1",
+      "status": "closed",
+      "review": {
+        "state": "closed",
+        "finding_id": "task-20-operation-p1-guides",
+        "started_at": "2026-12-26T05:08:58Z",
+        "closed_at": "2026-12-26T05:13:21Z",
+        "verdict": "OK",
+        "reviewer_session": "ses_d4f3f85d1ffe0rORL4QPzRBPBf",
+        "previous_reviewer_session": "ses_d4f47c101ffec1U2GFBuvtR02Y",
+        "implementation_session": "ses_d50c2fed5ffeYUOERdoQRSDQ5K",
+        "fix_session": "ses_d4f4426d6ffeEvZ1pF4qtL6KjX",
+        "accepted_minor": "task-20-bash-block-whitespace-normalization",
+        "followup_work_item": "a8740806-fb90-4603-a793-1a6015d0a973",
+        "plane_closure_comment": "2d3c2766-dd0b-4dfa-afae-b4b6c723e9c0",
+        "commit": "8b08818c33b02a7640ed605accd400ae6c4be0f9",
+        "reports": [
+          ".superpowers/sdd/PLAN_P0/task-20-final-review-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-review-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-report.md",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-red.log",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-green.log",
+          ".superpowers/sdd/PLAN_P0/task-20-controller-verification.md",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-verify-root.log",
+          ".superpowers/sdd/PLAN_P0/task-20-fix-verify-docs.log"
+        ]
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-25T22:05:39Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "DeepSeek quota au preflight Task 20 avant toute édition ; repli Mistral 5 Flash #max autorisé. HEAD 041f83a inchangé.",
+          "commits": [],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-20-deepseek-quota.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-26T05:02:45Z",
+          "verdict": "KO",
+          "findings": [
+            "task-20-p1-commit-persistence-contract-mismatch",
+            "task-20-documentation-tests-substring-only"
+          ],
+          "decision": "Revue indépendante ses_d4f47c101ffec1U2GFBuvtR02Y : SPEC KO / QUALITY KO / Ready No, deux Important. Option recommandée consignée avant correction : clarifier docs/P1_PORTING.md sur les chemins append_block sans provider, append_block_with_state avec provider et commits stagés, sans modifier le backend/consensus ; renforcer les tests documentaires avec assertions structurées/sémantiques et cas négatifs. Nouvelle revue requise.",
+          "commits": [
+            "ac14d157e0f7dc8a2599f9f76335c7abcde4b710"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-20-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-20-controller-verification.md",
+            ".superpowers/sdd/PLAN_P0/task-20-verify-root.log",
+            ".superpowers/sdd/PLAN_P0/task-20-verify-docs.log"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-26T05:13:21Z",
+          "verdict": "OK",
+          "findings": [
+            "task-20-bash-block-whitespace-normalization"
+          ],
+          "decision": "Réévaluation indépendante ses_d4f3f85d1ffe0rORL4QPzRBPBf : SPEC OK / QUALITY OK / Ready Yes. Les deux findings Important sont résolus. Le Minor task-20-bash-block-whitespace-normalization est accepté explicitement comme durcissement non bloquant : suivi Plane LEMAILLON-41 a8740806-fb90-4603-a793-1a6015d0a973 en Todo avec A valider et commentaire 25e622ca-0558-4827-a14d-49e6669ae61d, aucune exécution sans validation de Flo. Gates contrôleur : 69 targeted passed ; verify racine et docs 1352 passed+8 skipped, PASS/codes 0. Clôture Task 20 avec 1 KO historique conservé.",
+          "commits": [
+            "8b08818c33b02a7640ed605accd400ae6c4be0f9",
+            "9874d583693c1f0999bf88a256fbf2a493233e92"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-20-fix-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-20-fix-report.md",
+            ".superpowers/sdd/PLAN_P0/task-20-fix-red.log",
+            ".superpowers/sdd/PLAN_P0/task-20-fix-green.log",
+            ".superpowers/sdd/PLAN_P0/task-20-controller-verification.md",
+            ".superpowers/sdd/PLAN_P0/task-20-fix-verify-root.log",
+            ".superpowers/sdd/PLAN_P0/task-20-fix-verify-docs.log"
+          ],
+          "close": true
+        }
+      ]
+    },
+    "task-21": {
+      "title": "Revue, validation complète et double publication",
+      "status": "in_progress",
+      "review": {
+        "state": "review_ok",
+        "finding_id": "task-21-final-validation",
+        "started_at": "2026-12-28T09:39:17Z",
+        "reviewer_session": "ses_d43fbea5fffeLpdJ4E8IqhGAF5",
+        "reviewer_model": "DeepSeek free (opencode/deepseek-v4.1-flash-free)",
+        "fix_session": "ses_d43ed3374ffe8u5P6UWWk5JKsA",
+        "fix_commit": "a0b548fda0bb2ffbeceeae822da2483bf268d06b",
+        "reevaluation_session": "ses_d43e7cf17ffeQv7T7VN9FxW6y3",
+        "reevaluation_started_at": "2026-12-28T10:00:49Z",
+        "last_verdict": "OK",
+        "last_findings": [],
+        "technical_ready": "Yes",
+        "reviewed_at": "2026-12-28T10:03:09Z",
+        "waiting_for": [
+          "validation_fonctionnelle_macbook_par_flo"
+        ],
+        "commit": "03c0ae6646d46b48ecf076bed8c493269315f615",
+        "reports": [
+          ".superpowers/sdd/PLAN_P0/task-21-fallback.log",
+          ".superpowers/sdd/PLAN_P0/task-21-real.log",
+          ".superpowers/sdd/PLAN_P0/task-21-modes-probe.log",
+          ".superpowers/sdd/PLAN_P0/task-21-verify.log",
+          ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-report.md",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-red.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-green.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-pruning-check.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-verify-root.log",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-verify-docs.log",
+          ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-review-report.md"
+        ]
+      },
+      "cycles": [
+        {
+          "recorded_at": "2026-12-28T09:39:00Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "Preflight revue Task 21 : Mistral #max et Haiku 5.5 #max Mammouth bloqués HTTP 422 ExceededBudget 23.0035/23.0 avant toute édition. Repli DeepSeek free ses_d43fbea5fffeLpdJ4E8IqhGAF5 preflight OK coût 0.",
+          "commits": [
+            "03c0ae6646d46b48ecf076bed8c493269315f615"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-28T09:54:20Z",
+          "verdict": "KO",
+          "findings": [
+            "task-21-resync-archive-without-checkpoint"
+          ],
+          "decision": "Revue finale DeepSeek free : FINAL SPEC KO / QUALITY KO / Ready No, un Important confirmé. Option recommandée consignée avant correction : dans simulator/models, autoriser ResyncResult.checkpoint_height=None et _ReplayedArchive checkpoint_height=None quand aucun checkpoint n’existe, reconstruire la fenêtre complète 0..H sans appel de purge, conserver le rejet d’un checkpoint requis absent, ajouter régressions first_payment/archive sans checkpoint et genèse seule avec intégrité archive. Aucun changement consensus/économie/crypto.",
+          "commits": [
+            "c245212934c178efb0548611dbc072ae0c62a576"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-28T10:03:09Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Réévaluation indépendante DeepSeek free : REEVALUATION SPEC OK / QUALITY OK / Ready Yes, task-21-resync-archive-without-checkpoint résolu, Findings aucun. Gates contrôleur 35 pruning, 1354 passed+8 skipped verify racine/docs PASS/codes 0. OK technique enregistré sans clôture : validation fonctionnelle MacBook par Flo, puis release/merge/tag/push uniquement sur autorisation explicite séparée.",
+          "commits": [
+            "a0b548fda0bb2ffbeceeae822da2483bf268d06b",
+            "e902fe0ab523b51457d551279a8645d19c3277e6"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-report.md",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-red.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-green.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-pruning-check.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-verify-root.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-verify-docs.log"
+          ],
+          "close": false
+        }
+      ]
+    }
+  },
+  "standing_decisions": [
+    {
+      "id": "standing-ml-dsa-65-sizes",
+      "decision": "Les tailles ML-DSA-65 réelles sont 1952/4032/3309 octets, y compris dans les contrats de fallback ; le fallback simulé reste explicitement étiqueté."
+    },
+    {
+      "id": "standing-no-secrets",
+      "decision": "Aucun secret dans le dépôt public, les rapports, les résultats ou les journaux."
+    },
+    {
+      "id": "standing-tdd-superpowers",
+      "decision": "TDD et Superpowers restent obligatoires, avec RED observé avant implémentation et preuves réelles."
+    },
+    {
+      "id": "standing-no-push-merge",
+      "decision": "Aucun push ou merge sans gate séparé."
+    },
+    {
+      "id": "standing-gemma-excluded",
+      "decision": "Gemma 4 est exclu, reste arrêté et n’est jamais relancé ni géré par Hermes."
+    },
+    {
+      "id": "authority-flo-autonomous-recommended-option",
+      "decision": "Jusqu’à la fin de P0, Flo autorise Hermes à choisir l’option recommandée après un KO, avec décision et preuves consignées avant exécution et arrêt immédiat sur tout garde-fou ou boucle."
+    },
+    {
+      "id": "task-17-accepted-limits",
+      "decision": "Les limites ABA, at-most-once et double log Python 3.14 acceptées par Flo sont versionnées dans docs/TELEMETRY_LIMITS.md et ne sont pas rouvertes implicitement."
+    },
+    {
+      "id": "task-18-third-a-mistral-max-scoped-lift",
+      "decision": "Pour le troisième chantier A de Task 18 uniquement, Flo autorise la levée scopée task-18-lifecycle-shutdown-singleflight avec Mistral 5 Flash #max. Le preflight réel mammouth/mistral-5-flash#max avec --thinking a réussi dans la session ses_d518e7660ffeYheezc4Cs1sRTc. Haiku Mammouth est configuré en repli mais reste inutilisé tant que Mistral fonctionne ; OpenCode Go et Gemma 4 ne sont pas utilisés. La levée expire à la prochaine revue ou à tout nouveau record_cycle ; un nouveau KO rétablit la pause."
+    },
+    {
+      "id": "task-19-live-contract-launch",
+      "decision": "Task 19 autorisée dans le cadre Tasks 7–21 : préserver le SHA original a494075f60a9958e09e8a15da39ee971af719f1cd17a2e42567afc473c8dd975, retirer seulement le beacon dans la copie, tests statiques et parcours HTTP/WebSocket réel sur V3 sans installation ni modification firewall. DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. Aucun push ou merge."
+    },
+    {
+      "id": "task-19-html-contract-option1-v2",
+      "decision": "Flo valide l’option 1 pour Task 19 : nouvel original Downloads/Le maillon (5).html de 206591 octets, SHA-256 2e948c9c9cfb0845ddbabc29ce2d9633e43a27748337a687374400f6f5781f89, avec le miroir interne .superpowers/sdd/PLAN_P0/Le maillon v2.html comme source de copie privilégiée. Le SHA 19cb2205…1987 n’est pas utilisé comme original ou source ; il est seulement l’empreinte dérivée de la copie après retrait du beacon. Reprise scopée task-19-html-contract-option1-v2 avec mammouth/mistral-5-flash#max et preflight ses_d511db1f3ffei8mnFS4wIi1NQB ; seule la raison exacte immediate_pause:task-19-html-missing-three-p0-scenarios est levée, toutes les autres pauses sont conservées et tout record_cycle expire la levée. Aucun push ou merge."
+    },
+    {
+      "id": "task-20-operation-p1-guides-launch",
+      "decision": "Task 20 autorisée dans le cadre Tasks 7–21 après la clôture green de Task 19 : scripts dev.sh/verify.sh et tests, push-all.sh testé uniquement avec un faux git jamais contre les remotes, README réel, docs/P1_PORTING.md, docs/API_P0.md et VERSION, avec exécution réelle de scripts/verify.sh. DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. Aucun push, merge, installation implicite ou changement réseau/firewall. Task 13 reste ouverte pour sa revue indépendante."
+    },
+    {
+      "id": "task-20-existing-push-all-and-version",
+      "decision": "Arbitrage Task 20 consigné avant implémentation : scripts/push-all.sh existe déjà avec set -euo pipefail et git push origin main && git push gitea main ; il est conservé sans modification sauf défaut prouvé par les tests avec faux git. VERSION contient déjà V0.1.0, version aussi imposée par Task 21, et reste V0.1.0 sans bump de parité artificiel pour ce fichier application."
+    },
+    {
+      "id": "task-20-script-test-interfaces",
+      "decision": "Arbitrage Task 20 consigné avant implémentation : dev.sh expose HOST=127.0.0.1, PORT=8000 et UVICORN_BIN par défaut dans le venv ; verify.sh expose PYTHON_BIN et LE_MAILLON_ORIGINAL_HTML avec échec explicite si absents. Ces surcharges permettent les faux exécutables sans installation ni changement métier. HOST=0.0.0.0 seulement sur LAN de confiance autorisée, jamais de modification firewall."
+    },
+    {
+      "id": "task-20-provider-fallback-mistral-max",
+      "decision": "DeepSeek Task 20 en quota au preflight ses_d50c33712ffeobRQgqtoLWj5Ab (retryAfterMs=3988000), sans édition. Implémentation autorisée sur mammouth/mistral-5-flash#max avec --thinking dans la nouvelle session ses_d50c2fed5ffeYUOERdoQRSDQ5K, preflight OK avec raisonnement à coût 0.000129785. Plan SHA-256 cf7205572434e1828e42fe8c013e841de1491301ddebd9d969b999b5c1004acc. Revue indépendante obligatoire dans une autre session."
+    },
+    {
+      "id": "task-20-independent-review-start",
+      "decision": "Revue indépendante Task 20 démarrée le 2026-12-26T05:00:03Z dans la nouvelle session ses_d4f47c101ffec1U2GFBuvtR02Y (preflight Mistral #max avec raisonnement OK, coût 0.000509565), distincte de l’implémentation ses_d50c2fed5ffeYUOERdoQRSDQ5K. Range à relire : 041f83aeed1dd640e2698cb72284fd8ebb25b918..HEAD, avec les preuves verify racine/docs et controller-verification. Revue seule, aucun code/registre modifiable par le reviewer. Le détecteur n’accepte pas de verdict review_pending : la tentative argparse a été refusée sans écriture ; le démarrage est conservé dans tasks.task-20.review et le dernier cycle PROVIDER_ERROR reste visible jusqu’au verdict réel OK/KO/BLOCKED."
+    },
+    {
+      "id": "task-20-review-ko-fix-scope",
+      "decision": "Après le KO de revue du 2026-12-26T05:02:45Z (deux Important, 1 KO consécutif/cumulé, aucune pause automatique), option recommandée enregistrée avant exécution : correction limitée à docs/P1_PORTING.md et tests/scripts/test_documentation.py, avec RED observé puis GREEN et logs conservés. Documenter séparément stockage absent, append_block sans provider, append_block_with_state avec provider, transaction non stagée et staging avant COMMIT/ROLLBACK ; ne modifier aucun fichier src, économie ou consensus. Remplacer/compléter les simples sous-chaînes par tables Markdown et vecteurs dorés comparés aux primitives, relations de commandes et cas négatifs, dont une régression du finding commit. Contrôleur puis nouvelle revue indépendante obligatoires avant toute levée ou clôture."
+    },
+    {
+      "id": "task-20-fix-reevaluation-start",
+      "decision": "Correctif Task 20 commité dans 8b08818c33b02a7640ed605accd400ae6c4be0f9, limité à P1_PORTING.md et test_documentation.py. RED 1 failed/12 passed puis GREEN 13 passed ; contrôleur 69 targeted passed, verify racine 1352 passed+8 skipped in 46.34s et docs 1352+8 in 46.56s, PASS/codes 0, diff check 0. Nouvelle réévaluation indépendante démarrée le 2026-12-26T05:08:58Z dans ses_d4f3f85d1ffe0rORL4QPzRBPBf (preflight coût 0.000083325), distincte de la première revue ses_d4f47c101ffec1U2GFBuvtR02Y et du fix ses_d4f4426d6ffeEvZ1pF4qtL6KjX. Elle doit statuer sur chacun des deux anciens finding IDs, réutiliser un ancien ID seulement s’il est non résolu et créer un nouvel ID pour tout nouveau problème. Revue seule, aucun cycle OK/clôture avant verdict."
+    },
+    {
+      "id": "task-20-minor-bash-followup-accepted",
+      "decision": "Clôture Task 20 enregistrée OK à 2026-12-26T05:13:21Z après réévaluation SPEC OK / QUALITY OK / Ready Yes. Les deux Important sont résolus. Le Minor task-20-bash-block-whitespace-normalization est accepté explicitement comme durcissement non bloquant, sans masquage : il reste dans les findings du cycle OK et dans review.accepted_minor. Suivi Plane LEMAILLON-41 a8740806-fb90-4603-a793-1a6015d0a973 en Todo avec l’étiquette A valider relue 8db5f0d8-6ec4-41d7-bdb8-30d793906e4b et commentaire de détail 25e622ca-0558-4827-a14d-49e6669ae61d. Aucun correctif Bash ne sera exécuté sans validation de Flo. Commentaire de clôture Task 20 publié et relu avant Done : 2d3c2766-dd0b-4dfa-afae-b4b6c723e9c0. Les identifiants d’étiquette/Todo obsolètes ayant provoqué 400/409 ont été remplacés par les valeurs GET du projet ; aucun doublon de work item."
+    },
+    {
+      "id": "task-21-final-validation-launch",
+      "decision": "Task 21 ouverte après Task 20 Done : exécuter la suite dans les modes disponibles, scripts/verify.sh, puis revue indépendante fraîche de tout le diff P0 (secrets/sécurité, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie). DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. La validation fonctionnelle finale doit être faite par Flo depuis Le maillon.html sur le MacBook. Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo. Task 13 reste ouverte ; Minor LEMAILLON-41 reste A valider."
+    },
+    {
+      "id": "task-21-final-review-start-deepseek-free",
+      "decision": "Revue finale indépendante Task 21 démarrée le 2026-12-28T09:39:17Z dans la nouvelle session DeepSeek free ses_d43fbea5fffeLpdJ4E8IqhGAF5 (preflight réel OK coût 0). Mistral #max ses_d43fc381dffeyRdFc7ABGGo22K et Haiku 5.5 #max ses_d43fc0db7ffeRg8swXGm2lhMC6 bloqués HTTP 422 ExceededBudget 23.00350668180004/23.0 avant toute édition, cycle PROVIDER_ERROR enregistré. La revue couvre main..HEAD, secrets/sécurité, consensus, comptes, crypto, pruning/archive, contrat HTML, cycle de vie/télémétrie et Task 13/20. Preuves : fallback 20 passed, réel 19 passed+8 skipped, sonde 1952/4032/3309 et verify 1352 passed+8 skipped in 46.69s PASS. Revue seule, aucun code/registre/docs suivi modifiable par le reviewer, aucun push/merge/tag/validation MacBook à sa place. Le cycle provider reste visible jusqu’au verdict réel."
+    },
+    {
+      "id": "task-21-review-ko-resync-fix",
+      "decision": "KO final Task 21 du 2026-12-28T09:54:20Z : un Important task-21-resync-archive-without-checkpoint confirmé par le contrôleur. 1 KO consécutif/cumulé, zéro provider consécutif, aucune pause automatique. Option recommandée enregistrée avant exécution : checkpoint_height optionnel None dans ResyncResult/_ReplayedArchive et purged_through_height=-1 sans appel de purge quand aucun checkpoint n’est rencontré ; fenêtre complète 0..H, validations existantes et rejet checkpoint requis absent conservés ; tests de régression sur le vrai scénario first_payment et archive genèse seule avec intégrité archive. Fichiers limités à domain/models.py, network/simulator.py et tests/storage/test_pruning.py. Aucun changement consensus/économie/crypto. Correction TDD démarrée dans la nouvelle session DeepSeek free ses_d43ed3374ffe8u5P6UWWk5JKsA (preflight OK coût 0), RED puis GREEN obligatoires, contrôleur puis nouvelle revue indépendante avant clôture."
+    },
+    {
+      "id": "task-21-fix-reevaluation-start",
+      "decision": "Correctif Task 21 commité dans 87562e0f20697c8c9c06bee01cde69a51cfd9551 (tests) puis a0b548fda0bb2ffbeceeae822da2483bf268d06b (fix), limité à models.py, simulator.py et test_pruning.py. RED 2 failed/33 passed in 2.79s, GREEN 35 passed in 2.80s ; contrôleur ciblé 35 passed in 2.81s, verify racine 1354 passed+8 skipped in 47.13s et docs 1354+8 in 47.28s, PASS/codes 0. Réévaluation indépendante démarrée le 2026-12-28T10:00:49Z dans la nouvelle session DeepSeek free ses_d43e7cf17ffeQv7T7VN9FxW6y3 (preflight OK coût 0), distincte de la revue initiale et du fix. Elle doit statuer explicitement sur task-21-resync-archive-without-checkpoint et signaler tout nouveau problème avec nouvel ID ; revue seule, aucun OK/clôture avant verdict."
+    },
+    {
+      "id": "task-21-technical-review-ok-awaiting-flo",
+      "decision": "Réévaluation Task 21 du 2026-12-28T10:03:09Z : REEVALUATION SPEC OK / QUALITY OK / Ready Yes, task-21-resync-archive-without-checkpoint résolu, Findings aucun. Cycle OK non-close enregistré, 1 KO historique conservé, zéro KO/provider consécutif ; Task 21 reste in_progress. Correction a0b548f et docs e902fe0, contrôleur 35 pruning, verify racine 1354 passed+8 skipped in 47.13s et docs 1354+8 in 47.28s PASS/codes 0. En attente obligatoire : validation fonctionnelle par Flo depuis Le maillon.html sur le MacBook, puis autorisation explicite séparée pour release V0.1.0, merge, tag et double push. Aucun push, Gemma arrêté, Task 13 ouverte, LEMAILLON-41 A valider non exécuté."
+    },
+    {
+      "id": "task-21-lan-test-and-release-authorized",
+      "decision": "Flo a explicitement répondu le 2026-12-28 : « Ok j’autorise le test LAN et l’autorisation de publier V 0.1.0 ». Test LAN de confiance autorisé sans modification firewall : serveur dev.sh HOST=0.0.0.0 PORT=8000 lancé dans tmux le-maillon-lan, PID uvicorn 310102, openapi local et http://192.168.1.169:8000/openapi.json tous deux HTTP 200. Publication V0.1.0 autorisée : branche release p0/g5-release, README/VERSION V0.1.0, merge --no-ff dans main, tag V0.1.0, scripts/push-all.sh origin puis gitea et push du tag vers les deux remotes, sous réserve des vérifications de SHA. Task 21 reste in_progress sans clôture jusqu’au retour fonctionnel réel de Flo sur le MacBook ; Task 13 et LEMAILLON-41 A valider restent inchangés, Gemma arrêté."
+    }
+  ]
+}

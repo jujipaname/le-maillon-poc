@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
@@ -32,6 +33,36 @@ _NETWORK_BOUNDS: dict[str, tuple[int, int]] = {
 }
 
 _PERCENTAGE_FIELDS = frozenset({"exit_fee_pct", "b2b_bonus_pct"})
+
+
+def percentage_to_bps(value: Any, field_name: str) -> int:
+    """Convertit un pourcentage en points de base exacts, sans arrondi."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} doit être un nombre")
+    try:
+        scaled = Decimal(str(value)) * 100
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{field_name} doit être un nombre fini") from exc
+    if not scaled.is_finite():
+        raise ValueError(f"{field_name} doit être fini")
+    if scaled != scaled.to_integral_value():
+        raise ValueError(
+            f"{field_name} : fraction de point de base interdite ; "
+            "un nombre entier de points de base est requis"
+        )
+    return int(scaled)
+
+
+def validate_run_id(value: Any) -> str:
+    """Valide l'identifiant même après une mutation post-construction."""
+    if not isinstance(value, str) or not _UUID4_HEX_RE.fullmatch(value):
+        raise ValueError(
+            "run_id doit être un UUID4 hexadécimal minuscule de 32 caractères"
+        )
+    parsed = uuid.UUID(hex=value)
+    if parsed.version != 4 or parsed.variant != uuid.RFC_4122:
+        raise ValueError("run_id doit être un UUID4 valide")
+    return value
 
 
 def _require_int(value: Any, field_name: str) -> int:
@@ -177,11 +208,4 @@ class SimulatorConfig(BaseModel):
     @field_validator("run_id", mode="before")
     @classmethod
     def _validate_run_id(cls, value: Any, info: ValidationInfo) -> str:
-        if not isinstance(value, str) or not _UUID4_HEX_RE.fullmatch(value):
-            raise ValueError(
-                "run_id doit être un UUID4 hexadécimal minuscule de 32 caractères"
-            )
-        parsed = uuid.UUID(hex=value)
-        if parsed.version != 4 or parsed.variant != uuid.RFC_4122:
-            raise ValueError("run_id doit être un UUID4 valide")
-        return value
+        return validate_run_id(value)
