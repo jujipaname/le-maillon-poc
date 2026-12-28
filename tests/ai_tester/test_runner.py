@@ -325,3 +325,20 @@ async def test_client_errors_are_retried_by_runner_and_reset_counter(tmp_path):
     assert result.consecutive_llm_errors == 0
     report = result.report_path.read_text("utf-8")
     assert "MAX_STEPS" in report
+
+
+@pytest.mark.parametrize("profile", ["realistic", "chaos"])
+def test_system_prompt_demands_json_only_and_bans_forbidden_fields(
+    tmp_path, profile
+):
+    runner = LifecycleRunner(_config(tmp_path, profile=profile))
+    system = runner.build_messages()[0]["content"]
+    # Exclusivement un objet JSON, sans texte hors JSON.
+    assert "exclusivement" in system.lower()
+    # Champs interdits explicitement nommés.
+    assert "target_users" in system
+    assert "context" in system
+    # Exemple minimal sûr pour trigger_transition.
+    assert "trigger_transition" in system
+    assert "load_spike" in system
+    assert '"findings"' in system

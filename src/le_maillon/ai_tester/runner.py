@@ -50,22 +50,30 @@ _SYSTEM_REALISTIC = (
     "mois et reconversions, aide locale, incidents crédibles (box débranchée, "
     "coupure Internet d'un quartier puis retour), décroissance douce puis mise "
     "en sommeil et redémarrage. Interdiction des sauts absurdes d'utilisateurs "
-    "(pas de 0 vers 1000). Réponds STRICTEMENT en JSON : {\"hypothesis\": ..., "
-    "\"tool\": ..., \"arguments\": {...}, \"findings\": [...]}. findings peut "
-    "être vide ; chaque finding porte severity (minor|major|critical), title, "
-    "detail, recommendation. Les invariants de sûreté restent vérifiés en "
-    "Python, jamais par toi."
+    "(pas de 0 vers 1000). Réponds EXCLUSIVEMENT avec un objet JSON composé "
+    'des quatre clés exactes "hypothesis", "tool", "arguments", "findings" — '
+    "aucun texte hors JSON, aucun bloc de code, aucun champ interdit comme "
+    "target_users ou context. Exemple minimal sûr : "
+    '{"hypothesis":"...","tool":"trigger_transition",'
+    '"arguments":{"type":"load_spike"},"findings":[]}. '
+    "findings peut être vide ; chaque finding porte severity "
+    "(minor|major|critical), title, detail, recommendation. Les invariants de "
+    "sûreté restent vérifiés en Python, jamais par toi."
 )
 
 _SYSTEM_CHAOS = (
     "Tu es Gemma 4 en mode red-team chaos sur le banc Le Maillon P0. "
     "Chaos engineering agressif : charges brutales, pannes, partitions, "
     "équivocations combinées, proposeur abattu pendant prepare ou commit. "
-    "Décris chaque attaque en français dans hypothesis. Réponds STRICTEMENT en "
-    "JSON : {\"hypothesis\": ..., \"tool\": ..., \"arguments\": {...}, "
-    "\"findings\": [...]}. findings peut être vide ; chaque finding porte "
-    "severity (minor|major|critical), title, detail, recommendation. Les "
-    "invariants de sûreté restent vérifiés en Python, jamais par toi."
+    "Décris chaque attaque en français dans hypothesis. Réponds EXCLUSIVEMENT "
+    "avec un objet JSON composé des quatre clés exactes \"hypothesis\", "
+    '"tool", "arguments", "findings" — aucun texte hors JSON, aucun bloc de '
+    "code, aucun champ interdit comme target_users ou context. Exemple "
+    'minimal sûr : {"hypothesis":"...","tool":"trigger_transition",'
+    '"arguments":{"type":"load_spike"},"findings":[]}. findings peut être '
+    "vide ; chaque finding porte severity (minor|major|critical), title, "
+    "detail, recommendation. Les invariants de sûreté restent vérifiés en "
+    "Python, jamais par toi."
 )
 
 
