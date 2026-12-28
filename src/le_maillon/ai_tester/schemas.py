@@ -156,6 +156,45 @@ class ParsedDirective:
         return self.args.model_dump(exclude_none=True)
 
 
+def _extract_first_json_object(text: str) -> str:
+    """Extrait strictement le premier objet JSON d'une réponse textuelle.
+
+    Analyse un objet équilibré en respectant chaînes et échappements (aucune
+    expression régulière naïve sur ``{...}``, aucune exécution de contenu) :
+    le bloc ```` ```json ```` ou un objet brut encadré de prose sont acceptés,
+    et le premier objet équilibré est renvoyé tel quel pour validation.
+    """
+    start = text.find("{")
+    if start < 0:
+        raise DirectiveValidationError(
+            "JSON invalide: aucun objet JSON trouvé dans la réponse"
+        )
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    raise DirectiveValidationError(
+        "JSON invalide: objet JSON non équilibré (accolades non fermées)"
+    )
+
+
 def parse_llm_response(raw: str | Mapping[str, Any]) -> ParsedDirective:
     """Parse et valide strictement une réponse LLM complète."""
     if isinstance(raw, Mapping):
@@ -164,7 +203,7 @@ def parse_llm_response(raw: str | Mapping[str, Any]) -> ParsedDirective:
         if not raw.strip():
             raise DirectiveValidationError("réponse LLM vide")
         try:
-            payload = json.loads(raw)
+            payload = json.loads(_extract_first_json_object(raw))
         except json.JSONDecodeError as exc:
             raise DirectiveValidationError(
                 f"JSON invalide: {exc.msg}"
@@ -204,5 +243,6 @@ __all__ = [
     "ParsedDirective",
     "SpawnUsersArgs",
     "TriggerTransitionArgs",
+    "_extract_first_json_object",
     "parse_llm_response",
 ]

@@ -172,3 +172,72 @@ def test_llm_response_model_forbids_unknown_and_empty_hypothesis():
             arguments={},
             findings=[],
         )
+
+
+# --- Extraction JSON robuste (correctif run réel) ----------------------------
+
+
+def test_extracts_json_from_prose_and_fenced_block():
+    payload = _payload("get_network_state", {})
+    raw = (
+        "Voici mon analyse du tour :\n```json\n"
+        + json.dumps(payload, ensure_ascii=False)
+        + "\n```\nCeci conclut mon observation."
+    )
+    parsed = parse_llm_response(raw)
+    assert parsed.tool == "get_network_state"
+    assert parsed.response.hypothesis.startswith("Un événement")
+
+
+def test_extracts_bare_object_surrounded_by_prose():
+    raw = (
+        "Hypothèse humaine plausible. "
+        + _raw("spawn_users", {"count": 10, "profile": "normal"})
+        + " — fin de l'explication."
+    )
+    parsed = parse_llm_response(raw)
+    assert parsed.tool == "spawn_users"
+    assert parsed.args.count == 10
+
+
+def test_object_with_braces_and_escaped_quotes_in_strings():
+    raw = json.dumps(
+        {
+            "hypothesis": 'Texte avec accolades { } et guillemet " échappé.',
+            "tool": "get_network_state",
+            "arguments": {},
+            "findings": [],
+        },
+        ensure_ascii=False,
+    )
+    parsed = parse_llm_response(raw)
+    assert "{" in parsed.response.hypothesis
+    assert '"' in parsed.response.hypothesis
+
+
+def test_no_json_object_raises_clear_error():
+    with pytest.raises(DirectiveValidationError, match="JSON"):
+        parse_llm_response("aucun objet JSON dans cette prose")
+
+
+def test_two_unbalanced_objects_raises_clear_error():
+    with pytest.raises(DirectiveValidationError, match="JSON"):
+        parse_llm_response('{"a": 1 {"b": 2}')
+
+
+def test_trigger_transition_with_forbidden_fields_still_rejected():
+    raw = json.dumps(
+        {
+            "hypothesis": "Tentative d'ajout de champs interdits.",
+            "tool": "trigger_transition",
+            "arguments": {
+                "type": "load_spike",
+                "target_users": 10,
+                "context": "fenêtre",
+            },
+            "findings": [],
+        },
+        ensure_ascii=False,
+    )
+    with pytest.raises(DirectiveValidationError):
+        parse_llm_response(raw)
