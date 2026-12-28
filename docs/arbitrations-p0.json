@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-28T09:39:17Z",
+  "updated_at": "2026-12-28T09:54:52Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -622,6 +622,11 @@
         "started_at": "2026-12-28T09:39:17Z",
         "reviewer_session": "ses_d43fbea5fffeLpdJ4E8IqhGAF5",
         "reviewer_model": "DeepSeek free (opencode/deepseek-v4.1-flash-free)",
+        "fix_session": "ses_d43ed3374ffe8u5P6UWWk5JKsA",
+        "last_verdict": "KO",
+        "last_findings": [
+          "task-21-resync-archive-without-checkpoint"
+        ],
         "commit": "03c0ae6646d46b48ecf076bed8c493269315f615",
         "reports": [
           ".superpowers/sdd/PLAN_P0/task-21-fallback.log",
@@ -642,6 +647,21 @@
           ],
           "reports": [
             ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-28T09:54:20Z",
+          "verdict": "KO",
+          "findings": [
+            "task-21-resync-archive-without-checkpoint"
+          ],
+          "decision": "Revue finale DeepSeek free : FINAL SPEC KO / QUALITY KO / Ready No, un Important confirmé. Option recommandée consignée avant correction : dans simulator/models, autoriser ResyncResult.checkpoint_height=None et _ReplayedArchive checkpoint_height=None quand aucun checkpoint n’existe, reconstruire la fenêtre complète 0..H sans appel de purge, conserver le rejet d’un checkpoint requis absent, ajouter régressions first_payment/archive sans checkpoint et genèse seule avec intégrité archive. Aucun changement consensus/économie/crypto.",
+          "commits": [
+            "c245212934c178efb0548611dbc072ae0c62a576"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md"
           ],
           "close": false
         }
@@ -728,6 +748,10 @@
     {
       "id": "task-21-final-review-start-deepseek-free",
       "decision": "Revue finale indépendante Task 21 démarrée le 2026-12-28T09:39:17Z dans la nouvelle session DeepSeek free ses_d43fbea5fffeLpdJ4E8IqhGAF5 (preflight réel OK coût 0). Mistral #max ses_d43fc381dffeyRdFc7ABGGo22K et Haiku 5.5 #max ses_d43fc0db7ffeRg8swXGm2lhMC6 bloqués HTTP 422 ExceededBudget 23.00350668180004/23.0 avant toute édition, cycle PROVIDER_ERROR enregistré. La revue couvre main..HEAD, secrets/sécurité, consensus, comptes, crypto, pruning/archive, contrat HTML, cycle de vie/télémétrie et Task 13/20. Preuves : fallback 20 passed, réel 19 passed+8 skipped, sonde 1952/4032/3309 et verify 1352 passed+8 skipped in 46.69s PASS. Revue seule, aucun code/registre/docs suivi modifiable par le reviewer, aucun push/merge/tag/validation MacBook à sa place. Le cycle provider reste visible jusqu’au verdict réel."
+    },
+    {
+      "id": "task-21-review-ko-resync-fix",
+      "decision": "KO final Task 21 du 2026-12-28T09:54:20Z : un Important task-21-resync-archive-without-checkpoint confirmé par le contrôleur. 1 KO consécutif/cumulé, zéro provider consécutif, aucune pause automatique. Option recommandée enregistrée avant exécution : checkpoint_height optionnel None dans ResyncResult/_ReplayedArchive et purged_through_height=-1 sans appel de purge quand aucun checkpoint n’est rencontré ; fenêtre complète 0..H, validations existantes et rejet checkpoint requis absent conservés ; tests de régression sur le vrai scénario first_payment et archive genèse seule avec intégrité archive. Fichiers limités à domain/models.py, network/simulator.py et tests/storage/test_pruning.py. Aucun changement consensus/économie/crypto. Correction TDD démarrée dans la nouvelle session DeepSeek free ses_d43ed3374ffe8u5P6UWWk5JKsA (preflight OK coût 0), RED puis GREEN obligatoires, contrôleur puis nouvelle revue indépendante avant clôture."
     }
   ]
 }
