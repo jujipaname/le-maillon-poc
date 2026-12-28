@@ -188,7 +188,7 @@ Cycle **OK close** enregistré à `2026-12-26T05:13:21Z` avec les commits `8b088
 
 ### Task 21 — Revue, validation complète et double publication
 
-**État actuel : in_progress, revue technique OK / Ready Yes, finding Important résolu, aucun nouveau finding ; en attente de la validation fonctionnelle MacBook par Flo et d’une autorisation séparée pour release/push.** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
+**État actuel : in_progress, revue technique OK / Ready Yes ; test LAN actif et publication V0.1.0 autorisée par Flo ; retour fonctionnel MacBook encore attendu pour clôturer Task 21.** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
 
 Périmètre du plan lignes 881–908 : exécuter la suite dans les modes disponibles avec backend réel/simulé et `scripts/verify.sh` ; faire relire tout le diff P0 par un reviewer indépendant frais (sécurité/secrets, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie) ; relever les sorties réelles des sept scénarios, compteurs archive/active et tailles crypto ; faire valider par Flo depuis `Le maillon.html` sur le MacBook ; préparer ensuite la branche de release `p0/g5-release`, `VERSION`/README `V0.1.0`, tag et double publication. **Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo.** DeepSeek free après preflight, Mistral 5 Flash `#max` Mammouth en repli, Haiku Mammouth seulement si Mistral échoue, jamais Gemma 4. Task 13 reste ouverte et le Minor **LEMAILLON-41** reste `A valider`, non exécuté.
 
@@ -222,6 +222,15 @@ La réévaluation indépendante a rendu **REEVALUATION SPEC OK / QUALITY OK / Re
 Tous les domaines de la revue finale sont désormais conformes : sécurité/secrets, consensus, comptes/économie, crypto, pruning/archive, contrat HTML, cycle de vie/télémétrie et Task 13/20. Gates frais : **35 pruning**, `verify.sh` racine **1354 passed, 8 skipped in 47.13s** et `docs/` **1354 passed, 8 skipped in 47.28s**, PASS/codes 0. Aucun changement consensus/économie/crypto dans le correctif ; seul `opencode.jsonc` reste non suivi.
 
 **En attente obligatoire avant clôture/release :** validation fonctionnelle par Flo depuis `Le maillon.html` sur le MacBook, puis autorisation explicite séparée pour release `V0.1.0`, merge, tag et double publication GitHub/Gitea. Aucun push, merge ou tag n’a été effectué ; Gemma reste arrêté ; Task 13 reste ouverte ; le Minor **LEMAILLON-41 A valider** reste non exécuté.
+
+### Autorisation Flo du 2026-12-28 : test LAN et publication V0.1.0
+
+Flo a explicitement répondu : **« Ok j’autorise le test LAN et l’autorisation de publier V 0.1.0 »**.
+
+- **Test LAN de confiance** : `scripts/dev.sh` lancé avec `HOST=0.0.0.0 PORT=8000` sur la V3 dans tmux `le-maillon-lan`, PID uvicorn `310102`, sans modification firewall. `GET /openapi.json` répond **HTTP 200** en local et via `http://192.168.1.169:8000/openapi.json`. La validation fonctionnelle des sept scénarios depuis `Le maillon.html` sur le MacBook reste attendue avant de clôturer Task 21.
+- **Publication V0.1.0 autorisée** : branche `p0/g5-release`, README et `VERSION` `V0.1.0`, commit de release, merge `--no-ff` dans `main`, tag `V0.1.0`, `scripts/push-all.sh` vers `origin` puis `gitea`, puis push du tag vers les deux remotes. Les SHA de `main` et du tag seront relus sur les deux remotes avant compte-rendu.
+
+Task 21 reste **In Progress** jusqu’au retour fonctionnel réel de Flo ; Task 13 et le suivi Minor **LEMAILLON-41 A valider** restent inchangés. Gemma reste arrêté.
 
 ## Politique de détection de boucles
 

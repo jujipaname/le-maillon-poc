@@ -22,7 +22,7 @@ Initialisation du dépôt après validation du plan par Flo le 2026-12-23. Le co
 - Les vecteurs et interfaces du futur portage sont dans [docs/P1_PORTING.md](docs/P1_PORTING.md) ; **P1 hors implémentation**. La section `Garanties réelles du commit P0` distingue stockage absent, `append_block` sans provider, provider avec `append_block_with_state` et écriture stagée avant COMMIT/ROLLBACK.
 - **Task 20 closed / green** après réévaluation indépendante OK : deux findings Important résolus, 1 KO historique conservé. Les gates contrôleur réels passent **1352 tests, 8 ignorés** depuis la racine et depuis `docs/` avec `PASS — suite P0 vérifiée` et code 0.
 - Le Minor Bash non bloquant reste suivi dans Plane **LEMAILLON-41** avec l’étiquette **A valider** : aucun durcissement du parseur documentaire n’est exécuté sans validation de Flo.
-- **Task 21 : revue technique OK / Ready Yes**, finding resynchronisation corrigé et revu sans nouveau finding. **En attente de la validation fonctionnelle par Flo sur le MacBook**, puis d’une autorisation explicite séparée pour release, merge, tag et push. Aucun push effectué.
+- **Task 21 : revue technique OK / Ready Yes**, finding resynchronisation corrigé et revu sans nouveau finding. **Test LAN actif** sur `http://192.168.1.169:8000` et **publication V0.1.0 autorisée par Flo** ; le retour fonctionnel réel sur le MacBook reste nécessaire pour clôturer Task 21.
 
 ## Prérequis et sécurité
 

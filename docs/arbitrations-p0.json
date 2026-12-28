@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-28T10:03:19Z",
+  "updated_at": "2026-12-28T10:14:29Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -631,8 +631,7 @@
         "technical_ready": "Yes",
         "reviewed_at": "2026-12-28T10:03:09Z",
         "waiting_for": [
-          "validation_fonctionnelle_macbook_par_flo",
-          "autorisation_explicite_release_merge_tag_push"
+          "validation_fonctionnelle_macbook_par_flo"
         ],
         "commit": "03c0ae6646d46b48ecf076bed8c493269315f615",
         "reports": [
@@ -796,6 +795,10 @@
     {
       "id": "task-21-technical-review-ok-awaiting-flo",
       "decision": "Réévaluation Task 21 du 2026-12-28T10:03:09Z : REEVALUATION SPEC OK / QUALITY OK / Ready Yes, task-21-resync-archive-without-checkpoint résolu, Findings aucun. Cycle OK non-close enregistré, 1 KO historique conservé, zéro KO/provider consécutif ; Task 21 reste in_progress. Correction a0b548f et docs e902fe0, contrôleur 35 pruning, verify racine 1354 passed+8 skipped in 47.13s et docs 1354+8 in 47.28s PASS/codes 0. En attente obligatoire : validation fonctionnelle par Flo depuis Le maillon.html sur le MacBook, puis autorisation explicite séparée pour release V0.1.0, merge, tag et double push. Aucun push, Gemma arrêté, Task 13 ouverte, LEMAILLON-41 A valider non exécuté."
+    },
+    {
+      "id": "task-21-lan-test-and-release-authorized",
+      "decision": "Flo a explicitement répondu le 2026-12-28 : « Ok j’autorise le test LAN et l’autorisation de publier V 0.1.0 ». Test LAN de confiance autorisé sans modification firewall : serveur dev.sh HOST=0.0.0.0 PORT=8000 lancé dans tmux le-maillon-lan, PID uvicorn 310102, openapi local et http://192.168.1.169:8000/openapi.json tous deux HTTP 200. Publication V0.1.0 autorisée : branche release p0/g5-release, README/VERSION V0.1.0, merge --no-ff dans main, tag V0.1.0, scripts/push-all.sh origin puis gitea et push du tag vers les deux remotes, sous réserve des vérifications de SHA. Task 21 reste in_progress sans clôture jusqu’au retour fonctionnel réel de Flo sur le MacBook ; Task 13 et LEMAILLON-41 A valider restent inchangés, Gemma arrêté."
     }
   ]
 }
