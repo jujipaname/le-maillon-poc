@@ -194,3 +194,45 @@ def test_dashboard_v4_spending_only_to_active_nodes():
 def test_dashboard_v4_offline_node_keeps_maintenance_badge():
     text = DASHBOARD.read_text("utf-8")
     assert "maintenance" in text
+
+
+def test_dashboard_v5_duration_function_by_distance():
+    text = DASHBOARD.read_text("utf-8")
+    assert "dureeParDistance" in text
+    bloc = _bloc_fonction(
+        text, "function dureeParDistance", "function endpointActif"
+    )
+    # Distance euclidienne réelle, vitesse en px/s, facteur appliqué.
+    assert "Math.hypot" in bloc or "Math.sqrt" in bloc
+    assert "vitesse" in bloc
+    assert "facteur" in bloc
+    # Durée bornée pour rester lisible (0,8 s min / 8 s max) : à la vitesse
+    # choisie (65 px/s), les distances réelles de la scène (176–300 px)
+    # donnent 2,7–4,6 s et restent toutes différenciées.
+    assert "Math.max(0.8," in bloc
+    assert "Math.min(8," in bloc
+
+
+def test_dashboard_v5_links_use_distance_and_latency_factor():
+    text = DASHBOARD.read_text("utf-8")
+    bloc = _bloc_fonction(
+        text, "function rendreLien", "function dessinerFourmiliere"
+    )
+    assert "dureeParDistance(" in bloc
+    assert "facteurLatence" in bloc
+    # Plus aucune durée fixe liée à l'index dans les liens.
+    assert 'dur="${2 +' not in bloc
+    # Micro-jitter léger par paquet (pas de mouvement mécanique synchrone).
+    assert "jitter" in bloc
+    # Décalage de départ présent.
+    assert "begin=" in bloc
+
+
+def test_dashboard_v5_spending_follows_same_rule():
+    text = DASHBOARD.read_text("utf-8")
+    bloc = _bloc_fonction(
+        text, "function dessinerDepenses", "function dessinerPanneauPopulation"
+    )
+    assert "dureeParDistance(" in bloc
+    assert "jitter" in bloc
+    assert "facteurLatence" in bloc

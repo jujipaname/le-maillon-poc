@@ -409,22 +409,34 @@
     return `<g id="fourmis-population">${fourmis}</g>`;
   }
 
-  function dessinerDepenses(population, positionsNoeuds, noeuds) {
+  function dessinerDepenses(population, positionsNoeuds, noeuds, etat) {
     const noeudsActifs = (noeuds || []).filter(endpointActif);
     if (!noeudsActifs.length || !positionsNoeuds) {
       // Tous les nœuds hors ligne : aucune dépense dessinée.
       return "";
     }
+    const latences = (etat && etat.latency && etat.latency.injected_ms) || {};
     let flux = "";
     for (let k = 0; k < population.depenses; k++) {
       const [x, y] = positionFourmi(k, false);
       const nodeId = noeudsActifs[k % noeudsActifs.length].node_id;
       const [nx, ny] = positionsNoeuds[nodeId];
       const couleur = k % 2 === 0 ? "var(--accue)" : "var(--sain)";
-      const duree = 1.8 + (k % 5) * 0.4;
+      // Même règle que les liens : vitesse par distance réelle, latence du
+      // nœud cible qui ralentit la dépense, micro-jitter léger.
+      const facteurLatence = (latences[nodeId] || 0) > 0 ? 1.6 : 1;
+      const jitter = 1 + (((Math.abs(x * 5 + ny * 11)) % 7) - 3) / 100;
+      const duree = dureeParDistance(
+        x,
+        y,
+        nx,
+        ny,
+        VITESSE_PAQUET_PX_S,
+        facteurLatence * jitter
+      );
       const depart = -(k * 0.3).toFixed(1);
       flux += `<circle r="4.5" fill="${couleur}" opacity="0.95">
-          <animateMotion dur="${duree}s" begin="${depart}s" repeatCount="indefinite"
+          <animateMotion dur="${duree.toFixed(2)}s" begin="${depart}s" repeatCount="indefinite"
             path="M ${x.toFixed(1)} ${y.toFixed(1)} L ${nx} ${ny}"></animateMotion>
         </circle>`;
     }
@@ -465,6 +477,18 @@
     });
   }
 
+  const VITESSE_PAQUET_PX_S = 65;
+
+  function dureeParDistance(x1, y1, x2, y2, vitesseBase, facteur) {
+    // Durée = distance euclidienne réelle / vitesse (px/s), bornée
+    // (0,8 s minimum, 8 s maximum) et multipliée par le facteur passé
+    // (latence injectée, nœud compromis, micro-jitter).
+    const distance = Math.hypot(x2 - x1, y2 - y1);
+    const vitesse = vitesseBase || VITESSE_PAQUET_PX_S;
+    const dureeBrute = distance / vitesse;
+    return Math.min(8, Math.max(0.8, dureeBrute * (facteur || 1)));
+  }
+
   function endpointActif(noeud) {
     // Un nœud hors ligne n'émet ni n'accepte aucun paquet animé.
     return !!noeud && noeud.status !== "offline";
@@ -501,6 +525,10 @@
       (latences[noeudB.node_id] || 0) > 0;
     const suspect =
       noeudA.status === "compromised" || noeudB.status === "compromised";
+    // La latence injectée ralentit visiblement le paquet (facteur 1,6) ;
+    // un nœud compromis est légèrement plus lent.
+    const facteurLatence = latent ? 1.6 : 1;
+    const facteur = suspect ? Math.max(facteurLatence, 1.2) : facteurLatence;
     const couleurLigne = suspect
       ? "var(--fraude)"
       : latent
@@ -512,10 +540,15 @@
         ? "var(--latence)"
         : "var(--accue)";
     const pointilles = suspect || latent ? 'stroke-dasharray="2 4"' : "";
+    // Vitesse proportionnelle à la distance réelle, micro-jitter léger
+    // (±3 %) et décalage de départ déterministe par paquet.
+    const jitter = 1 + (((Math.abs(x1 * 7 + y2 * 13)) % 7) - 3) / 100;
+    const duree = dureeParDistance(x1, y1, x2, y2, VITESSE_PAQUET_PX_S, facteur * jitter);
+    const depart = -(((Math.abs(x1 * 13 + y2 * 7)) % 100) / 400 * duree).toFixed(2);
     return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
         stroke="${couleurLigne}" stroke-width="${latent || suspect ? 1.5 : 1}" ${pointilles}></line>
       <circle r="2.5" fill="${couleurPulse}">
-        <animateMotion dur="${2 + (noeudA.node_id.length % 3)}s" repeatCount="indefinite"
+        <animateMotion dur="${duree.toFixed(2)}s" begin="${depart}s" repeatCount="indefinite"
           path="M ${x1} ${y1} L ${x2} ${y2}"></animateMotion></circle>
       ${suspect ? `<text x="${milieuX}" y="${milieuY + 12}" text-anchor="middle" font-size="9" fill="var(--fraude)">paquets suspects</text>` : ""}`;
   }
@@ -587,7 +620,7 @@
     svg.innerHTML =
       zoneColonie +
       liens +
-      dessinerDepenses(population, positions, noeuds) +
+      dessinerDepenses(population, positions, noeuds, etat) +
       dessinerFourmis(population) +
       points.join("") +
       dessinerPanneauPopulation(population);
