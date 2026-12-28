@@ -216,13 +216,15 @@ async def test_rolling_context_keeps_only_last_turns_and_past_phase_summary(
         last_messages[0]["content"].lower()
     )
     user_prompt = last_messages[1]["content"]
-    # Les tours hors fenêtre (0, 1, 2) sont absents ; les 3 derniers restent.
+    # Les tours hors fenêtre (0, 1) sont absents ; les 3 derniers tours
+    # complétés (2, 3, 4) restent. L'hypothèse du tour courant (5) ne peut
+    # pas figurer dans le prompt : elle est produite par cet appel lui-même.
     assert "numéro 0" not in user_prompt
     assert "numéro 1" not in user_prompt
-    assert "numéro 2" not in user_prompt
+    assert "numéro 2" in user_prompt
     assert "numéro 3" in user_prompt
     assert "numéro 4" in user_prompt
-    assert "numéro 5" in user_prompt
+    assert "numéro 5" not in user_prompt
     assert "Résumé compact des phases passées" in user_prompt
     assert result.report_path.exists()
 
