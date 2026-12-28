@@ -188,7 +188,7 @@ Cycle **OK close** enregistré à `2026-12-26T05:13:21Z` avec les commits `8b088
 
 ### Task 21 — Revue, validation complète et double publication
 
-**État courant : in_progress, réévaluation indépendante du correctif en cours dans `ses_d43e7cf17ffeQv7T7VN9FxW6y3` ; dernier KO conservé jusqu’au verdict réel.** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
+**État actuel : in_progress, revue technique OK / Ready Yes, finding Important résolu, aucun nouveau finding ; en attente de la validation fonctionnelle MacBook par Flo et d’une autorisation séparée pour release/push.** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
 
 Périmètre du plan lignes 881–908 : exécuter la suite dans les modes disponibles avec backend réel/simulé et `scripts/verify.sh` ; faire relire tout le diff P0 par un reviewer indépendant frais (sécurité/secrets, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie) ; relever les sorties réelles des sept scénarios, compteurs archive/active et tailles crypto ; faire valider par Flo depuis `Le maillon.html` sur le MacBook ; préparer ensuite la branche de release `p0/g5-release`, `VERSION`/README `V0.1.0`, tag et double publication. **Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo.** DeepSeek free après preflight, Mistral 5 Flash `#max` Mammouth en repli, Haiku Mammouth seulement si Mistral échoue, jamais Gemma 4. Task 13 reste ouverte et le Minor **LEMAILLON-41** reste `A valider`, non exécuté.
 
@@ -214,6 +214,14 @@ Cycle KO enregistré à `2026-12-28T09:54:20Z` : **1 KO consécutif et 1 cumulé
 - Gates contrôleur : ciblé **35 passed in 2.81s**. `verify.sh` racine **1354 passed, 8 skipped in 47.13s**, PASS/code 0 (`task-21-fix-verify-root.log`) ; depuis `docs/` **1354 passed, 8 skipped in 47.28s**, PASS/code 0 (`task-21-fix-verify-docs.log`). Diff limité aux trois fichiers, `git diff --check main..HEAD` propre, seul `opencode.jsonc` non suivi.
 
 Nouvelle réévaluation indépendante `ses_d43e7cf17ffeQv7T7VN9FxW6y3` (DeepSeek free, preflight OK coût 0), distincte de la revue initiale et du correctif. Elle doit statuer explicitement sur `task-21-resync-archive-without-checkpoint` et signaler tout nouveau problème avec un nouvel ID. Revue seule ; aucun OK, clôture, validation MacBook ou push avant son verdict.
+
+### Revue technique Task 21 OK — validation MacBook et release en attente
+
+La réévaluation indépendante a rendu **REEVALUATION SPEC OK / QUALITY OK / Ready Yes** : `task-21-resync-archive-without-checkpoint` est **résolu**, `Findings: aucun`. Le reviewer a relu le code, les tests et les logs, puis rejoué seul le test ciblé **35 passed in 2.87s**. Le cycle **OK non-close** est enregistré à `2026-12-28T10:03:09Z` avec les commits `a0b548f` et `e902fe0` : `reasons=[]`, **1 KO historique conservé**, zéro KO/provider consécutif, Task 21 toujours `in_progress`. Référence : `.superpowers/sdd/PLAN_P0/task-21-fix-review-report.md`.
+
+Tous les domaines de la revue finale sont désormais conformes : sécurité/secrets, consensus, comptes/économie, crypto, pruning/archive, contrat HTML, cycle de vie/télémétrie et Task 13/20. Gates frais : **35 pruning**, `verify.sh` racine **1354 passed, 8 skipped in 47.13s** et `docs/` **1354 passed, 8 skipped in 47.28s**, PASS/codes 0. Aucun changement consensus/économie/crypto dans le correctif ; seul `opencode.jsonc` reste non suivi.
+
+**En attente obligatoire avant clôture/release :** validation fonctionnelle par Flo depuis `Le maillon.html` sur le MacBook, puis autorisation explicite séparée pour release `V0.1.0`, merge, tag et double publication GitHub/Gitea. Aucun push, merge ou tag n’a été effectué ; Gemma reste arrêté ; Task 13 reste ouverte ; le Minor **LEMAILLON-41 A valider** reste non exécuté.
 
 ## Politique de détection de boucles
 

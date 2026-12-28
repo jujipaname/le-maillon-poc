@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-28T10:00:49Z",
+  "updated_at": "2026-12-28T10:03:19Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -617,7 +617,7 @@
       "title": "Revue, validation complète et double publication",
       "status": "in_progress",
       "review": {
-        "state": "pending",
+        "state": "review_ok",
         "finding_id": "task-21-final-validation",
         "started_at": "2026-12-28T09:39:17Z",
         "reviewer_session": "ses_d43fbea5fffeLpdJ4E8IqhGAF5",
@@ -626,9 +626,13 @@
         "fix_commit": "a0b548fda0bb2ffbeceeae822da2483bf268d06b",
         "reevaluation_session": "ses_d43e7cf17ffeQv7T7VN9FxW6y3",
         "reevaluation_started_at": "2026-12-28T10:00:49Z",
-        "last_verdict": "KO",
-        "last_findings": [
-          "task-21-resync-archive-without-checkpoint"
+        "last_verdict": "OK",
+        "last_findings": [],
+        "technical_ready": "Yes",
+        "reviewed_at": "2026-12-28T10:03:09Z",
+        "waiting_for": [
+          "validation_fonctionnelle_macbook_par_flo",
+          "autorisation_explicite_release_merge_tag_push"
         ],
         "commit": "03c0ae6646d46b48ecf076bed8c493269315f615",
         "reports": [
@@ -642,7 +646,9 @@
           ".superpowers/sdd/PLAN_P0/task-21-fix-green.log",
           ".superpowers/sdd/PLAN_P0/task-21-fix-pruning-check.log",
           ".superpowers/sdd/PLAN_P0/task-21-fix-verify-root.log",
-          ".superpowers/sdd/PLAN_P0/task-21-fix-verify-docs.log"
+          ".superpowers/sdd/PLAN_P0/task-21-fix-verify-docs.log",
+          ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md",
+          ".superpowers/sdd/PLAN_P0/task-21-fix-review-report.md"
         ]
       },
       "cycles": [
@@ -671,6 +677,27 @@
           ],
           "reports": [
             ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md"
+          ],
+          "close": false
+        },
+        {
+          "recorded_at": "2026-12-28T10:03:09Z",
+          "verdict": "OK",
+          "findings": [],
+          "decision": "Réévaluation indépendante DeepSeek free : REEVALUATION SPEC OK / QUALITY OK / Ready Yes, task-21-resync-archive-without-checkpoint résolu, Findings aucun. Gates contrôleur 35 pruning, 1354 passed+8 skipped verify racine/docs PASS/codes 0. OK technique enregistré sans clôture : validation fonctionnelle MacBook par Flo, puis release/merge/tag/push uniquement sur autorisation explicite séparée.",
+          "commits": [
+            "a0b548fda0bb2ffbeceeae822da2483bf268d06b",
+            "e902fe0ab523b51457d551279a8645d19c3277e6"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-21-final-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-review-report.md",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-report.md",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-red.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-green.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-pruning-check.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-verify-root.log",
+            ".superpowers/sdd/PLAN_P0/task-21-fix-verify-docs.log"
           ],
           "close": false
         }
@@ -765,6 +792,10 @@
     {
       "id": "task-21-fix-reevaluation-start",
       "decision": "Correctif Task 21 commité dans 87562e0f20697c8c9c06bee01cde69a51cfd9551 (tests) puis a0b548fda0bb2ffbeceeae822da2483bf268d06b (fix), limité à models.py, simulator.py et test_pruning.py. RED 2 failed/33 passed in 2.79s, GREEN 35 passed in 2.80s ; contrôleur ciblé 35 passed in 2.81s, verify racine 1354 passed+8 skipped in 47.13s et docs 1354+8 in 47.28s, PASS/codes 0. Réévaluation indépendante démarrée le 2026-12-28T10:00:49Z dans la nouvelle session DeepSeek free ses_d43e7cf17ffeQv7T7VN9FxW6y3 (preflight OK coût 0), distincte de la revue initiale et du fix. Elle doit statuer explicitement sur task-21-resync-archive-without-checkpoint et signaler tout nouveau problème avec nouvel ID ; revue seule, aucun OK/clôture avant verdict."
+    },
+    {
+      "id": "task-21-technical-review-ok-awaiting-flo",
+      "decision": "Réévaluation Task 21 du 2026-12-28T10:03:09Z : REEVALUATION SPEC OK / QUALITY OK / Ready Yes, task-21-resync-archive-without-checkpoint résolu, Findings aucun. Cycle OK non-close enregistré, 1 KO historique conservé, zéro KO/provider consécutif ; Task 21 reste in_progress. Correction a0b548f et docs e902fe0, contrôleur 35 pruning, verify racine 1354 passed+8 skipped in 47.13s et docs 1354+8 in 47.28s PASS/codes 0. En attente obligatoire : validation fonctionnelle par Flo depuis Le maillon.html sur le MacBook, puis autorisation explicite séparée pour release V0.1.0, merge, tag et double push. Aucun push, Gemma arrêté, Task 13 ouverte, LEMAILLON-41 A valider non exécuté."
     }
   ]
 }
