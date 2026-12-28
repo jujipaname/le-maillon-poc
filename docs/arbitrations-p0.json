@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-28T09:36:06Z",
+  "updated_at": "2026-12-28T09:39:17Z",
   "authority": {
     "name": "Flo",
     "decision": "Hermes peut choisir lui-même l’option recommandée après un KO jusqu’à la fin de P0, sans nouvelle validation à chaque cycle.",
@@ -618,9 +618,34 @@
       "status": "in_progress",
       "review": {
         "state": "pending",
-        "finding_id": "task-21-final-validation"
+        "finding_id": "task-21-final-validation",
+        "started_at": "2026-12-28T09:39:17Z",
+        "reviewer_session": "ses_d43fbea5fffeLpdJ4E8IqhGAF5",
+        "reviewer_model": "DeepSeek free (opencode/deepseek-v4.1-flash-free)",
+        "commit": "03c0ae6646d46b48ecf076bed8c493269315f615",
+        "reports": [
+          ".superpowers/sdd/PLAN_P0/task-21-fallback.log",
+          ".superpowers/sdd/PLAN_P0/task-21-real.log",
+          ".superpowers/sdd/PLAN_P0/task-21-modes-probe.log",
+          ".superpowers/sdd/PLAN_P0/task-21-verify.log",
+          ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md"
+        ]
       },
-      "cycles": []
+      "cycles": [
+        {
+          "recorded_at": "2026-12-28T09:39:00Z",
+          "verdict": "PROVIDER_ERROR",
+          "findings": [],
+          "decision": "Preflight revue Task 21 : Mistral #max et Haiku 5.5 #max Mammouth bloqués HTTP 422 ExceededBudget 23.0035/23.0 avant toute édition. Repli DeepSeek free ses_d43fbea5fffeLpdJ4E8IqhGAF5 preflight OK coût 0.",
+          "commits": [
+            "03c0ae6646d46b48ecf076bed8c493269315f615"
+          ],
+          "reports": [
+            ".superpowers/sdd/PLAN_P0/task-21-provider-budget.md"
+          ],
+          "close": false
+        }
+      ]
     }
   },
   "standing_decisions": [
@@ -699,6 +724,10 @@
     {
       "id": "task-21-final-validation-launch",
       "decision": "Task 21 ouverte après Task 20 Done : exécuter la suite dans les modes disponibles, scripts/verify.sh, puis revue indépendante fraîche de tout le diff P0 (secrets/sécurité, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie). DeepSeek free après preflight, Mistral 5 Flash #max Mammouth en repli, Haiku Mammouth #max seulement si Mistral échoue, jamais Gemma 4. La validation fonctionnelle finale doit être faite par Flo depuis Le maillon.html sur le MacBook. Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo. Task 13 reste ouverte ; Minor LEMAILLON-41 reste A valider."
+    },
+    {
+      "id": "task-21-final-review-start-deepseek-free",
+      "decision": "Revue finale indépendante Task 21 démarrée le 2026-12-28T09:39:17Z dans la nouvelle session DeepSeek free ses_d43fbea5fffeLpdJ4E8IqhGAF5 (preflight réel OK coût 0). Mistral #max ses_d43fc381dffeyRdFc7ABGGo22K et Haiku 5.5 #max ses_d43fc0db7ffeRg8swXGm2lhMC6 bloqués HTTP 422 ExceededBudget 23.00350668180004/23.0 avant toute édition, cycle PROVIDER_ERROR enregistré. La revue couvre main..HEAD, secrets/sécurité, consensus, comptes, crypto, pruning/archive, contrat HTML, cycle de vie/télémétrie et Task 13/20. Preuves : fallback 20 passed, réel 19 passed+8 skipped, sonde 1952/4032/3309 et verify 1352 passed+8 skipped in 46.69s PASS. Revue seule, aucun code/registre/docs suivi modifiable par le reviewer, aucun push/merge/tag/validation MacBook à sa place. Le cycle provider reste visible jusqu’au verdict réel."
     }
   ]
 }

@@ -188,9 +188,18 @@ Cycle **OK close** enregistré à `2026-12-26T05:13:21Z` avec les commits `8b088
 
 ### Task 21 — Revue, validation complète et double publication
 
-**État initial : in_progress, pending `task-21-final-validation`, zéro cycle.** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
+**État courant : in_progress, revue finale indépendante en cours dans `ses_d43fbea5fffeLpdJ4E8IqhGAF5` (DeepSeek free) ; 1 erreur provider Mammouth enregistrée, zéro KO. ** Ouverte dans le cadre de l’autorité Tasks 7–21 après la clôture **Done** de Task 20 (commit `3b38310ff71720f778e8ad2d450e511e0782b5e8`, gates **69 ciblés** et **1352 passed, 8 skipped**). Plane : Task 21 **In Progress**, commentaire de démarrage `3c6ead10-f634-439c-ae50-4172c024caba` ; pointeur Task 20 remplacé avec commentaire `0f258090-1ec9-4744-85f2-3bad88d80740` ; nouveau pointeur `next-step-task-21` `c918c08f-c605-4bfb-95db-96559beacd88`, `LEMAILLON-42`.
 
 Périmètre du plan lignes 881–908 : exécuter la suite dans les modes disponibles avec backend réel/simulé et `scripts/verify.sh` ; faire relire tout le diff P0 par un reviewer indépendant frais (sécurité/secrets, consensus, comptes, tailles crypto, pruning, contrat HTML, cycle de vie) ; relever les sorties réelles des sept scénarios, compteurs archive/active et tailles crypto ; faire valider par Flo depuis `Le maillon.html` sur le MacBook ; préparer ensuite la branche de release `p0/g5-release`, `VERSION`/README `V0.1.0`, tag et double publication. **Aucun push, merge, tag, installation implicite ou changement firewall sans validation explicite séparée de Flo.** DeepSeek free après preflight, Mistral 5 Flash `#max` Mammouth en repli, Haiku Mammouth seulement si Mistral échoue, jamais Gemma 4. Task 13 reste ouverte et le Minor **LEMAILLON-41** reste `A valider`, non exécuté.
+
+### Preflight Task 21, modes et démarrage de la revue finale
+
+- Preflight Mistral `#max` `ses_d43fc381dffeyRdFc7ABGGo22K` et Haiku 5.5 `#max` `ses_d43fc0db7ffeRg8swXGm2lhMC6` bloqués avant lecture/édition par HTTP 422 `ExceededBudget`, dépense 23.00350668180004 pour budget 23.0. Cycle `PROVIDER_ERROR` enregistré avec rapport `.superpowers/sdd/PLAN_P0/task-21-provider-budget.md` : zéro KO, une erreur provider, le cycle reste visible jusqu’au verdict réel.
+- Repli DeepSeek free : preflight réel `ses_d43fbea5fffeLpdJ4E8IqhGAF5`, réponse `OK`, coût 0.
+- Tests fallback `tests/crypto/test_fallback.py` : **20 passed in 0.02s**. Tests ML-DSA réels `tests/crypto/test_mldsa.py` : **19 passed, 8 skipped in 0.03s** (liboqs absent). Sonde réelle : mode simulé 1952/4032/3309 et `True`, mode `pqcrypto` 1952/4032/3309 et `True`, mode `auto` sélectionne `pqcrypto` réel et vérifie `True`, avertissement simulé forgeable présent.
+- `scripts/verify.sh` réel : **1352 passed, 8 skipped in 46.69s**, `PASS — suite P0 vérifiée`, code 0. Logs : `task-21-fallback.log`, `task-21-real.log`, `task-21-modes-probe.log`, `task-21-verify.log`.
+
+Revue finale indépendante démarrée dans la nouvelle session DeepSeek free `ses_d43fbea5fffeLpdJ4E8IqhGAF5`, range `main..HEAD`, sur la sécurité/secrets, consensus, comptes, crypto, pruning/archive, contrat HTML, cycle de vie/télémétrie et Task 13/20. Revue seule ; la validation fonctionnelle MacBook de Flo et tout push/merge/tag restent des gates séparés non franchis.
 
 ## Politique de détection de boucles
 
