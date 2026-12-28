@@ -9,6 +9,7 @@ __pycache__/
 
 # Données locales et mesures
 var/
+reports/
 *.db
 *.sqlite
 *.sqlite3
