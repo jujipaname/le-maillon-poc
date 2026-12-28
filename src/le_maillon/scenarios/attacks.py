@@ -137,14 +137,24 @@ def _compromise_for_quorum(simulator: NetworkSimulator) -> list[str]:
         for node_id in _non_proposer_nodes(simulator)
         if node_id not in already and statuses[node_id] == "healthy"
     ]
-    needed = max(0, 2 - len(already))
+    node_count = len(_node_ids(simulator))
+    quorum = simulator.committee.quorum
+    # Il faut assez de nœuds compromis pour que les votants sains restants
+    # passent strictement sous le quorum effectif du comité.
+    needed_total = max(0, node_count - quorum + 1)
+    needed = max(0, needed_total - len(already))
     if len(candidates) < needed:
-        raise RuntimeError("au plus deux nœuds non proposeurs sains requis")
+        raise RuntimeError(
+            f"nœuds non proposeurs sains insuffisants : "
+            f"{len(candidates)} disponibles pour {needed} requis"
+        )
     chosen = candidates[:needed]
     for node_id in chosen:
         simulator.set_node_status(node_id, "compromised")
-    if len(_compromised_nodes(simulator)) != 2:
-        raise RuntimeError("le scénario exige exactement deux nœuds compromis")
+    if len(_compromised_nodes(simulator)) != needed_total:
+        raise RuntimeError(
+            f"le scénario exige exactement {needed_total} nœuds compromis"
+        )
     return chosen
 
 
@@ -729,15 +739,23 @@ async def _sybil_attack(
     fraud_events.append(equivocation["fraud_event"])
     events.extend(equivocation["events"])
 
-    # Deux nœuds compromis sur quatre : deux votants sains seulement.
+    # Assez de nœuds compromis pour passer strictement sous le quorum effectif
+    # du comité (2 compromis / 2 sains / quorum 3 pour le défaut à 4 nœuds).
     compromised_chosen = _compromise_for_quorum(simulator)
     healthy_nodes = _healthy_nodes(simulator)
     compromised_nodes = _compromised_nodes(simulator)
     if len(healthy_nodes) >= committee_before.quorum:
         raise RuntimeError("le quorum reste atteignable après compromission")
     quorum_required = simulator.committee.quorum
-    if len(healthy_nodes) != 2 or quorum_required != 3:
-        raise RuntimeError("scénario quorum attendu : 2 sains sur 4, quorum 3")
+    if len(healthy_nodes) != quorum_required - 1:
+        raise RuntimeError(
+            "scénario quorum attendu : "
+            f"{quorum_required - 1} sains pour un quorum {quorum_required}"
+        )
+    if len(compromised_nodes) != len(_node_ids(simulator)) - quorum_required + 1:
+        raise RuntimeError(
+            "nombre de nœuds compromis incohérent avec le quorum effectif"
+        )
 
     for node_id in healthy_nodes:
         simulator.consensus_for(node_id).propose(
