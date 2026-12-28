@@ -340,7 +340,7 @@ class ResyncResult:
     node_id: str
     restored_blocks: int
     restored_transactions: int
-    checkpoint_height: int
+    checkpoint_height: int | None
     purged_through_height: int
     active_window_start: int
     active_window_end: int

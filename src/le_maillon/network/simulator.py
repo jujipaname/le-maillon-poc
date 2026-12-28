@@ -136,7 +136,7 @@ class _ReplayedArchive:
     next_committee: Committee
     restored_blocks: int
     restored_transactions: int
-    checkpoint_height: int
+    checkpoint_height: int | None
     state_root: bytes
 
 
@@ -1627,8 +1627,6 @@ class NetworkSimulator:
         )
         storage.register_committee(next_committee)
         storage.replace_ledger_state(ledger.snapshot())
-        if last_checkpoint_height is None:
-            raise ValueError("archive sans checkpoint utilisable pour la purge")
         if ledger.state_root() != blocks[-1].proposal.header.state_root:
             raise ValueError("state_root final du replay incohérent")
         return _ReplayedArchive(
@@ -1716,14 +1714,18 @@ class NetworkSimulator:
                 temporary_engine = self._new_consensus(
                     run, temporary_storage, replayed.next_committee
                 )
-                prune = temporary_engine.prune_through_checkpoint(
-                    replayed.checkpoint_height
-                )
+                if replayed.checkpoint_height is None:
+                    purged_through_height = -1
+                else:
+                    prune = temporary_engine.prune_through_checkpoint(
+                        replayed.checkpoint_height
+                    )
+                    purged_through_height = prune.purged_through_height
                 final_height = len(blocks) - 1
                 active_start, active_end = self._verify_replayed_window(
                     temporary_storage,
                     final_height=final_height,
-                    purged_through_height=prune.purged_through_height,
+                    purged_through_height=purged_through_height,
                     expected_state_root=replayed.state_root,
                     ledger=replayed.ledger,
                 )
@@ -1792,7 +1794,7 @@ class NetworkSimulator:
                     active_start, active_end = self._verify_replayed_window(
                         new_storage,
                         final_height=final_height,
-                        purged_through_height=prune.purged_through_height,
+                        purged_through_height=purged_through_height,
                         expected_state_root=replayed.state_root,
                         ledger=replayed.ledger,
                     )
@@ -1808,8 +1810,8 @@ class NetworkSimulator:
                         node_id=node_id,
                         restored_blocks=replayed.restored_blocks,
                         restored_transactions=replayed.restored_transactions,
-                        checkpoint_height=prune.checkpoint_height,
-                        purged_through_height=prune.purged_through_height,
+                        checkpoint_height=replayed.checkpoint_height,
+                        purged_through_height=purged_through_height,
                         active_window_start=active_start,
                         active_window_end=active_end,
                         state_root=replayed.state_root,
