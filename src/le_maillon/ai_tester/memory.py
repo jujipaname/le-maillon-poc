@@ -9,10 +9,11 @@ la V3, et ne lance jamais Gemma.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 GB = 1024**3
 
@@ -21,8 +22,8 @@ MAX_SIM_RAM_LIMIT_GB = 8.0
 DEFAULT_GEMMA_RAM_LIMIT_GB = 21.5
 DEFAULT_HOST_FREE_RESERVE_GB = 2.0
 DEFAULT_INTERVAL_S = 1.0
-
-_GEMMA_PROCESS_NAMES = ("llama", "ollama", "lmstudio", "gemma")
+DEFAULT_POWERSHELL_EXE = "powershell.exe"
+DEFAULT_GEMMA_PROCESS_PATTERN = "llama|ollama|lmstudio|gemma"
 
 
 def _parse_env_float(name: str, default: float) -> float:
@@ -45,6 +46,8 @@ class MemoryGuardConfig:
     interval_s: float = DEFAULT_INTERVAL_S
     gemma_pid: int | None = None
     monitor_gemma: bool = False
+    powershell_exe: str = DEFAULT_POWERSHELL_EXE
+    process_pattern: str = DEFAULT_GEMMA_PROCESS_PATTERN
 
     def __post_init__(self) -> None:
         if not 0 < self.sim_limit_gb <= MAX_SIM_RAM_LIMIT_GB:
@@ -58,6 +61,10 @@ class MemoryGuardConfig:
             raise ValueError("HOST_FREE_RESERVE_GB doit être positif ou nul")
         if self.interval_s <= 0:
             raise ValueError("l'intervalle de surveillance doit être positif")
+        if not self.powershell_exe.strip():
+            raise ValueError("POWERSHELL_EXE ne peut pas être vide")
+        if not self.process_pattern.strip():
+            raise ValueError("GEMMA_PROCESS_PATTERN ne peut pas être vide")
 
     @classmethod
     def from_env(cls) -> "MemoryGuardConfig":
@@ -88,6 +95,14 @@ class MemoryGuardConfig:
             interval_s=_parse_env_float("MEMORY_POLL_INTERVAL_S", DEFAULT_INTERVAL_S),
             gemma_pid=gemma_pid,
             monitor_gemma=monitor_gemma,
+            powershell_exe=(
+                os.environ.get("POWERSHELL_EXE", "").strip()
+                or DEFAULT_POWERSHELL_EXE
+            ),
+            process_pattern=(
+                os.environ.get("GEMMA_PROCESS_PATTERN", "").strip()
+                or DEFAULT_GEMMA_PROCESS_PATTERN
+            ),
         )
 
 
@@ -113,21 +128,37 @@ def _host_available_bytes() -> int | None:
         return None
 
 
-def _windows_gemma_rss_bytes(config: MemoryGuardConfig) -> int | None:
-    """RSS de Gemma mesurée côté Windows hôte via PowerShell (lecture seule)."""
+def _windows_memory_sample(
+    config: MemoryGuardConfig, run: Callable[..., Any] = subprocess.run
+) -> dict[str, Any] | None:
+    """Mesure Gemma côté Windows hôte en un seul appel PowerShell.
+
+    Retourne la **somme** du Working Set des processus correspondant au motif
+    (ou du PID fourni) et la **mémoire libre Windows**
+    (``Win32_OperatingSystem.FreePhysicalMemory``). Lecture seule : ne lance
+    et n'arrête jamais Gemma. Tout échec (returncode != 0, sortie vide, JSON
+    invalide, timeout, PowerShell indisponible) renvoie ``None``.
+    """
     if not config.monitor_gemma:
         return None
     if config.gemma_pid is not None:
-        query = f"(Get-Process -Id {config.gemma_pid} -ErrorAction Stop).WorkingSet64"
+        process_part = f"$procs = Get-Process -Id {config.gemma_pid}; "
     else:
-        pattern = "|".join(_GEMMA_PROCESS_NAMES)
-        query = (
-            "Get-Process | Where-Object { $_.ProcessName -match "
-            f"'{pattern}' }} | Select-Object -First 1 -ExpandProperty WorkingSet64"
+        process_part = (
+            "$procs = Get-Process | Where-Object { "
+            f"$_.ProcessName -match '{config.process_pattern}' }}; "
         )
+    query = (
+        "$ErrorActionPreference = 'SilentlyContinue'; "
+        + process_part
+        + "$rss = ($procs | Measure-Object -Property WorkingSet64 -Sum).Sum; "
+        "$free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory; "
+        "[pscustomobject]@{ rss_bytes = [int64]$rss; "
+        "free_bytes = [int64]($free * 1024) } | ConvertTo-Json -Compress"
+    )
     try:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-Command", query],
+        result = run(
+            [config.powershell_exe, "-NoProfile", "-Command", query],
             capture_output=True,
             text=True,
             timeout=5,
@@ -135,16 +166,21 @@ def _windows_gemma_rss_bytes(config: MemoryGuardConfig) -> int | None:
         )
     except Exception:  # noqa: BLE001 - métrique best effort
         return None
-    if result.returncode != 0:
+    if getattr(result, "returncode", 1) != 0:
         return None
-    raw = result.stdout.strip()
+    raw = (getattr(result, "stdout", "") or "").strip()
     if not raw:
         return None
     try:
-        value = int(float(raw))
-    except ValueError:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
         return None
-    return value if value > 0 else None
+    if not isinstance(data, dict):
+        return None
+    return {
+        "rss_bytes": data.get("rss_bytes"),
+        "free_bytes": data.get("free_bytes"),
+    }
 
 
 class MemoryGuard:
@@ -157,16 +193,25 @@ class MemoryGuard:
         sim_rss_bytes_sampler: Callable[[], int | None] | None = None,
         gemma_rss_bytes_sampler: Callable[[], int | None] | None = None,
         host_available_bytes_sampler: Callable[[], int | None] | None = None,
+        windows_memory_sampler: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         self.config = config or MemoryGuardConfig.from_env()
         self._sim_sampler = sim_rss_bytes_sampler or _sim_rss_bytes
         self._host_sampler = host_available_bytes_sampler or _host_available_bytes
-        if gemma_rss_bytes_sampler is not None:
-            self._gemma_sampler: Callable[[], int | None] = gemma_rss_bytes_sampler
-        else:
-            self._gemma_sampler = (
-                lambda: _windows_gemma_rss_bytes(self.config)
+        if windows_memory_sampler is not None:
+            # Voie de test/pilote : échantillon Windows injecté complet.
+            self._windows_sampler: Callable[[], dict[str, Any] | None] = (
+                windows_memory_sampler
             )
+            self._gemma_sampler: Callable[[], int | None] | None = None
+        elif gemma_rss_bytes_sampler is not None:
+            # Voie de test simple : seule la RSS Gemma est injectée.
+            self._windows_sampler = None
+            self._gemma_sampler = gemma_rss_bytes_sampler
+        else:
+            # Voie réelle : un seul appel PowerShell (somme RSS + libre Windows).
+            self._windows_sampler = lambda: _windows_memory_sample(self.config)
+            self._gemma_sampler = None
 
     @property
     def monitor_interval_s(self) -> float:
@@ -174,8 +219,15 @@ class MemoryGuard:
 
     def sample(self) -> dict:
         sim_rss = self._sim_sampler()
-        gemma_rss = self._gemma_sampler()
         host_available = self._host_sampler()
+        gemma_rss: int | None = None
+        windows_free: int | None = None
+        if self._windows_sampler is not None:
+            windows_data = self._windows_sampler() or {}
+            gemma_rss = windows_data.get("rss_bytes")
+            windows_free = windows_data.get("free_bytes")
+        else:
+            gemma_rss = self._gemma_sampler()
         return {
             "label": "memory",
             "limits": {
@@ -194,10 +246,12 @@ class MemoryGuard:
             "windows_host": {
                 "scope": "gemma_cote_windows_hote",
                 "rss_bytes": gemma_rss,
+                "free_bytes": windows_free,
                 "limit_gb": self.config.gemma_limit_gb,
                 "available": self.config.monitor_gemma,
                 "pid": self.config.gemma_pid,
-                "process_names": list(_GEMMA_PROCESS_NAMES),
+                "process_pattern": self.config.process_pattern,
+                "powershell_exe": self.config.powershell_exe,
             },
         }
 
@@ -216,13 +270,23 @@ class MemoryGuard:
                 f"MEMORY_GUARD: GEMMA_RAM_LIMIT_GB dépassée "
                 f"({gemma_rss / GB:.2f} Go > {self.config.gemma_limit_gb:g} Go)"
             )
+        windows_free = sample["windows_host"]["free_bytes"]
+        if (
+            windows_free is not None
+            and windows_free < self.config.host_reserve_gb * GB
+        ):
+            return (
+                f"MEMORY_GUARD: HOST_WINDOWS_FREE sous la réserve "
+                f"({windows_free / GB:.2f} Go libres < "
+                f"{self.config.host_reserve_gb:g} Go)"
+            )
         host_available = sample["wsl"]["host_available_bytes"]
         if (
             host_available is not None
             and host_available < self.config.host_reserve_gb * GB
         ):
             return (
-                f"MEMORY_GUARD: HOST_FREE_RESERVE_GB sous la réserve "
+                f"MEMORY_GUARD: HOST_WSL_FREE sous la réserve "
                 f"({host_available / GB:.2f} Go disponibles < "
                 f"{self.config.host_reserve_gb:g} Go)"
             )
@@ -235,12 +299,15 @@ def memory_snapshot() -> dict:
 
 
 __all__ = [
+    "DEFAULT_GEMMA_PROCESS_PATTERN",
     "DEFAULT_GEMMA_RAM_LIMIT_GB",
     "DEFAULT_HOST_FREE_RESERVE_GB",
     "DEFAULT_INTERVAL_S",
+    "DEFAULT_POWERSHELL_EXE",
     "DEFAULT_SIM_RAM_LIMIT_GB",
     "MAX_SIM_RAM_LIMIT_GB",
     "MemoryGuard",
     "MemoryGuardConfig",
+    "_windows_memory_sample",
     "memory_snapshot",
 ]

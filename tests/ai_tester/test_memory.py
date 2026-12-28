@@ -13,6 +13,7 @@ from le_maillon.ai_tester.memory import (
     DEFAULT_SIM_RAM_LIMIT_GB,
     MemoryGuard,
     MemoryGuardConfig,
+    _windows_memory_sample,
 )
 from le_maillon.ai_tester.runner import LifecycleRunner, RunnerConfig
 from le_maillon.ai_tester.testbed import LifecycleTestbed, TestbedConfig
@@ -56,6 +57,90 @@ def test_memory_guard_env_overrides_and_sim_limit_max_8(monkeypatch):
     monkeypatch.setenv("SIM_RAM_LIMIT_GB", "10")
     with pytest.raises(ValueError):
         MemoryGuardConfig.from_env()
+
+
+def test_memory_guard_env_powershell_exe_and_process_pattern(monkeypatch):
+    monkeypatch.setenv("GEMMA_MONITOR", "1")
+    monkeypatch.setenv("POWERSHELL_EXE", "pwsh.exe")
+    monkeypatch.setenv("GEMMA_PROCESS_PATTERN", "gemma4|llama")
+    config = MemoryGuardConfig.from_env()
+    assert config.monitor_gemma is True
+    assert config.powershell_exe == "pwsh.exe"
+    assert config.process_pattern == "gemma4|llama"
+
+    sample = MemoryGuard(
+        config, gemma_rss_bytes_sampler=lambda: None
+    ).sample()
+    windows = sample["windows_host"]
+    assert windows["powershell_exe"] == "pwsh.exe"
+    assert windows["process_pattern"] == "gemma4|llama"
+    assert "free_bytes" in windows
+
+
+def test_windows_memory_sample_sums_rss_and_reads_free_memory():
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, capture_output, text, timeout, check):
+        calls.append(list(cmd))
+
+        class _Result:
+            returncode = 0
+            stdout = '{"rss_bytes": 1500, "free_bytes": 900000}'
+            stderr = ""
+
+        return _Result()
+
+    config = MemoryGuardConfig(monitor_gemma=True, process_pattern="gemma4")
+    result = _windows_memory_sample(config, run=fake_run)
+    assert result is not None
+    assert result["rss_bytes"] == 1500
+    assert result["free_bytes"] == 900000
+    assert calls and calls[0][0] == "powershell.exe"
+    assert any("gemma4" in part for part in calls[0])
+
+
+def test_windows_memory_sample_failure_modes_return_none():
+    class _Result:
+        def __init__(self, returncode, stdout):
+            self.returncode = returncode
+            self.stdout = stdout
+            self.stderr = ""
+
+    config = MemoryGuardConfig(monitor_gemma=True)
+
+    def run_error(*args, **kwargs):
+        return _Result(1, "")
+
+    def run_empty(*args, **kwargs):
+        return _Result(0, "")
+
+    def run_bad_json(*args, **kwargs):
+        return _Result(0, "pas du json")
+
+    def run_boom(*args, **kwargs):
+        raise OSError("powershell indisponible")
+
+    assert _windows_memory_sample(config, run=run_error) is None
+    assert _windows_memory_sample(config, run=run_empty) is None
+    assert _windows_memory_sample(config, run=run_bad_json) is None
+    assert _windows_memory_sample(config, run=run_boom) is None
+
+
+def test_guard_host_windows_free_memory_breach_reason():
+    guard = MemoryGuard(
+        MemoryGuardConfig(host_reserve_gb=2.0),
+        sim_rss_bytes_sampler=lambda: int(1 * GB),
+        host_available_bytes_sampler=lambda: int(10 * GB),
+        windows_memory_sampler=lambda: {
+            "rss_bytes": int(1 * GB),
+            "free_bytes": int(1 * GB),
+        },
+    )
+    reason = guard.breach_reason()
+    assert reason is not None and "HOST_WINDOWS" in reason
+    sample = guard.sample()
+    assert sample["windows_host"]["free_bytes"] == int(1 * GB)
+    assert sample["windows_host"]["rss_bytes"] == int(1 * GB)
 
 
 def _guard(**sampler_overrides) -> MemoryGuard:
