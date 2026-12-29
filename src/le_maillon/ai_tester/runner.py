@@ -50,12 +50,14 @@ _SYSTEM_REALISTIC = (
     "mois et reconversions, aide locale, incidents crédibles (box débranchée, "
     "coupure Internet d'un quartier puis retour), décroissance douce puis mise "
     "en sommeil et redémarrage. Interdiction des sauts absurdes d'utilisateurs "
-    "(pas de 0 vers 1000). Réponds EXCLUSIVEMENT avec un objet JSON composé "
-    'des quatre clés exactes "hypothesis", "tool", "arguments", "findings" — '
+    "(pas de 0 vers 1000). hypothesis : une seule phrase courte (≤ 20 mots). "
+    "Tu peux enchaîner 1 à 5 actions par tour via la clé \"actions\" "
+    "(ordre chronologique). Réponds EXCLUSIVEMENT avec un objet JSON composé "
+    'des clés exactes "hypothesis", "actions", "findings" — '
     "aucun texte hors JSON, aucun bloc de code, aucun champ interdit comme "
     "target_users ou context. Exemple minimal sûr : "
-    '{"hypothesis":"...","tool":"trigger_transition",'
-    '"arguments":{"type":"load_spike"},"findings":[]}. '
+    '{"hypothesis":"...","actions":[{"tool":"trigger_transition",'
+    '"arguments":{"type":"load_spike"}}],"findings":[]}. '
     "findings peut être vide ; chaque finding porte severity "
     "(minor|major|critical), title, detail, recommendation. Les invariants de "
     "sûreté restent vérifiés en Python, jamais par toi."
@@ -65,12 +67,15 @@ _SYSTEM_CHAOS = (
     "Tu es Gemma 4 en mode red-team chaos sur le banc Le Maillon P0. "
     "Chaos engineering agressif : charges brutales, pannes, partitions, "
     "équivocations combinées, proposeur abattu pendant prepare ou commit. "
-    "Décris chaque attaque en français dans hypothesis. Réponds EXCLUSIVEMENT "
-    "avec un objet JSON composé des quatre clés exactes \"hypothesis\", "
-    '"tool", "arguments", "findings" — aucun texte hors JSON, aucun bloc de '
+    "Décris chaque attaque en français dans hypothesis (une phrase courte, "
+    "≤ 20 mots). Tu peux enchaîner 1 à 5 actions par tour via la clé "
+    "\"actions\" (ordre chronologique). Réponds EXCLUSIVEMENT avec un objet "
+    'JSON composé des clés exactes "hypothesis", "actions", "findings" — '
+    "aucun texte hors JSON, aucun bloc de "
     "code, aucun champ interdit comme target_users ou context. Exemple "
-    'minimal sûr : {"hypothesis":"...","tool":"trigger_transition",'
-    '"arguments":{"type":"load_spike"},"findings":[]}. findings peut être '
+    'minimal sûr : {"hypothesis":"...","actions":[{"tool":'
+    '"trigger_transition","arguments":{"type":"load_spike"}}],"findings":[]}. '
+    "findings peut être "
     "vide ; chaque finding porte severity (minor|major|critical), title, "
     "detail, recommendation. Les invariants de sûreté restent vérifiés en "
     "Python, jamais par toi."
@@ -165,18 +170,21 @@ class LifecycleRunner:
         self._injected_llm = llm
         self._injected_guard = guard
 
-    # --- Prompt à fenêtre glissante -------------------------------------------
+    # --- Prompt stateless compact (Mission C) ---------------------------------
 
     def build_messages(
         self,
         *,
         compact_state: Mapping[str, Any] | None = None,
-        phase_summaries: list[dict[str, Any]] | None = None,
-        recent_turns: list[dict[str, Any]] | None = None,
         pending_directive: Mapping[str, Any] | None = None,
         correction_error: str | None = None,
+        dernieres_actions: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, str]]:
-        """Prompt système du profil + résumé des phases + N derniers tours."""
+        """Prompt système identique d'un tour à l'autre + user prompt compact.
+
+        Le user prompt est stateless : état JSON synthétique du réseau et
+        résumé des 3 dernières actions. Aucun historique glissant tronqué.
+        """
         system = (
             _SYSTEM_REALISTIC
             if self.config.profile == "realistic"
@@ -189,30 +197,21 @@ class LifecycleRunner:
                 dict(compact_state or {}), ensure_ascii=False, sort_keys=True
             )
         )
-        summaries = phase_summaries or []
-        parts.append(
-            "Résumé compact des phases passées: "
-            + (
-                json.dumps(summaries, ensure_ascii=False, sort_keys=True)
-                if summaries
-                else "aucune phase terminée pour l'instant"
-            )
-        )
-        recent = recent_turns or []
+        recent = dernieres_actions or []
         if recent:
-            lines = [
-                f"- Tour {turn.get('index')}: {turn.get('hypothesis', '')}"
-                for turn in recent
-            ]
-            parts.append("Tours récents:\n" + "\n".join(lines))
+            parts.append(
+                "Résumé des 3 dernières actions: "
+                + json.dumps(recent, ensure_ascii=False, sort_keys=True)
+            )
         else:
-            parts.append("Tours récents: (aucun)")
+            parts.append("Résumé des 3 dernières actions: (aucune)")
         if correction_error:
             parts.append(
                 "Erreur de validation de ta précédente réponse: "
                 f"{correction_error}. Reformule STRICTEMENT en JSON: "
-                '{"hypothesis": str, "tool": str, "arguments": objet, '
-                '"findings": tableau}, sans texte hors JSON.'
+                '{"hypothesis": str, "actions": [{"tool": str, '
+                '"arguments": objet}] (1 à 5 actions), "findings": tableau}, '
+                "sans texte hors JSON."
             )
         if pending_directive:
             parts.append(
@@ -260,7 +259,7 @@ class LifecycleRunner:
         findings_gemma: list[dict[str, Any]] = []
         findings_python: list[dict[str, Any]] = []
         blind_spots: list[str] = []
-        recent_turns: list[dict[str, Any]] = []
+        dernieres_actions: list[dict[str, Any]] = []
         phase_summaries: list[dict[str, Any]] = []
         llm_errors = 0
         consecutive = 0
@@ -461,11 +460,12 @@ class LifecycleRunner:
                     write_live_state()
 
                 messages = self.build_messages(
-                    compact_state=self._compact_state(testbed),
-                    phase_summaries=phase_summaries,
-                    recent_turns=recent_turns[-cfg.context_window :],
+                    compact_state=self._etat_synthetique(
+                        testbed, current_phase, len(phase_summaries)
+                    ),
                     pending_directive=directive,
                     correction_error=correction_error,
+                    dernieres_actions=dernieres_actions,
                 )
                 tour_debut = time.monotonic()
                 try:
@@ -534,67 +534,125 @@ class LifecycleRunner:
                     continue
 
                 consecutive = 0
-                try:
-                    result = await self._execute_parsed(testbed, parsed)
-                except ActionRejectedError as exc:
-                    llm_errors += 1
-                    consecutive += 1
-                    correction_error = str(exc)
-                    journal(
-                        {
-                            "event": "validation_error",
-                            "step": step,
-                            "phase": current_phase,
-                            "tool": parsed.tool,
-                            "error": str(exc)[:2000],
-                        }
-                    )
-                    findings_python.append(
-                        {
-                            "severity": "major",
-                            "title": (
-                                f"Action {parsed.tool} refusée avant exécution"
-                            ),
-                            "detail": str(exc)[:2000],
-                            "recommendation": (
-                                "Respecter les paliers réalistes et les bornes "
-                                "des arguments avant de rejouer l'action."
-                            ),
-                        }
-                    )
-                    write_live_state()
-                    if consecutive >= MAX_CONSECUTIVE_LLM_ERRORS:
-                        status = "BLOCKED_LLM"
-                        reason = (
-                            f"{MAX_CONSECUTIVE_LLM_ERRORS} erreurs LLM "
-                            "consécutives (action refusée)"
+                # Mission C : macro-tour — exécution de 1..5 actions dans
+                # l'ordre, arrêt immédiat de la séquence si un invariant
+                # critique casse (action refusée, échec, intégrité invalide).
+                actions = parsed.actions_list()
+                executed_bilan: list[dict[str, Any]] = []
+                sequence_interrompue: str | None = None
+                outils_executes: list[str] = []
+                dernier_resultat: Any = None
+                for index_action, (outil, modele_args) in enumerate(actions):
+                    arguments = modele_args.model_dump(exclude_none=True)
+                    try:
+                        resultat = await self._run_tool(
+                            testbed, outil, arguments
+                        )
+                    except ActionRejectedError as exc:
+                        llm_errors += 1
+                        consecutive += 1
+                        correction_error = str(exc)
+                        sequence_interrompue = (
+                            f"action {index_action + 1}/{len(actions)} "
+                            f"({outil}) refusée: {exc}"
+                        )
+                        journal(
+                            {
+                                "event": "validation_error",
+                                "step": step,
+                                "phase": current_phase,
+                                "tool": outil,
+                                "error": str(exc)[:2000],
+                            }
+                        )
+                        findings_python.append(
+                            {
+                                "severity": "major",
+                                "title": f"Action {outil} refusée avant exécution",
+                                "detail": str(exc)[:2000],
+                                "recommendation": (
+                                    "Respecter les paliers réalistes et les "
+                                    "bornes des arguments avant de rejouer "
+                                    "l'action."
+                                ),
+                            }
                         )
                         break
-                    continue
-                except Exception as exc:  # noqa: BLE001 - constat Python
-                    findings_python.append(
+                    except Exception as exc:  # noqa: BLE001 - constat Python
+                        sequence_interrompue = (
+                            f"action {index_action + 1}/{len(actions)} "
+                            f"({outil}) échouée: {type(exc).__name__}: {exc}"
+                        )
+                        findings_python.append(
+                            {
+                                "severity": "critical",
+                                "title": f"Échec d'exécution de {outil}",
+                                "detail": f"{type(exc).__name__}: {exc}"[:2000],
+                                "recommendation": (
+                                    "Investiguer l'échec du testbed avant "
+                                    "tout nouveau run."
+                                ),
+                            }
+                        )
+                        journal(
+                            {
+                                "event": "action_error",
+                                "step": step,
+                                "phase": current_phase,
+                                "tool": outil,
+                                "error": f"{type(exc).__name__}: {exc}"[:2000],
+                            }
+                        )
+                        break
+                    correction_error = None
+                    dernier_resultat = resultat
+                    outils_executes.append(outil)
+                    resumé = self._action_summary(outil, resultat)
+                    executed_bilan.append(
+                        {"tool": outil, "summary": resumé, "index": index_action}
+                    )
+                    phase_record["actions"].append(
                         {
-                            "severity": "critical",
-                            "title": f"Échec d'exécution de {parsed.tool}",
-                            "detail": f"{type(exc).__name__}: {exc}"[:2000],
-                            "recommendation": (
-                                "Investiguer l'échec du testbed avant tout "
-                                "nouveau run."
-                            ),
+                            "tool": outil,
+                            "arguments": arguments,
+                            "source": "llm",
+                            "hypothesis": parsed.response.hypothesis,
+                            "result": resultat,
+                            "summary": resumé,
                         }
                     )
-                    journal(
-                        {
-                            "event": "action_error",
-                            "step": step,
-                            "phase": current_phase,
-                            "tool": parsed.tool,
-                            "error": f"{type(exc).__name__}: {exc}"[:2000],
-                        }
+                    dernieres_actions.append(
+                        {"tool": outil, "summary": resumé}
                     )
-                    write_live_state()
-                    continue
-                correction_error = None
+                    dernieres_actions = dernieres_actions[-3:]
+                    if outil != "get_network_state":
+                        # Invariant critique : intégrité Python après chaque
+                        # action mutatrice ; casse → arrêt immédiat de la
+                        # séquence (aucune action suivante).
+                        integrite = testbed.verify_integrity()
+                        if not integrite["ok"]:
+                            sequence_interrompue = (
+                                f"invariant critique cassé après "
+                                f"{outil} (action {index_action + 1}/"
+                                f"{len(actions)}): "
+                                + "; ".join(integrite["errors"])[:800]
+                            )
+                            findings_python.append(
+                                {
+                                    "severity": "critical",
+                                    "title": (
+                                        "Invariant d'intégrité cassé en "
+                                        "plein macro-tour"
+                                    ),
+                                    "detail": sequence_interrompue[:2000],
+                                    "recommendation": (
+                                        "Arrêt immédiat de la séquence : "
+                                        "vérifier le testbed avant de "
+                                        "poursuivre."
+                                    ),
+                                }
+                            )
+                            break
 
                 for finding in parsed.findings:
                     findings_gemma.append(
@@ -606,10 +664,6 @@ class LifecycleRunner:
                             "turn": step,
                         }
                     )
-                recent_turns.append(
-                    {"index": step, "hypothesis": parsed.response.hypothesis}
-                )
-                recent_turns = recent_turns[-cfg.context_window :]
                 journal(
                     {
                         "event": "turn",
@@ -617,18 +671,36 @@ class LifecycleRunner:
                         "phase": current_phase,
                         "duration_s": round(dernier_tour_duree, 3),
                         "hypothesis": parsed.response.hypothesis,
-                        "tool": parsed.tool,
-                        "arguments": parsed.arguments_dict(),
+                        "tool": outils_executes[0] if outils_executes else None,
+                        "actions": [
+                            bilan["tool"] for bilan in executed_bilan
+                        ],
                         "result_summary": self._action_summary(
-                            parsed.tool, result
+                            outils_executes[0] if outils_executes else "",
+                            dernier_resultat,
                         ),
                         "findings": [
                             finding.model_dump() for finding in parsed.findings
                         ],
                     }
                 )
+                journal(
+                    {
+                        "event": "macro_turn",
+                        "step": step,
+                        "phase": current_phase,
+                        "executed_count": len(executed_bilan),
+                        "planned_count": len(actions),
+                        "executed": executed_bilan,
+                        "interrompu": sequence_interrompue,
+                    }
+                )
 
-                if directive is not None and parsed.tool != directive["tool"]:
+                if (
+                    sequence_interrompue is None
+                    and directive is not None
+                    and directive["tool"] not in outils_executes
+                ):
                     # Action obligatoire non jouée par le LLM : le harnais
                     # l'exécute pour éviter tout angle mort.
                     harness_result = await self._execute_directive(
@@ -646,6 +718,13 @@ class LifecycleRunner:
                             ),
                         }
                     )
+                    dernieres_actions.append(
+                        {
+                            "tool": directive["tool"],
+                            "summary": phase_record["actions"][-1]["summary"],
+                        }
+                    )
+                    dernieres_actions = dernieres_actions[-3:]
                     journal(
                         {
                             "event": "harness_action",
@@ -655,19 +734,17 @@ class LifecycleRunner:
                             "summary": phase_record["actions"][-1]["summary"],
                         }
                     )
-                else:
-                    if directive is not None:
-                        self._mark_done(phase_state, directive)
-                    phase_record["actions"].append(
-                        {
-                            "tool": parsed.tool,
-                            "arguments": parsed.arguments_dict(),
-                            "source": "llm",
-                            "hypothesis": parsed.response.hypothesis,
-                            "result": result,
-                            "summary": self._action_summary(parsed.tool, result),
-                        }
+                elif directive is not None and directive["tool"] in (
+                    outils_executes
+                ):
+                    self._mark_done(phase_state, directive)
+                if consecutive >= MAX_CONSECUTIVE_LLM_ERRORS:
+                    status = "BLOCKED_LLM"
+                    reason = (
+                        f"{MAX_CONSECUTIVE_LLM_ERRORS} erreurs LLM "
+                        "consécutives (action refusée)"
                     )
+                    break
                 coverage = dict(testbed.coverage)
                 write_live_state()
 
@@ -1131,34 +1208,46 @@ class LifecycleRunner:
 
     # --- Compaction ------------------------------------------------------------
 
-    def _compact_state(self, testbed: LifecycleTestbed) -> dict[str, Any]:
+    def _etat_synthetique(
+        self,
+        testbed: LifecycleTestbed,
+        phase_courante: int,
+        phases_terminees: int,
+    ) -> dict[str, Any]:
+        """État JSON synthétique du réseau (prompt stateless compact)."""
         state = testbed.get_network_state()
         committee = state["committee"]
-        return {
-            "height": state["height"],
-            "tps": state["tps"],
-            "committee": {
-                "height": committee["height"],
-                "proposer_id": committee["proposer_id"],
-                "quorum": committee["quorum"],
-                "size": committee["size"],
-            },
-            "nodes": [
-                {"node_id": node["node_id"], "status": node["status"]}
-                for node in state["nodes"]
-            ],
-            "virtual_users": state["virtual_users"]["total"],
-            "latency_max_ms": state["latency"]["max_injected_ms"],
+        anomalies = {
+            "fraudes": len(state["fraud_alerts"]),
             "partition_active": state["partition"] is not None,
-            "fraud_alerts": len(state["fraud_alerts"]),
-            "storage": {
-                "active_bytes": state["storage"]["active_bytes"],
-                "archive_bytes": state["storage"]["archive_bytes"],
-            },
+            "latence_max_ms": state["latency"]["max_injected_ms"],
             "pruning_events": state["pruning"]["events"],
-            "coverage_done": sorted(
-                key for key, value in state["coverage"].items() if value
+            "erreurs_integrite": len(
+                testbed.verify_integrity().get("errors") or []
             ),
+        }
+        return {
+            "hauteur": state["height"],
+            "tps": state["tps"],
+            "quorum": committee["quorum"],
+            "taille_comite": committee["size"],
+            "proposeur": committee["proposer_id"],
+            "round": committee.get("round", 0),
+            "rounds_skipped": committee.get("rounds_skipped", 0),
+            "noeuds_actifs": [
+                node["node_id"]
+                for node in state["nodes"]
+                if node["status"] != "offline"
+            ],
+            "noeuds_offline": [
+                node["node_id"]
+                for node in state["nodes"]
+                if node["status"] == "offline"
+            ],
+            "utilisateurs": state["virtual_users"]["total"],
+            "phase_courante": phase_courante,
+            "phases_terminees": phases_terminees,
+            "anomalies": anomalies,
         }
 
     @staticmethod

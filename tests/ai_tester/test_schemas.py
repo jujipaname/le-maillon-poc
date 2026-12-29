@@ -164,6 +164,97 @@ def test_trigger_transition_rejects_unknown_type_and_extra_args():
         )
 
 
+# --- Mission C : macro-tours de 1 à 5 actions --------------------------------
+
+
+def _payload_actions(actions: list[dict], *, findings: list | None = None) -> dict:
+    return {
+        "hypothesis": "Séquence de pilotage en un seul tour.",
+        "actions": actions,
+        "findings": findings or [],
+    }
+
+
+def test_multi_action_turn_1_to_5_parses_in_order():
+    payload = _payload_actions(
+        [
+            {"tool": "get_network_state", "arguments": {}},
+            {
+                "tool": "spawn_users",
+                "arguments": {"count": 5, "profile": "normal"},
+            },
+            {
+                "tool": "mutate_network",
+                "arguments": {"action": "stop_node", "target_node": "rpi-02"},
+            },
+            {
+                "tool": "trigger_transition",
+                "arguments": {"type": "load_spike"},
+            },
+            {"tool": "get_network_state", "arguments": {}},
+        ]
+    )
+    parsed = parse_llm_response(json.dumps(payload, ensure_ascii=False))
+    actions = parsed.actions_list()
+    assert [outil for outil, _ in actions] == [
+        "get_network_state",
+        "spawn_users",
+        "mutate_network",
+        "trigger_transition",
+        "get_network_state",
+    ]
+    assert actions[1][1].count == 5
+
+
+def test_multi_action_rejects_0_and_6_actions():
+    vide = _payload_actions([])
+    with pytest.raises(DirectiveValidationError):
+        parse_llm_response(json.dumps(vide))
+
+    six = _payload_actions(
+        [{"tool": "get_network_state", "arguments": {}} for _ in range(6)]
+    )
+    with pytest.raises(DirectiveValidationError):
+        parse_llm_response(json.dumps(six))
+
+
+def test_multi_action_validates_each_action_strictly():
+    outil_inconnu = _payload_actions(
+        [{"tool": "outil_inconnu", "arguments": {}}]
+    )
+    with pytest.raises(DirectiveValidationError):
+        parse_llm_response(json.dumps(outil_inconnu))
+
+    borne_depasse = _payload_actions(
+        [
+            {"tool": "get_network_state", "arguments": {}},
+            {
+                "tool": "spawn_users",
+                "arguments": {"count": 1001, "profile": "normal"},
+            },
+        ]
+    )
+    with pytest.raises(DirectiveValidationError):
+        parse_llm_response(json.dumps(borne_depasse))
+
+    champ_interdit = _payload_actions(
+        [
+            {
+                "tool": "trigger_transition",
+                "arguments": {"type": "load_spike", "context": "x"},
+            }
+        ]
+    )
+    with pytest.raises(DirectiveValidationError):
+        parse_llm_response(json.dumps(champ_interdit))
+
+
+def test_single_action_format_still_supported_with_actions_list():
+    parsed = parse_llm_response(_raw("get_network_state", {}))
+    actions = parsed.actions_list()
+    assert [outil for outil, _ in actions] == ["get_network_state"]
+
+
 def test_llm_response_model_forbids_unknown_and_empty_hypothesis():
     with pytest.raises(Exception):
         LLMResponse(

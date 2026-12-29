@@ -67,10 +67,18 @@ class Finding(_StrictModel):
         return value
 
 
-class LLMResponse(_StrictModel):
-    hypothesis: str = Field(min_length=1, max_length=4000)
+class ActionDirective(_StrictModel):
+    """Une action d'un macro-tour (Mission C)."""
+
     tool: ToolName
     arguments: dict[str, Any]
+
+
+class LLMResponse(_StrictModel):
+    hypothesis: str = Field(min_length=1, max_length=4000)
+    tool: ToolName | None = None
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    actions: list[ActionDirective] = Field(default_factory=list)
     findings: list[Finding] = Field(max_length=20)
 
     @field_validator("hypothesis")
@@ -79,6 +87,16 @@ class LLMResponse(_StrictModel):
         if not value.strip():
             raise ValueError("hypothesis ne peut pas être vide")
         return value
+
+    @model_validator(mode="after")
+    def _verifier_actions_ou_tool(self) -> "LLMResponse":
+        if self.actions and not 1 <= len(self.actions) <= 5:
+            raise ValueError(
+                "actions doit contenir entre 1 et 5 actions par tour"
+            )
+        if not self.actions and self.tool is None:
+            raise ValueError("tool ou actions (1..5) requis")
+        return self
 
 
 class GetNetworkStateArgs(_StrictModel):
@@ -143,10 +161,13 @@ class ParsedDirective:
 
     response: LLMResponse
     args: BaseModel
+    actions: tuple[tuple[str, BaseModel], ...] = ()
 
     @property
     def tool(self) -> str:
-        return self.response.tool
+        if self.actions:
+            return self.actions[0][0]
+        return self.response.tool or ""
 
     @property
     def findings(self) -> list[Finding]:
@@ -154,6 +175,12 @@ class ParsedDirective:
 
     def arguments_dict(self) -> dict[str, Any]:
         return self.args.model_dump(exclude_none=True)
+
+    def actions_list(self) -> list[tuple[str, BaseModel]]:
+        """Actions normalisées (tool, arguments validés) dans l'ordre."""
+        if self.actions:
+            return list(self.actions)
+        return [(self.response.tool or "", self.args)]
 
 
 def _extract_first_json_object(text: str) -> str:
@@ -221,20 +248,42 @@ def parse_llm_response(raw: str | Mapping[str, Any]) -> ParsedDirective:
             f"enveloppe de directive invalide: {exc}"
         ) from exc
 
-    model = _ARGUMENT_MODELS.get(response.tool)
-    if model is None:
+    model = _ARGUMENT_MODELS.get(response.tool or "")
+    actions_validees: list[tuple[str, BaseModel]] = []
+    if response.actions:
+        for action in response.actions:
+            model_action = _ARGUMENT_MODELS.get(action.tool)
+            if model_action is None:
+                raise DirectiveValidationError(
+                    f"outil inconnu: {action.tool!r}"
+                )
+            try:
+                args_action = model_action.model_validate(action.arguments)
+            except ValidationError as exc:
+                raise DirectiveValidationError(
+                    f"arguments invalides pour {action.tool}: {exc}"
+                ) from exc
+            actions_validees.append((action.tool, args_action))
+        args_model = actions_validees[0][1]
+    elif model is not None:
+        try:
+            args_model = model.model_validate(response.arguments)
+        except ValidationError as exc:
+            raise DirectiveValidationError(
+                f"arguments invalides pour {response.tool}: {exc}"
+            ) from exc
+    else:
         raise DirectiveValidationError(f"outil inconnu: {response.tool!r}")
-    try:
-        args = model.model_validate(response.arguments)
-    except ValidationError as exc:
-        raise DirectiveValidationError(
-            f"arguments invalides pour {response.tool}: {exc}"
-        ) from exc
 
-    return ParsedDirective(response=response, args=args)
+    return ParsedDirective(
+        response=response,
+        args=args_model,
+        actions=tuple(actions_validees),
+    )
 
 
 __all__ = [
+    "ActionDirective",
     "DirectiveValidationError",
     "Finding",
     "GetNetworkStateArgs",

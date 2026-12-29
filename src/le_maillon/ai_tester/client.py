@@ -15,6 +15,7 @@ DEFAULT_MODEL = "gemma4:26b"
 DEFAULT_READ_TIMEOUT = 120.0
 DEFAULT_CONNECT_TIMEOUT = 5.0
 DEFAULT_MAX_RETRIES = 2
+DEFAULT_MAX_TOKENS = 380
 
 
 class LLMClientError(RuntimeError):
@@ -34,6 +35,8 @@ class LLMConfig:
     connect_timeout: float = DEFAULT_CONNECT_TIMEOUT
     max_retries: int = DEFAULT_MAX_RETRIES
     backoff_base: float = 0.5
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    disable_thinking: bool = True
 
     def __post_init__(self) -> None:
         if not self.base_url.strip():
@@ -46,6 +49,8 @@ class LLMConfig:
             raise ValueError("max_retries LLM doit être positif ou nul")
         if self.backoff_base < 0:
             raise ValueError("backoff_base LLM doit être positif ou nul")
+        if not 1 <= self.max_tokens <= 4096:
+            raise ValueError("max_tokens LLM doit être compris entre 1 et 4096")
 
     @classmethod
     def from_env(cls) -> "LLMConfig":
@@ -104,7 +109,12 @@ class LLMClient:
             "messages": [dict(message) for message in messages],
             "stream": False,
             "temperature": temperature,
+            # Mission C : bridage du verbe — réponse courte, thinking off si
+            # le backend local le supporte (champ ignoré sinon).
+            "max_tokens": self.config.max_tokens,
         }
+        if self.config.disable_thinking:
+            payload["reasoning_effort"] = "none"
         last_error = "échec LLM inconnu"
         attempts = self.config.max_retries + 1
         for attempt in range(attempts):
@@ -159,6 +169,7 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_CONNECT_TIMEOUT",
     "DEFAULT_MAX_RETRIES",
+    "DEFAULT_MAX_TOKENS",
     "DEFAULT_MODEL",
     "DEFAULT_READ_TIMEOUT",
     "LLMClient",

@@ -86,6 +86,9 @@ async def test_complete_posts_openai_payload_and_extracts_content():
     assert payload["model"] == "gemma4:26b"
     assert payload["messages"][0]["role"] == "system"
     assert payload["stream"] is False
+    # Mission C : briding du verbe — max_tokens borné, thinking désactivé.
+    assert payload["max_tokens"] == 380
+    assert payload["reasoning_effort"] == "none"
     assert client.timeout.read == 42.0
     assert client.timeout.connect == 5.0
     await client.aclose()

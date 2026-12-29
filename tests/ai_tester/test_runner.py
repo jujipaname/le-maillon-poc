@@ -161,9 +161,7 @@ async def test_dry_run_reaches_100_500_1000_users_with_credible_steps(
 
 
 @pytest.mark.asyncio
-async def test_rolling_context_keeps_only_last_turns_and_past_phase_summary(
-    tmp_path,
-):
+async def test_stateless_compact_prompt_replaces_rolling_history(tmp_path):
     responses = [
         json.dumps(
             {
@@ -180,7 +178,6 @@ async def test_rolling_context_keeps_only_last_turns_and_past_phase_summary(
         tmp_path,
         dry_run=False,
         max_steps=6,
-        context_window=3,
         phase_turn_limit=30,
         profile="chaos",
     )
@@ -190,22 +187,75 @@ async def test_rolling_context_keeps_only_last_turns_and_past_phase_summary(
     assert len(llm.calls) == 6
     last_messages = llm.calls[-1]
     assert len(last_messages) == 2
+    # Prompt système strictement identique d'un tour à l'autre (stateless).
     assert last_messages[0]["role"] == "system"
-    assert "red-team" in last_messages[0]["content"].lower() or "chaos" in (
-        last_messages[0]["content"].lower()
-    )
+    assert llm.calls[0][0]["content"] == last_messages[0]["content"]
+    assert "red-team" in last_messages[0]["content"].lower()
     user_prompt = last_messages[1]["content"]
-    # Les tours hors fenêtre (0, 1) sont absents ; les 3 derniers tours
-    # complétés (2, 3, 4) restent. L'hypothèse du tour courant (5) ne peut
-    # pas figurer dans le prompt : elle est produite par cet appel lui-même.
+    # État JSON synthétique + résumé des 3 dernières actions, sans historique
+    # glissant tronqué (aucune hypothèse ancienne renvoyée).
+    assert "État réseau" in user_prompt
+    assert "hauteur" in user_prompt
+    assert "rounds_skipped" in user_prompt
+    assert "anomalies" in user_prompt
+    assert "Résumé des 3 dernières actions" in user_prompt
     assert "numéro 0" not in user_prompt
     assert "numéro 1" not in user_prompt
-    assert "numéro 2" in user_prompt
-    assert "numéro 3" in user_prompt
-    assert "numéro 4" in user_prompt
-    assert "numéro 5" not in user_prompt
-    assert "Résumé compact des phases passées" in user_prompt
+    assert "numéro 2" not in user_prompt
     assert result.report_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_macro_turn_executes_actions_in_order_and_stops_on_broken_rule(
+    tmp_path,
+):
+    """Mission C : séquence 1..5 exécutée dans l'ordre, arrêt immédiat si un
+    invariant (borne réaliste) casse, bilan synthétique journalisé."""
+    llm = ScriptedLLM(
+        [
+            json.dumps(
+                _payload_actions(
+                    [
+                        {"tool": "get_network_state", "arguments": {}},
+                        {
+                            "tool": "spawn_users",
+                            "arguments": {"count": 5, "profile": "normal"},
+                        },
+                        {
+                            "tool": "spawn_users",
+                            "arguments": {"count": 1000, "profile": "burst"},
+                        },
+                        {"tool": "get_network_state", "arguments": {}},
+                    ]
+                ),
+                ensure_ascii=False,
+            )
+        ]
+    )
+    runner = LifecycleRunner(
+        _config(tmp_path, dry_run=False, max_steps=1, phase_turn_limit=20),
+        llm=llm,
+    )
+    result = await runner.run()
+    # Les deux premières actions exécutées ; la 3e (saut irréaliste) est
+    # rejetée avant exécution et la 4e n'est jamais tentée (max_steps=1 :
+    # le run s'arrête après ce macro-tour).
+    assert result.metrics["virtual_users"]["total"] == 5
+    journal = [
+        json.loads(line)
+        for line in result.journal_path.read_text("utf-8").splitlines()
+        if line.strip()
+    ]
+    bilans = [entry for entry in journal if entry["event"] == "macro_turn"]
+    assert bilans and bilans[-1]["executed_count"] == 2
+    assert bilans[-1]["interrompu"] is not None
+    assert sum(entry["event"] == "validation_error" for entry in journal) == 1
+    report = result.report_path.read_text("utf-8")
+    assert "MAX_STEPS" in report
+
+
+def _payload_actions(actions: list[dict]) -> dict:
+    return {"hypothesis": "Séquence de pilotage.", "actions": actions, "findings": []}
 
 
 @pytest.mark.asyncio

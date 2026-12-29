@@ -220,11 +220,15 @@ class MockLLM:
                 arguments = directive.get("arguments")
                 if not isinstance(arguments, dict):
                     arguments = {}
+                # Macro-tour : l'action demandée + une observation d'état
+                # (1..5 actions, démonstration du format multi-actions).
                 return json.dumps(
                     {
                         "hypothesis": _narrative_for(tool, arguments, self.profile),
-                        "tool": tool,
-                        "arguments": arguments,
+                        "actions": [
+                            {"tool": tool, "arguments": arguments},
+                            {"tool": "get_network_state", "arguments": {}},
+                        ],
                         "findings": [],
                     },
                     ensure_ascii=False,
