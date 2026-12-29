@@ -254,34 +254,39 @@ pub fn checks_for(scenario: &str, metrics: &serde_json::Value) -> Vec<CheckResul
                     rejets
                 ),
             ));
-            // Tous les nœuds finalisent la charge cible.
-            let target = metrics
-                .get("target_blocks")
-                .and_then(|v| v.as_u64());
-            let heights: Vec<Option<u64>> = metrics
+            // Tous les nœuds convergent : même state_root, conservation OK.
+            let nodes = metrics
                 .get("per_node")
                 .and_then(|v| v.as_array())
-                .map(|nodes| {
-                    nodes
-                        .iter()
-                        .map(|n| n.get("height").and_then(|h| h.as_u64()))
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
-            let ok = !heights.is_empty()
-                && heights
-                    .iter()
-                    .zip(
-                        target.map(|t| vec![t; heights.len()]).unwrap_or_default(),
-                    )
-                    .all(|(h, t)| h.is_some() && h.unwrap() >= t);
+            let roots: Vec<String> = nodes
+                .iter()
+                .filter_map(|n| {
+                    n.get("status")
+                        .and_then(|s| s.get("state_root"))
+                        .and_then(|r| r.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            let conservations: Vec<bool> = nodes
+                .iter()
+                .filter_map(|n| {
+                    n.get("status")
+                        .and_then(|s| s.get("conservation_ok"))
+                        .and_then(|v| v.as_bool())
+                })
+                .collect();
+            let converged = !roots.is_empty()
+                && roots.iter().all(|r| r == &roots[0])
+                && conservations.len() == roots.len()
+                && conservations.iter().all(|c| *c);
             checks.push(CheckResult::new(
-                "tous_les_noeuds_finalisent",
-                ok,
+                "convergence_4_noeuds",
+                converged,
                 format!(
-                    "hauteurs per_node = {:?} (cible {:?})",
-                    heights,
-                    target
+                    "state_root par nœud = {:?} ; conservation_ok par nœud = {:?}",
+                    roots, conservations
                 ),
             ));
             checks
@@ -481,6 +486,10 @@ pub struct StepExecution {
     pub duration_ms: u64,
     /// Métriques JSON décodées (si la sortie est un objet JSON valide).
     pub metrics: Option<serde_json::Value>,
+    /// Source des métriques : `stdout` ou `out-file` (energy-bft imprime
+    /// des lignes de progression avant le JSON sur stdout ; le repli sur le
+    /// fichier `--out` est journalisé honnêtement).
+    pub metrics_source: String,
     /// Vérifications appliquées.
     pub checks: Vec<CheckResult>,
     /// Erreur éventuelle (action incohérente, exit non nul, JSON invalide,
@@ -505,6 +514,7 @@ pub fn execute(
         stderr: None,
         duration_ms: 0,
         metrics: None,
+        metrics_source: "stdout".to_string(),
         checks: Vec::new(),
         error: Some(error),
     };
@@ -541,45 +551,63 @@ pub fn execute(
                 stderr,
                 duration_ms: duration(),
                 metrics: None,
+                metrics_source: "stdout".to_string(),
                 checks: Vec::new(),
                 error: Some(error),
             }
         }
         Ok(outcome) => {
-            match serde_json::from_str::<serde_json::Value>(outcome.stdout.trim()) {
-                Err(e) => StepExecution {
+            let argv_joined = argv.join(" ");
+            // Source de métriques : stdout en priorité ; repli honnête sur le
+            // fichier --out écrit par la CLI (energy-bft imprime des lignes
+            // de progression avant le JSON sur stdout).
+            let parse = |text: &str| -> Option<serde_json::Value> {
+                serde_json::from_str::<serde_json::Value>(text.trim())
+                    .ok()
+                    .filter(|v| v.is_object())
+            };
+            let (metrics, metrics_source) = match parse(&outcome.stdout) {
+                Some(metrics) => (Some(metrics), "stdout"),
+                None => {
+                    let out_path = argv
+                        .iter()
+                        .position(|a| a == "--out")
+                        .and_then(|i| argv.get(i + 1))
+                        .cloned();
+                    match out_path
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                        .and_then(|text| parse(&text))
+                    {
+                        Some(metrics) => (Some(metrics), "out-file"),
+                        None => (None, "stdout"),
+                    }
+                }
+            };
+            match metrics {
+                None => StepExecution {
                     argv: Some(argv.clone()),
                     exit_code: outcome.exit_code,
                     stdout: Some(outcome.stdout.clone()),
                     stderr: Some(outcome.stderr.clone()),
                     duration_ms: duration(),
                     metrics: None,
+                    metrics_source: metrics_source.to_string(),
                     checks: Vec::new(),
                     error: Some(BridgeError::InvalidMetrics {
-                        argv: argv.join(" "),
-                        detail: format!("stdout non JSON : {e}"),
+                        argv: argv_joined,
+                        detail: format!(
+                            "stdout non JSON (source {metrics_source}) : {}",
+                            outcome.stdout.chars().take(120).collect::<String>()
+                        ),
                     }),
                 },
-                Ok(metrics) if !metrics.is_object() => StepExecution {
-                    argv: Some(argv.clone()),
-                    exit_code: outcome.exit_code,
-                    stdout: Some(outcome.stdout.clone()),
-                    stderr: Some(outcome.stderr.clone()),
-                    duration_ms: duration(),
-                    metrics: None,
-                    checks: Vec::new(),
-                    error: Some(BridgeError::InvalidMetrics {
-                        argv: argv.join(" "),
-                        detail: format!("stdout n'est pas un objet JSON : {metrics}"),
-                    }),
-                },
-                Ok(metrics) => {
+                Some(metrics) => {
                     let checks = checks_for(spec.name, &metrics);
                     let error = checks
                         .iter()
                         .find(|c| !c.passed)
                         .map(|c| BridgeError::InvalidMetrics {
-                            argv: argv.join(" "),
+                            argv: argv_joined,
                             detail: format!("check '{}' échoué : {}", c.name, c.detail),
                         });
                     StepExecution {
@@ -589,6 +617,7 @@ pub fn execute(
                         stderr: Some(outcome.stderr),
                         duration_ms: duration(),
                         metrics: Some(metrics),
+                        metrics_source: metrics_source.to_string(),
                         checks,
                         error,
                     }

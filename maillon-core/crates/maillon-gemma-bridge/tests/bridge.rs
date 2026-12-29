@@ -528,6 +528,37 @@ fn openai_planner_valid_decision_drives_the_real_binary() {
 }
 
 #[test]
+fn metrics_can_come_from_the_out_file_when_stdout_has_progress_lines() {
+    // Cas réel energy-bft : lignes de progression sur stdout, JSON écrit
+    // dans le fichier --out ; le repli est journalisé (`metrics_source`).
+    let dir = tmpdir("out-file-fallback");
+    let stub_path = stub(
+        &dir,
+        "maillon-progress",
+        r#"out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--out" ]; then out="$a"; fi
+  prev="$a"
+done
+echo "progression simulée : étape 1/2"
+if [ -n "$out" ]; then
+  printf '%s' '{"conservation_ok": true, "reduction_permille": 833, "onchain_tx_before": 288, "onchain_tx_after": 48, "merkle_proofs_verified": 3}' > "$out"
+fi
+"#,
+    );
+    let mut options = options_for(&dir, stub_path);
+    options.work_dir = dir.join("work");
+    let mut bridge = Bridge::new_mock(options).expect("pont");
+    let report = bridge.run_scenarios(&["load-ramp"]);
+    assert_eq!(report.status, "ok", "rapport : {}", report.to_json());
+    let step = &report.steps[0];
+    assert_eq!(step.metrics_source.as_deref(), Some("out-file"));
+    assert!(step.metrics.is_some(), "métriques du fichier --out");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn report_file_is_valid_json_with_the_expected_shape() {
     let dir = tmpdir("report-shape");
     let stub_path = stub_emitting(&dir, "load-ramp");
@@ -564,6 +595,7 @@ fn report_file_is_valid_json_with_the_expected_shape() {
         "stdout_preview",
         "duration_ms",
         "metrics",
+        "metrics_source",
         "checks",
         "error_kind",
     ] {

@@ -43,6 +43,8 @@ pub struct StepRecord {
     pub duration_ms: u64,
     /// Métriques JSON (seulement si décodables et validées).
     pub metrics: Option<serde_json::Value>,
+    /// Source des métriques (`stdout` ou `out-file`).
+    pub metrics_source: Option<String>,
     /// Vérifications appliquées.
     pub checks: Vec<CheckRecord>,
     /// Message d'erreur, le cas échéant.
@@ -108,6 +110,8 @@ pub struct StepOutcome {
     pub duration_ms: u64,
     /// Métriques validées.
     pub metrics: Option<serde_json::Value>,
+    /// Source des métriques (`stdout` / `out-file`).
+    pub metrics_source: Option<String>,
     /// Checks.
     pub checks: Vec<CheckRecord>,
     /// Erreur éventuelle.
@@ -139,6 +143,7 @@ impl StepOutcome {
             stderr_preview: self.stderr.as_deref().map(truncate),
             duration_ms: self.duration_ms,
             metrics: self.metrics,
+            metrics_source: self.metrics_source,
             checks: self
                 .checks
                 .into_iter()
@@ -235,6 +240,7 @@ mod tests {
             stderr: None,
             duration_ms: 5,
             metrics: None,
+            metrics_source: None,
             checks: Vec::new(),
             error: Some(BridgeError::NonZeroExit {
                 argv: "maillon x".to_string(),

@@ -40,9 +40,10 @@ impl MockPlanner {
             "bft-node-failover" => vec![
                 Action::run(
                     "energy-bft",
-                    &["--nodes", "4", "--target-blocks", &bft_target_blocks.to_string()],
-                    "panne/reprise nœud BFT : 4 vrais nœuds Malachite, coupure 3/4, gel \
-                     2/4, reprise ValueSync ; vérifier phases et finalisation par tous",
+                    &["--target-blocks", &bft_target_blocks.to_string()],
+                    "panne/reprise nœud BFT : 4 vrais nœuds Malachite (le pont fixe \
+                     --nodes 4), coupure 3/4, gel 2/4, reprise ValueSync ; vérifier \
+                     phases et finalisation par tous",
                 ),
                 Action::finish("scénario BFT terminé"),
             ],

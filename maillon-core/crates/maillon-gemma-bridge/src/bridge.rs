@@ -220,6 +220,7 @@ impl Bridge {
                 stderr: execution.stderr,
                 duration_ms: execution.duration_ms,
                 metrics: execution.metrics,
+                metrics_source: Some(execution.metrics_source),
                 checks: execution
                     .checks
                     .into_iter()
