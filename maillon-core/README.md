@@ -105,7 +105,7 @@ cargo run --release -q -p maillon-cli -- energy-compare
 
 ```sh
 cd maillon-core
-cargo test --release --workspace          # 86 tests verts (1 test E2E ignoré)
+cargo test --release --workspace          # 93 tests verts (1 test E2E ignoré)
 cargo test --release -p maillon-bft --test e2e_network -- --ignored --nocapture
                                           # E2E réseau réel 4 nœuds (~1 min)
 ```
@@ -114,6 +114,65 @@ L'E2E réseau réel est marqué `#[ignore]` (trop lourd pour le test par
 défaut) ; il utilise exactement le même code d'orchestration que la CLI
 `energy-bft` et a été exécuté réellement (voir
 `metrics/energy-bft-run-*.txt`).
+
+## Vérification formelle
+
+Deux niveaux complémentaires, avec des périmètres **honnêtes** :
+
+**Kani 0.69 / CBMC 6.11 — preuve symbolique sur les helpers purs de
+production.** CBMC ne peut pas raisonner sur un `BTreeMap`, un `String` ou
+un hachage BLAKE3 symboliques ; les harnais lourds historiques sur
+`State`/`EnergyBatch` (signature ML-DSA de 3309 octets) ne terminaient pas
+(> 1 h, > 6 Go de RAM) et ont été **supprimés**. Kani prouve aujourd'hui,
+sur des entrées `u64`/`bool` entièrement symboliques, les helpers réellement
+utilisés par les méthodes de production :
+
+- `maillon-state` : `checked_credit` (jamais de panic, `Ok` ssi
+  `current + wh` tient dans `u64`, résultat exact, sinon `Err(Overflow)`),
+  `checked_debit` (`Ok` ssi `wh <= current`, jamais de solde négatif, erreur
+  exacte), `record_reading_arithmetic` (jamais de panic/overflow ;
+  conservation `new_in == new_out + new_stored` et exactitude lorsque
+  l'invariant d'entrée tient ; erreurs caractérisées) et `dedup_gate`
+  (table de décision exacte : Ignored / Conflicting /
+  SequenceNotIncreasing / Apply) ;
+- `maillon-energy` : `checked_totals_step` (utilisé par
+  `recompute_totals`, `check_structure` et `Gateway::seal_batch` ; `Ok` ssi
+  les deux additions tiennent, résultats exacts, sinon `Err(Overflow)`).
+
+Chaque harnais est vérifié individuellement (< 11 s, mémoire très faible —
+voir les sorties `VERIFICATION: SUCCESSFUL` capturées dans
+[`KANI_RESULTS.md`](KANI_RESULTS.md)) :
+
+```sh
+cd maillon-core
+cargo kani -p maillon-state --harness checked_credit_exact_or_overflow_never_panics
+cargo kani -p maillon-state --harness checked_debit_exact_or_insufficient_never_panics
+cargo kani -p maillon-state --harness record_reading_arithmetic_exact_and_conserves_never_panics
+cargo kani -p maillon-state --harness dedup_gate_exact_decision_table
+cargo kani -p maillon-energy --harness checked_totals_step_exact_or_overflow_never_panics
+```
+
+**Proptest — état concret et atomicité.** Ce que Kani ne couvre pas
+(collections, chaînes, digests réels) est vérifié par propriétés aléatoires
+(64 cas, seed fixe, exécutés par `cargo test --release --workspace`) :
+
+- `crates/maillon-state/tests/proptests_state.rs` : conservation
+  `wh_in_total == wh_out_total + stored_wh` après chaque opération, jamais
+  de panic/overflow, idempotence des réémissions (aucune mutation, pas de
+  double crédit), rejets strictement atomiques (doublon conflictuel,
+  séquence non croissante, conservation, débordement — l'encodage canonique
+  de l'état avant/après est identique), cohérence de `dedup_gate` avec les
+  décisions réelles ;
+- `crates/maillon-energy/tests/proptests_energy.rs` : **atomicité de
+  `apply_verified`/`apply_deltas_atomically`** — un lot refusé (doublon
+  conflictuel au milieu du lot, structure invalide) laisse l'état
+  strictement inchangé, y compris quand un delta a déjà réussi avant
+  l'échec (cas qui produisait une mutation partielle avant le correctif) ;
+  conservation, idempotence de rejeu complet, totaux vérifiés des lots.
+
+En résumé : Kani prouve l'**arithmétique vérifiée et les décisions de porte**
+sur toutes les entrées symboliques ; proptest couvre l'**état concret**
+(`BTreeMap`, `String`, digests BLAKE3) et l'**atomicité** de bout en bout.
 
 ## Bon à savoir
 

@@ -54,6 +54,24 @@ pub fn energy_leaf(reading: &MeterReading) -> Hash32 {
     hash_domain(ENERGY_LEAF_DOMAIN, &reading_canonical(reading))
 }
 
+/// Pas d'agrégation vérifiée des totaux d'un lot — helper pur extrait du
+/// code de production (utilisé par `EnergyBatch::recompute_totals`,
+/// `EnergyBatch::check_structure` et `Gateway::seal_batch`) pour être prouvé
+/// par Kani sur des entrées symboliques `u64` :
+///
+/// `Ok((acc_in + wh_in, acc_out + wh_out))` ssi **les deux** additions
+/// tiennent dans `u64`, sinon `Err(EnergyError::Overflow)`.
+pub fn checked_totals_step(
+    acc_in: u64,
+    acc_out: u64,
+    wh_in: u64,
+    wh_out: u64,
+) -> Result<(u64, u64), EnergyError> {
+    let acc_in = acc_in.checked_add(wh_in).ok_or(EnergyError::Overflow)?;
+    let acc_out = acc_out.checked_add(wh_out).ok_or(EnergyError::Overflow)?;
+    Ok((acc_in, acc_out))
+}
+
 fn reading_canonical(reading: &MeterReading) -> Vec<u8> {
     maillon_crypto::canonical_encode(reading).expect("encodage canonique infaillible")
 }
@@ -99,10 +117,17 @@ impl EnergyBatch {
         self.signature = key.sign(BATCH_DOMAIN, &bytes);
     }
 
-    /// Recalcule les totaux du lot à partir des deltas.
-    pub fn recompute_totals(&mut self) {
-        self.wh_in_total = self.deltas.iter().map(|d| d.wh_in).sum();
-        self.wh_out_total = self.deltas.iter().map(|d| d.wh_out).sum();
+    /// Recalcule les totaux du lot à partir des deltas (arithmétique vérifiée :
+    /// `Err(EnergyError::Overflow)` si la somme des deltas dépasse `u64::MAX`,
+    /// auquel cas les totaux du lot ne sont pas modifiés).
+    pub fn recompute_totals(&mut self) -> Result<(), EnergyError> {
+        let mut totals = (0u64, 0u64);
+        for d in &self.deltas {
+            totals = checked_totals_step(totals.0, totals.1, d.wh_in, d.wh_out)?;
+        }
+        self.wh_in_total = totals.0;
+        self.wh_out_total = totals.1;
+        Ok(())
     }
 
     /// Octets canoniques signés (vue sans signature).
@@ -137,12 +162,16 @@ impl EnergyBatch {
                 "deltas non triés par (meter_id, meter_seq)".into(),
             ));
         }
-        let wh_in: u64 = self.deltas.iter().map(|d| d.wh_in).sum();
-        let wh_out: u64 = self.deltas.iter().map(|d| d.wh_out).sum();
-        if wh_in != self.wh_in_total || wh_out != self.wh_out_total {
+        // Totaux vérifiés : un débordement u64 des deltas rend la structure
+        // invalide (les totaux déclarés ne pourraient pas correspondre).
+        let mut totals = (0u64, 0u64);
+        for d in &self.deltas {
+            totals = checked_totals_step(totals.0, totals.1, d.wh_in, d.wh_out)?;
+        }
+        if totals.0 != self.wh_in_total || totals.1 != self.wh_out_total {
             return Err(EnergyError::InvalidBatch(format!(
-                "totaux incohérents : deltas ({wh_in}, {wh_out}) != lot ({}, {})",
-                self.wh_in_total, self.wh_out_total
+                "totaux incohérents : deltas ({}, {}) != lot ({}, {})",
+                totals.0, totals.1, self.wh_in_total, self.wh_out_total
             )));
         }
         Ok(())

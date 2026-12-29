@@ -376,7 +376,7 @@ fn duplicate_batch_reemission_is_idempotent() {
     // Lot conflictuel : même (meter, seq), contenu différent => rejet.
     let mut conflicting = sealed.batch.clone();
     conflicting.deltas[0].wh_in += 1;
-    conflicting.recompute_totals();
+    conflicting.recompute_totals().expect("totaux vérifiés");
     conflicting.re_sign(&gateway_key(0));
     assert!(matches!(
         applier.apply_canonical(&mut state, &Payload::new(canonical_encode(&conflicting).expect("enc"))),

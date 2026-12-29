@@ -25,14 +25,21 @@ mod journal;
 mod state;
 mod types;
 
+#[cfg(kani)]
+mod proofs;
+
 pub use block::{Block, BLOCK_HEADER_DOMAIN, BLOCK_HASH_DOMAIN};
 pub use journal::{
     open_and_verify, write_snapshot, Journal, JournalRecord, Payload, PayloadApplier,
     JOURNAL_DIR_NAME, SNAPSHOT_FILE_NAME,
 };
-pub use state::State;
+pub use state::{
+    checked_credit, checked_debit, dedup_gate, record_reading_arithmetic, GateDecision, Insufficient,
+    State,
+};
 pub use types::{
     AccountId, Amount, BlockHash, Height, MeterId, RecordOutcome, StateRoot, Timestamp, Wh,
+    meter_account,
 };
 
 use maillon_crypto::CryptoError;

@@ -12,7 +12,7 @@ use maillon_crypto::{Hash32, SecretKey};
 use maillon_state::MeterId;
 use serde::{Deserialize, Serialize};
 
-use crate::batch::{energy_leaf, EnergyBatch, SealedBatch};
+use crate::batch::{checked_totals_step, energy_leaf, EnergyBatch, SealedBatch};
 use crate::reading::{delta_digest, MeterReading};
 use crate::EnergyError;
 
@@ -116,12 +116,23 @@ impl Gateway {
     /// Scelle le lot du pas `step` : deltas triés, racine Merkle des relevés
     /// signés, totaux, signature de la passerelle.
     ///
-    /// Renvoie `None` si aucun relevé n'est en attente (une seule transaction
-    /// batchée par passerelle et par pas).
+    /// Renvoie `None` si aucun relevé n'est en attente, **ou** si les totaux
+    /// du lot déborderaient `u64::MAX` (arithmétique vérifiée) : dans ce cas
+    /// les relevés restent en attente (aucune perte, aucun panic).
     pub fn seal_batch(&mut self, step: u64) -> Option<SealedBatch> {
         if self.pending.is_empty() {
             return None;
         }
+
+        // Totaux vérifiés d'abord (helper pur `checked_totals_step`) : en cas
+        // de débordement, on sort avant de consommer `pending` (les relevés
+        // restent en attente).
+        let mut totals = (0u64, 0u64);
+        for reading in &self.pending {
+            totals = checked_totals_step(totals.0, totals.1, reading.wh_in, reading.wh_out).ok()?;
+        }
+        let (wh_in_total, wh_out_total) = totals;
+
         let readings = std::mem::take(&mut self.pending);
 
         // Tri canonique par (meter_id, meter_seq).
@@ -134,8 +145,6 @@ impl Gateway {
         let tree = maillon_crypto::MerkleTree::from_leaves(leaves.clone());
 
         let deltas: Vec<crate::reading::MeterDelta> = sorted.iter().map(|r| r.delta()).collect();
-        let wh_in_total = deltas.iter().map(|d| d.wh_in).sum();
-        let wh_out_total = deltas.iter().map(|d| d.wh_out).sum();
 
         let batch = EnergyBatch::sign(
             &self.id,

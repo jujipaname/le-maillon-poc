@@ -35,6 +35,7 @@ rust-version = "1.80"
 # Primitives
 ml-dsa = "0.1.3"
 blake3 = "1"
+proptest = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde = { version = "1.0", default-features = false, features = ["derive", "std"] }
 thiserror = { version = "2.0", default-features = false }
@@ -75,7 +76,7 @@ maillon-isolated = { path = "crates/maillon-isolated" }
 maillon-bft = { path = "crates/maillon-bft" }
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn" }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [profile.dev]
 opt-level = 1
