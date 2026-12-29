@@ -1,0 +1,23 @@
+# maillon-state : noyau d'état déterministe (comptes, blocs, journal, snapshot).
+# Dépend uniquement de maillon-crypto (plan §1). Aucun flottant, arithmétique
+# vérifiée. Ne dépend ni de maillon-energy ni de Malachite : le futur adaptateur
+# BFT applique des payloads déjà finalisés via le trait `PayloadApplier`.
+[package]
+name = "maillon-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Noyau d'état déterministe P1 : State, Block, journal haché append-only, snapshot atomique, reprise à froid"
+
+[dependencies]
+maillon-crypto.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

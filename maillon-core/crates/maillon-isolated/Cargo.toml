@@ -1,0 +1,23 @@
+# maillon-isolated : mode Site Isolé — un processus, registre de blocs chaînés
+# signés ML-DSA-65 + BLAKE3, aucun BFT. Réutilise strictement le même
+# maillon-energy / maillon-state que le futur mode BFT (plan §4).
+[package]
+name = "maillon-isolated"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Mode Site Isolé P1 : IsolatedNode, scénario energy_microgrid 12 compteurs / 2 passerelles / 24 pas, coupure + resynchronisation"
+
+[dependencies]
+maillon-crypto.workspace = true
+maillon-state.workspace = true
+maillon-energy.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

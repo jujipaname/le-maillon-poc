@@ -1,0 +1,28 @@
+# maillon-cli : commandes de reproduction P1 (`energy-isolated`, `verify-state`)
+# avec sortie JSON synthétique des métriques. Tout sauf le BFT (vague B).
+[package]
+name = "maillon-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "CLI P1 : energy-isolated (métriques JSON), verify-state"
+
+[[bin]]
+name = "maillon"
+path = "src/main.rs"
+
+[dependencies]
+maillon-crypto.workspace = true
+maillon-state.workspace = true
+maillon-energy.workspace = true
+maillon-isolated.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

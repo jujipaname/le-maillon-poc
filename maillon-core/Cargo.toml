@@ -1,0 +1,57 @@
+# Workspace `maillon-core` — P1 Phase 1 (vague A) : noyau d'état déterministe,
+# module énergie, mode Site Isolé et CLI. Voir docs/PLAN_P1_CORE_ENERGY.md.
+#
+# Règles de dépendance (plan §1) :
+#   maillon-crypto   -> aucune dépendance projet
+#   maillon-state    -> maillon-crypto
+#   maillon-energy   -> maillon-crypto + maillon-state
+#   maillon-isolated -> maillon-energy (+ state + crypto)
+#   maillon-cli      -> tout sauf le BFT (vague B : maillon-bft)
+# Aucun flottant dans crypto/state/energy (u64/i64, checked_*), encodage
+# canonique binaire (postcard) + BLAKE3.
+[workspace]
+resolver = "2"
+members = [
+    "crates/maillon-crypto",
+    "crates/maillon-state",
+    "crates/maillon-energy",
+    "crates/maillon-isolated",
+    "crates/maillon-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+rust-version = "1.80"
+
+[workspace.dependencies]
+# Primitives
+ml-dsa = "0.1.3"
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { version = "1.0", default-features = false, features = ["derive", "std"] }
+thiserror = { version = "2.0", default-features = false }
+hex = { version = "0.4.3", features = ["serde"] }
+
+# Couches hautes
+serde_json = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+
+# Dépendances de projet (chemin)
+maillon-crypto = { path = "crates/maillon-crypto" }
+maillon-state = { path = "crates/maillon-state" }
+maillon-energy = { path = "crates/maillon-energy" }
+maillon-isolated = { path = "crates/maillon-isolated" }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
+strip = "debuginfo"
