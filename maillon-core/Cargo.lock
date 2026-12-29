@@ -350,6 +350,7 @@ dependencies = [
  "maillon-energy",
  "maillon-state",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
