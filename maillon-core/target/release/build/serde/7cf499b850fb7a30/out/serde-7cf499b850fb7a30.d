@@ -1,0 +1,14 @@
+/home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/7cf499b850fb7a30/out/serde-7cf499b850fb7a30.d: /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs /home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/dcb29e7ba17577f8/out/private.rs
+
+/home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/7cf499b850fb7a30/out/libserde-7cf499b850fb7a30.rlib: /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs /home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/dcb29e7ba17577f8/out/private.rs
+
+/home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/7cf499b850fb7a30/out/libserde-7cf499b850fb7a30.rmeta: /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs /home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs /home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/dcb29e7ba17577f8/out/private.rs
+
+/home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/lib.rs:
+/home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/integer128.rs:
+/home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/mod.rs:
+/home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/de.rs:
+/home/jujicarro/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230/src/private/ser.rs:
+/home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/dcb29e7ba17577f8/out/private.rs:
+
+# env-dep:OUT_DIR=/home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/build/serde/dcb29e7ba17577f8/out
