@@ -10,6 +10,9 @@
 //! - `maillon validator-rotation [--out FILE]` : rotation réelle `V7 → V8`
 //!   par epoch (chantier 3, multisig + porte d'admission d'epoch), JSON
 //!   métriques vérifié par le pont `maillon-gemma-bridge` ;
+//! - `maillon currency-demo [--out FILE]` : scénario `currency_ong` de
+//!   clôture P1 (monnaie locale mode test, sans euros réels), JSON
+//!   métriques déterministe (métriques versionnées : metrics/currency-ong.json).
 //! - `maillon serve-dashboard [--bind ADDR] [--port PORT] [--web-dir DIR]
 //!   [--metrics-dir DIR] [--data-dir DIR] [--gemma-report-dir DIR]
 //!   [--gemma-report FILE]` : serveur web P1 Énergie autonome
@@ -94,6 +97,16 @@ enum Commands {
     /// admission de `V_new` par la porte d'epoch `maillon-bft`. JSON
     /// métriques vérifié par le pont `maillon-gemma-bridge`.
     ValidatorRotation {
+        /// Écrit les métriques JSON dans ce fichier.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Scénario `currency_ong` (clôture P1) : socle monnaie locale **mode
+    /// test, sans euros réels** — 8 comptes, 5 émissions de 20 MDS avec
+    /// carence 30 jours, 5 paiements locaux avant déblocage, 1 reconversion
+    /// refusée (carence) puis 1 acceptée à 3 % (vecteur P0 : fee 375 000,
+    /// net 12 125 000). JSON métriques déterministe.
+    CurrencyDemo {
         /// Écrit les métriques JSON dans ce fichier.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -200,6 +213,18 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::ValidatorRotation { out } => {
             let metrics = maillon_cli::rotation::run_validator_rotation()?;
+            let json = serde_json::to_string_pretty(&metrics)?;
+            println!("{json}");
+            if let Some(path) = out {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, &json)?;
+            }
+            Ok(())
+        }
+        Commands::CurrencyDemo { out } => {
+            let metrics = maillon_currency::run_currency_ong();
             let json = serde_json::to_string_pretty(&metrics)?;
             println!("{json}");
             if let Some(path) = out {

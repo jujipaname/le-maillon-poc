@@ -22,6 +22,9 @@ maillon-state.workspace = true
 maillon-energy.workspace = true
 maillon-isolated.workspace = true
 maillon-bft.workspace = true
+# Socle monnaie locale P1 (scénario `currency_ong`, sous-commande
+# `currency-demo`, métriques JSON déterministes).
+maillon-currency.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true

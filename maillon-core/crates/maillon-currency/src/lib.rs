@@ -21,6 +21,7 @@
 
 mod helpers;
 mod ledger;
+mod scenario;
 mod types;
 mod tx;
 
@@ -35,6 +36,7 @@ pub use ledger::{
     LEDGER_ROOT_DOMAIN,
 };
 pub use types::{Role, Tranche, TrancheId, TxId, Units, UNITS_PER_MDS};
+pub use scenario::{run_currency_ong, CurrencyMetrics};
 pub use tx::{tx_id_of, CurrencyTx, CurrencyTxKind, TxBody, TX_DOMAIN, TX_ID_DOMAIN};
 
 use thiserror::Error;

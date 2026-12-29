@@ -1,0 +1,16 @@
+{
+  "scenario": "currency_ong",
+  "mode": "test_sans_euros",
+  "accounts": 8,
+  "mints": 5,
+  "transfers": 5,
+  "reconversions_refused_locked": 1,
+  "reconversions_accepted": 1,
+  "minted_total": 100000000,
+  "burned_total": 12500000,
+  "fees_total": 375000,
+  "simulated_exit_total": 12125000,
+  "balances_total": 87500000,
+  "conservation_ok": true,
+  "ledger_root": "0ff58ba94240783fe4eca9b2ea4976d6541bef85db21d11f15f609166dcf5dc2"
+}

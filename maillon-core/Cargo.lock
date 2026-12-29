@@ -2962,6 +2962,7 @@ dependencies = [
  "informalsystems-malachitebft-test",
  "maillon-bft",
  "maillon-crypto",
+ "maillon-currency",
  "maillon-energy",
  "maillon-isolated",
  "maillon-state",
