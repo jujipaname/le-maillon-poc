@@ -16,16 +16,25 @@
 
 use std::collections::BTreeMap;
 
-use maillon_crypto::{hash32, Hash32};
+use maillon_crypto::{hash32, Hash32, PublicKey};
 use serde::{Deserialize, Serialize};
 
 use crate::block::Block;
+use crate::governance::{
+    quorum_threshold_for, rotation_content_bytes, rotation_gate, RotationDecision,
+    RotationRecord, RotationTx, Validator, ValidatorId,
+};
 use crate::journal::PayloadApplier;
 use crate::types::{meter_account, AccountId, Height, MeterId, StateRoot, Wh};
 use crate::StateError;
 
 /// Contenu engagé par `state_root` (ordre de sérialisation fixe, `BTreeMap`
 /// triés) — la hauteur et le hash parent n'en font pas partie.
+///
+/// Gouvernance (Chantier 1) : `epoch` (genesis = 0), l'ensemble des
+/// validateurs actifs (identifiant stable + clé publique ML-DSA-65) et
+/// l'historique minimal des rotations font partie du contenu engagé : toute
+/// rotation change `state_root` de manière déterministe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StateContent {
     accounts: BTreeMap<AccountId, Wh>,
@@ -34,6 +43,12 @@ struct StateContent {
     wh_in_total: u64,
     wh_out_total: u64,
     stored_wh: u64,
+    /// Epoch de gouvernance (genesis = 0).
+    epoch: u64,
+    /// Validateurs actifs à l'epoch courante.
+    validators: BTreeMap<ValidatorId, PublicKey>,
+    /// Historique minimal des rotations, indexé par l'epoch atteinte.
+    rotations: BTreeMap<u64, RotationRecord>,
 }
 
 /// État déterministe du noyau P1, prêt à être piloté par le mode Site Isolé
@@ -158,7 +173,8 @@ pub fn record_reading_arithmetic(
 }
 
 impl State {
-    /// État initial (hauteur 0, hash parent nul, contenu vide).
+    /// État initial (hauteur 0, hash parent nul, contenu vide : epoch 0,
+    /// aucun validateur, aucune rotation).
     pub fn genesis() -> State {
         State {
             height: 0,
@@ -170,8 +186,29 @@ impl State {
                 wh_in_total: 0,
                 wh_out_total: 0,
                 stored_wh: 0,
+                epoch: 0,
+                validators: BTreeMap::new(),
+                rotations: BTreeMap::new(),
             },
         }
+    }
+
+    /// État initial avec validateurs (epoch 0) : les validateurs actifs
+    /// font partie du contenu engagé par `state_root`.
+    ///
+    /// Sans casser [`State::genesis`] : `genesis_with_validators(vec![])`
+    /// produit exactement le même état (et la même racine). Rejette les
+    /// identifiants dupliqués (les clés publiques sont validées par leur
+    /// type [`maillon_crypto::PublicKey`]).
+    pub fn genesis_with_validators(validators: Vec<Validator>) -> Result<State, StateError> {
+        let mut state = State::genesis();
+        for v in validators {
+            if state.content.validators.contains_key(&v.id) {
+                return Err(StateError::DuplicateValidatorId(v.id.0));
+            }
+            state.content.validators.insert(v.id, v.public_key);
+        }
+        Ok(state)
     }
 
     /// Hauteur du dernier bloc appliqué.
@@ -187,6 +224,194 @@ impl State {
     /// Solde Wh d'un compte (0 si compte inconnu).
     pub fn balance(&self, account: &AccountId) -> Wh {
         self.content.accounts.get(account).copied().unwrap_or(Wh(0))
+    }
+
+    /// Itère les comptes et leurs soldes Wh.
+    pub fn accounts(&self) -> impl Iterator<Item = (&AccountId, &Wh)> {
+        self.content.accounts.iter()
+    }
+
+    // ------------------------------------------------------------------
+    // Gouvernance (Chantier 1) : epoch, validateurs, rotation multisig.
+    // ------------------------------------------------------------------
+
+    /// Epoch de gouvernance courante (genesis = 0).
+    pub fn epoch(&self) -> u64 {
+        self.content.epoch
+    }
+
+    /// Validateurs actifs à l'epoch courante (identifiant -> clé publique).
+    pub fn validators(&self) -> &BTreeMap<ValidatorId, PublicKey> {
+        &self.content.validators
+    }
+
+    /// Nombre de validateurs actifs.
+    pub fn validator_count(&self) -> usize {
+        self.content.validators.len()
+    }
+
+    /// `true` si l'identifiant est un validateur actif.
+    pub fn is_validator(&self, id: &ValidatorId) -> bool {
+        self.content.validators.contains_key(id)
+    }
+
+    /// Clé publique ML-DSA-65 d'un validateur actif, le cas échéant.
+    pub fn validator(&self, id: &ValidatorId) -> Option<&PublicKey> {
+        self.content.validators.get(id)
+    }
+
+    /// Seuil multisig courant : `floor(2n/3)+1` sur l'ensemble actif
+    /// ([`quorum_threshold_for`]) — recalculé, jamais stocké.
+    pub fn quorum_threshold(&self) -> u64 {
+        quorum_threshold_for(self.content.validators.len())
+    }
+
+    /// Historique des rotations (epoch atteinte -> retrait/ajout).
+    pub fn rotations(&self) -> &BTreeMap<u64, RotationRecord> {
+        &self.content.rotations
+    }
+
+    /// Enregistrement de rotation de l'epoch donnée, le cas échéant.
+    pub fn rotation_at_epoch(&self, epoch: u64) -> Option<&RotationRecord> {
+        self.content.rotations.get(&epoch)
+    }
+
+    /// Ensemble actif à une epoch passée : reconstitué en annulant, à
+    /// rebours, les rotations postérieures à `epoch` (historique minimal
+    /// stocké dans l'état). `None` si l'epoch est inconnue ou si l'historique
+    /// est incomplet.
+    pub fn validator_set_at_epoch(&self, epoch: u64) -> Option<BTreeMap<ValidatorId, PublicKey>> {
+        if epoch > self.content.epoch {
+            return None;
+        }
+        let mut set = self.content.validators.clone();
+        let mut e = self.content.epoch;
+        while e > epoch {
+            let record = self.content.rotations.get(&e)?;
+            if let Some(added) = &record.added {
+                set.remove(&added.id);
+            }
+            if let Some(removed) = &record.removed {
+                set.insert(removed.id.clone(), removed.public_key.clone());
+            }
+            e -= 1;
+        }
+        Some(set)
+    }
+
+    /// Applique une transaction de rotation multisig `V_old → V_new`
+    /// (`epoch + 1`), de manière **atomique** : tout rejet laisse l'état
+    /// strictement inchangé.
+    ///
+    /// Ordre de production (ordre exact des rejets, porte pure
+    /// [`rotation_gate`] prouvée par Kani) :
+    ///
+    /// 1. **signatures** : chaque signataire doit être un validateur actif
+    ///    et sa signature ML-DSA-65 valide sur l'encodage canonique du
+    ///    contenu (domaine [`ROTATION_DOMAIN`]) — un signataire inconnu ou
+    ///    une signature invalide arrête tout ;
+    /// 2. **porte** : epoch cible == courante + 1 (débordement exclu), la
+    ///    transaction modifie l'ensemble, retrait connu, ajout libre, seuil
+    ///    multisig `floor(2n/3)+1` atteint ;
+    /// 3. **engagement** (sur un clone, rollback libre) : retrait, ajout,
+    ///    `epoch += 1`, enregistrement de l'historique. Les soldes, séquences,
+    ///    totaux Wh et le stock ne sont JAMAIS touchés.
+    ///
+    /// Le rejeu d'une transaction déjà appliquée est rejeté : son epoch cible
+    /// n'est plus « courante + 1 ».
+    pub fn apply_rotation(&mut self, tx: &RotationTx) -> Result<(), StateError> {
+        // 1. Signatures multisig (valide + signataire actif).
+        let content_bytes = rotation_content_bytes(&tx.content)?;
+        let mut valid_signatures: u64 = 0;
+        for (signer, signature) in &tx.signatures {
+            let Some(public_key) = self.content.validators.get(signer) else {
+                return Err(StateError::RotationUnknownSigner(signer.0.clone()));
+            };
+            if !PublicKey::verify(crate::governance::ROTATION_DOMAIN, &content_bytes, public_key, signature) {
+                return Err(StateError::RotationBadSignature(signer.0.clone()));
+            }
+            valid_signatures += 1;
+        }
+
+        // 2. Porte de rotation (ordre exact des rejets).
+        let expected_epoch = self.content.epoch.checked_add(1).ok_or(StateError::Overflow)?;
+        let target_is_next = tx.content.target_epoch == expected_epoch;
+        let changes_something =
+            tx.content.remove_validator.is_some() || tx.content.add_validator.is_some();
+        let removal_known = match &tx.content.remove_validator {
+            None => true,
+            Some(id) => self.content.validators.contains_key(id),
+        };
+        let addition_free = match &tx.content.add_validator {
+            None => true,
+            Some(v) => !self.content.validators.contains_key(&v.id),
+        };
+        let threshold = self.quorum_threshold();
+        match rotation_gate(
+            target_is_next,
+            changes_something,
+            removal_known,
+            addition_free,
+            valid_signatures,
+            threshold,
+        ) {
+            RotationDecision::Apply => {}
+            RotationDecision::BadTargetEpoch => {
+                return Err(StateError::RotationTargetEpoch {
+                    expected: expected_epoch,
+                    got: tx.content.target_epoch,
+                })
+            }
+            RotationDecision::NoChange => return Err(StateError::RotationNoChange),
+            RotationDecision::UnknownRemoval => {
+                let id = tx
+                    .content
+                    .remove_validator
+                    .as_ref()
+                    .map(|i| i.0.clone())
+                    .unwrap_or_default();
+                return Err(StateError::RotationUnknownRemoval(id));
+            }
+            RotationDecision::DuplicateAddition => {
+                let id = tx
+                    .content
+                    .add_validator
+                    .as_ref()
+                    .map(|v| v.id.0.clone())
+                    .unwrap_or_default();
+                return Err(StateError::RotationDuplicateAddition(id));
+            }
+            RotationDecision::InsufficientSignatures => {
+                return Err(StateError::RotationInsufficientSignatures {
+                    got: valid_signatures,
+                    required: threshold,
+                })
+            }
+        }
+
+        // 3. Engagement sur un clone (aucune mutation partielle possible).
+        let mut staged = self.clone();
+        if let Some(id) = &tx.content.remove_validator {
+            staged.content.validators.remove(id);
+        }
+        if let Some(v) = &tx.content.add_validator {
+            staged.content.validators.insert(v.id.clone(), v.public_key.clone());
+        }
+        staged.content.epoch = expected_epoch;
+        staged.content.rotations.insert(
+            expected_epoch,
+            RotationRecord {
+                removed: tx.content.remove_validator.as_ref().map(|id| Validator {
+                    id: id.clone(),
+                    public_key: self.content.validators.get(id).cloned().expect(
+                        "validateur retiré actif à l'epoch courante (vérifié par la porte)",
+                    ),
+                }),
+                added: tx.content.add_validator.clone(),
+            },
+        );
+        *self = staged;
+        Ok(())
     }
 
     /// Total Wh injectés (tous compteurs).
@@ -350,6 +575,22 @@ impl State {
         // 3. Le signataire annoncé doit correspondre à la clé fournie.
         if block.signer != signer.id() {
             return Err(StateError::BadSignature);
+        }
+
+        // 3 bis. Gouvernance (Chantier 1) : si l'état déclare des validateurs
+        // actifs, le signataire du bloc doit en faire partie — un bloc signé
+        // par un validateur retiré (V_old) est rejeté après la rotation. Les
+        // états sans validateurs (genesis vide, modes hors gouvernance) ne
+        // sont pas concernés : compatibilité ascendante totale.
+        if !self.content.validators.is_empty() {
+            let active = self
+                .content
+                .validators
+                .values()
+                .any(|pk| pk.id() == block.signer);
+            if !active {
+                return Err(StateError::UnknownSigner(block.signer.to_string()));
+            }
         }
 
         // 4. Signature ML-DSA-65 sur l'en-tête canonique (sans signature).
