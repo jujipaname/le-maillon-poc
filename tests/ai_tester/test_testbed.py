@@ -10,6 +10,7 @@ import pytest
 from le_maillon.ai_tester.testbed import (
     ActionRejectedError,
     LifecycleTestbed,
+    QuorumInsuffisantError,
     TestbedConfig,
 )
 from le_maillon.network.committee import required_quorum
@@ -376,5 +377,91 @@ async def test_verify_integrity_tolerates_offline_node_pending_resync(tmp_path):
         assert integrity["offline_nodes"] == []
         assert integrity["offline_pending_resync"] is False
         assert integrity["nodes_checked"] == 4
+    finally:
+        await testbed.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_12_blocks_4_validators_each_proposes_three(tmp_path):
+    """Mission B : rotation déterministe, round 0 partout, 3 blocs chacun."""
+    testbed = await _started(
+        tmp_path, node_count=4, users=100, profile="realistic", seed=15
+    )
+    try:
+        for _ in range(12):
+            await testbed.forger_bloc_round_robin()
+        blocs = testbed.blocs_proposes()
+        assert [bloc["round"] for bloc in blocs] == [0] * 12
+        assert [bloc["height"] for bloc in blocs] == list(range(3, 15))
+        par_validateur: dict[str, int] = {}
+        for bloc in blocs:
+            par_validateur[bloc["proposer_id"]] = (
+                par_validateur.get(bloc["proposer_id"], 0) + 1
+            )
+        assert set(par_validateur.values()) == {3}
+        assert testbed.proposer_metrics()["rounds_skipped"] == 0
+        assert testbed.verify_integrity()["ok"] is True
+    finally:
+        await testbed.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_offline_proposer_skipped_round_1(tmp_path):
+    """Un nœud sur 4 hors ligne : forge au round 1 par le suivant."""
+    testbed = await _started(
+        tmp_path, node_count=4, users=100, profile="realistic", seed=16
+    )
+    try:
+        await testbed.spawn_users(5, "normal")
+        # Proposeur attendu au round 0 pour la prochaine hauteur :
+        # validateurs[(height + round) % len(validateurs)].
+        prochaine_hauteur = testbed.height + 1
+        designate = testbed.node_ids[prochaine_hauteur % len(testbed.node_ids)]
+        await testbed.mutate_network("stop_node", designate)
+        bloc = await testbed.forger_bloc_round_robin()
+        assert bloc["round"] == 1
+        assert bloc["proposer_id"] != designate
+        assert bloc["proposer_id"] == (
+            testbed.node_ids[(prochaine_hauteur + 1) % len(testbed.node_ids)]
+        )
+        sauts = testbed.proposer_metrics()["rounds_skipped_events"]
+        assert any(
+            saut["node_id"] == designate and saut["round"] == 0 for saut in sauts
+        )
+        assert testbed.proposer_metrics()["rounds_skipped"] >= 1
+        assert testbed.verify_integrity()["ok"] is True
+    finally:
+        await testbed.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_two_offline_no_block_bounded_loop(tmp_path):
+    """2 nœuds sur 4 hors ligne : aucun bloc, boucle bornée, ledger intact."""
+    testbed = await _started(
+        tmp_path, node_count=4, users=100, profile="realistic", seed=17
+    )
+    try:
+        await testbed.spawn_users(5, "normal")
+        avant = testbed.height
+        archive_avant = testbed._archive_snapshot()["hash"]
+        etat = testbed.get_network_state()
+        proposeur = etat["committee"]["proposer_id"]
+        arretes = [
+            node_id
+            for node_id in testbed.node_ids
+            if node_id != proposeur
+        ][:2]
+        for node_id in arretes:
+            await testbed.mutate_network("stop_node", node_id)
+        with pytest.raises(QuorumInsuffisantError):
+            await testbed.forger_bloc_round_robin()
+        assert testbed.height == avant
+        assert testbed._archive_snapshot()["hash"] == archive_avant
+        # Boucle bornée : jamais plus de len(validateurs) tours tentés.
+        assert (
+            len(testbed.proposer_metrics()["rounds_skipped_events"])
+            <= len(testbed.node_ids)
+        )
+        assert testbed.verify_integrity()["ok"] is True
     finally:
         await testbed.close()

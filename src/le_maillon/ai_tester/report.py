@@ -154,6 +154,17 @@ def render_report(
         f"proposeur {committee.get('proposer_id', 'n/d')} / "
         f"quorum {committee.get('quorum', 'n/d')}"
     )
+    blocks_proposed = committee.get("blocks_proposed") or {}
+    if blocks_proposed:
+        repartition = ", ".join(
+            f"{validateur}={count}"
+            for validateur, count in sorted(blocks_proposed.items())
+        )
+        lines.append(
+            f"- Rotation round-robin : round courant {committee.get('round', 'n/d')} / "
+            f"rounds_skipped {committee.get('rounds_skipped', 0)} / "
+            f"blocks_proposed : {repartition}"
+        )
     fraud = metrics.get("fraud_alerts") or []
     lines.append(f"- Alertes FRAUD_DETECTED : {len(fraud)}")
     storage = metrics.get("storage") or {}

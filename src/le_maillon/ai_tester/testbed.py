@@ -91,8 +91,12 @@ COVERAGE_KEYS = (
     "cold_restart",
     "integrity_verified",
     "atomic_rollback",
-    "view_change",
 )
+
+
+class QuorumInsuffisantError(RuntimeError):
+    """Mission B : moins de validateurs sains joignables que le quorum —
+    aucun bloc forgé, blocage propre préservé."""
 
 
 class ActionRejectedError(ValueError):
@@ -214,6 +218,11 @@ class LifecycleTestbed:
         self._prunings: list[dict[str, Any]] = []
         self._stopped_at: dict[str, int] = {}
         self._equivocation_committee: Committee | None = None
+        self._blocs_records: list[dict[str, Any]] = []
+        self._blocks_proposed: dict[str, int] = {}
+        self._rounds_skipped = 0
+        self._rounds_skipped_events: list[dict[str, Any]] = []
+        self._dernier_round = 0
         self.coverage: dict[str, bool] = {key: False for key in COVERAGE_KEYS}
         self.evidence: dict[str, Any] = {}
 
@@ -994,8 +1003,8 @@ class LifecycleTestbed:
         advance = getattr(clock, "advance_ms", None)
         if callable(advance):
             advance(1000)
-        self._reconcile_committee_view()
         height = self._height + 1
+        proposer_choisi, round_index = self._appliquer_round_robin(height)
         transactions = self._build_spawn_transactions(profile, height)
         finalized = await finalize_proposal(
             simulator,
@@ -1005,6 +1014,17 @@ class LifecycleTestbed:
         )
         synchronize_archive(simulator, [finalized.block], run_id=self.run_id)
         self._height = height
+        self._dernier_round = round_index
+        self._blocs_records.append(
+            {
+                "height": height,
+                "proposer_id": proposer_choisi,
+                "round": round_index,
+            }
+        )
+        self._blocks_proposed[proposer_choisi] = (
+            self._blocks_proposed.get(proposer_choisi, 0) + 1
+        )
         if (
             self._equivocation_committee is not None
             and simulator.committee != self._equivocation_committee
@@ -1012,57 +1032,111 @@ class LifecycleTestbed:
             self.coverage["equivocation_before_rotation"] = True
         return finalized
 
-    def _reconcile_committee_view(self) -> dict[str, Any] | None:
-        """Changement de vue BFT si le proposeur figé est hors ligne.
+    def _validateur_eligible(self, node_id: str) -> bool:
+        """Éligible : sain et hors minorité de partition (Mission B)."""
+        assert self.simulator is not None
+        node = next(
+            n for n in self.simulator.nodes if n.node_id == node_id
+        )
+        if node.status != "healthy":
+            return False
+        if (
+            self._partition_info
+            and self._partition_info.get("isolated") == node_id
+        ):
+            return False
+        return True
 
-        Le comité reste figé (membres, quorum, seed inchangés) : seule la
-        patate chaude du proposeur tourne vers le membre sain suivant, et les
-        moteurs sains sont resynchronisés sur ce comité de vue. La sonde de
-        quorum sur le comité complet reste l'invariant : pas de finalité
-        possible si les votants sains sont sous le quorum.
+    def _round_robin_proposer(
+        self, height: int
+    ) -> tuple[str | None, int, list[dict[str, Any]]]:
+        """Proposeur = validateurs[(height + round) % len(validateurs)].
+
+        Boucle bornée à ``len(validateurs)`` tentatives : un proposeur désigné
+        offline, compromis ou minoritaire d'une partition est journalisé
+        ``proposer_skipped`` puis ``round`` est incrémenté.
+        """
+        assert self.simulator is not None
+        validateurs = list(self.node_ids)
+        sauts: list[dict[str, Any]] = []
+        for round_index in range(len(validateurs)):
+            candidat = validateurs[(height + round_index) % len(validateurs)]
+            if self._validateur_eligible(candidat):
+                return candidat, round_index, sauts
+            sauts.append(
+                {
+                    "event": "proposer_skipped",
+                    "height": height,
+                    "round": round_index,
+                    "node_id": candidat,
+                }
+            )
+        return None, len(validateurs), sauts
+
+    def _appliquer_round_robin(self, height: int) -> tuple[str, int]:
+        """Applique la rotation et renvoie (proposer_id, round).
+
+        Si les validateurs sains joignables sont sous le quorum, aucun bloc
+        n'est forgé : le blocage propre est préservé (aucune finalité
+        invalide). Le comité reste figé (membres/quorum/seed) : seule la
+        patate chaude du proposeur suit la rotation déterministe, et les
+        moteurs sains sont resynchronisés sur ce comité de vue.
         """
         assert self.simulator is not None
         simulator = self.simulator
         committee = simulator.committee
-        healthy_ids = {
+        sains = {
             node.node_id for node in simulator.nodes if node.status == "healthy"
         }
-        changed = False
-        previous_proposer = committee.proposer_id
-        if committee.proposer_id not in healthy_ids:
-            members = committee.member_ids
-            start_index = members.index(committee.proposer_id)
-            candidate = None
-            for offset in range(1, len(members) + 1):
-                candidate_id = members[(start_index + offset) % len(members)]
-                if candidate_id in healthy_ids:
-                    candidate = candidate_id
-                    break
-            if candidate is None:
-                raise RuntimeError(
-                    "changement de vue impossible : aucun membre sain"
-                )
-            committee = replace(committee, proposer_id=candidate)
-            simulator._current.committee = committee
-            changed = True
+        votants = [m for m in committee.member_ids if m in sains]
+        if len(votants) < committee.quorum:
+            raise QuorumInsuffisantError(
+                f"quorum impossible à la hauteur {height} : "
+                f"{len(votants)} votants sains < {committee.quorum}"
+            )
+        proposer_choisi, round_index, sauts = self._round_robin_proposer(height)
+        if proposer_choisi is None:
+            raise QuorumInsuffisantError(
+                f"aucun proposeur éligible à la hauteur {height} après "
+                f"{len(sauts)} tours (boucle bornée)"
+            )
+        committee = replace(committee, proposer_id=proposer_choisi)
+        simulator._current.committee = committee
         for node in simulator.nodes:
             if node.status != "healthy":
                 continue
             engine = simulator.consensus_for(node.node_id)
             if engine.committee != committee:
                 engine.committee = committee
-        if not changed:
-            return None
-        record = {
-            "height": committee.height,
-            "previous_proposer": previous_proposer,
-            "proposer_id": committee.proposer_id,
-            "members": list(committee.member_ids),
-            "healthy_ids": sorted(healthy_ids),
+        if sauts:
+            self._rounds_skipped_events.extend(sauts)
+            self._rounds_skipped += len(sauts)
+            self.evidence["proposer_skipped"] = list(self._rounds_skipped_events)
+        self._dernier_round = round_index
+        return proposer_choisi, round_index
+
+    async def forger_bloc_round_robin(
+        self, profile: str = "normal"
+    ) -> dict[str, Any]:
+        """Forge un bloc via la rotation round-robin (mécanisme P0 minimal)."""
+        before = len(self._blocs_records)
+        await self._finalize_block(profile)
+        if len(self._blocs_records) == before:
+            raise RuntimeError("aucun bloc enregistré par la rotation")
+        return dict(self._blocs_records[-1])
+
+    def blocs_proposes(self) -> list[dict[str, Any]]:
+        """Blocs forgés : height, proposer_id, round (observabilité Mission B)."""
+        return [dict(bloc) for bloc in self._blocs_records]
+
+    def proposer_metrics(self) -> dict[str, Any]:
+        """blocks_proposed par validateur et rounds_skipped global."""
+        return {
+            "blocks_proposed": dict(self._blocks_proposed),
+            "rounds_skipped": self._rounds_skipped,
+            "rounds_skipped_events": list(self._rounds_skipped_events),
+            "dernier_round": self._dernier_round,
         }
-        self.coverage["view_change"] = True
-        self.evidence["view_change"] = record
-        return record
 
     def _build_spawn_transactions(
         self, profile: str, height: int
@@ -1641,6 +1715,9 @@ class LifecycleTestbed:
                 "required_quorum_for_nodes": required_quorum(
                     self.config.node_count
                 ),
+                "round": self._dernier_round,
+                "rounds_skipped": self._rounds_skipped,
+                "blocks_proposed": dict(self._blocks_proposed),
             },
             "nodes": [
                 {
@@ -1707,5 +1784,6 @@ __all__ = [
     "ActionRejectedError",
     "COVERAGE_KEYS",
     "LifecycleTestbed",
+    "QuorumInsuffisantError",
     "TestbedConfig",
 ]
