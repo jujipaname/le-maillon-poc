@@ -13,7 +13,8 @@ Noyau d'état déterministe, module énergie et modes d'exécution du projet
 | `maillon-energy` | relevés signés, passerelles, `EnergyBatch` (racine Merkle), `EnergyApplier` |
 | `maillon-isolated` | mode **Site Isolé** : scénario `energy_microgrid` en un seul processus |
 | `maillon-bft` | mode **Village BFT** : le même noyau branché sur le **vrai runtime Malachite 0.5.0** (moteur consensus + libp2p, ML-DSA-65 via les crates vendorisés du PoC `../poc_p1_bft_pq/vendor/`), binaire `maillon-bft-node` |
-| `maillon-cli` | commandes de reproduction et métriques JSON, serveur web P1 Énergie (`serve-dashboard`) |
+| `maillon-cli` | commandes de reproduction et métriques JSON, serveur web P1 Énergie (`serve-dashboard`), rotation de validateur (`validator-rotation`, chantier 3) |
+| `maillon-gemma-bridge` | pont comportemental Gemma 4 → **binaire réel `maillon-cli`** (chantier 3) : scénarios progressifs, mock LLM déterministe (`--dry-run`), planner OpenAI-compatible, rapport JSON — crate isolé (aucune dépendance projet) |
 
 Règles : aucun flottant dans crypto/state/energy (u64/i64, `checked_*`) ;
 encodage canonique binaire + BLAKE3 ; `#![forbid(unsafe_code)]`.
@@ -145,14 +146,88 @@ ajoutée au workspace pour ce chantier. Les tests correspondants sont dans
 marqué `#[ignore]`, cf. `cargo test --release -p maillon-cli --test
 dashboard -- --ignored --nocapture`).
 
+## Pont Gemma 4 → `maillon-cli` (`maillon-gemma-bridge`, chantier 3)
+
+Nouveau crate **volontairement isolé** (aucune dépendance projet :
+clap/serde/serde_json/thiserror) : le banc comportemental Gemma 4 pilote le
+**vrai binaire `maillon`** par sous-processus, avec des scénarios progressifs
+réalistes et un mock LLM déterministe pour la CI.
+
+```sh
+cd maillon-core
+cargo build --release
+# CI / développement : mock LLM déterministe, aucun appel réseau,
+# scénarios rapides (montée en charge, coupure/resync, rotation) :
+cargo run --release -p maillon-gemma-bridge -- --dry-run --scenario all \
+    --report var/gemma-bridge/rapport.json
+# Scénario BFT lourd (~1 min, 4 vrais nœuds Malachite) :
+cargo run --release -p maillon-gemma-bridge -- --dry-run \
+    --scenario bft-node-failover --report var/gemma-bridge/rapport-bft.json
+# Mode réel : planner OpenAI-compatible vers Gemma 4 local (aucune clé en
+# clair : lue depuis la variable d'environnement --llm-api-key-env) :
+cargo run --release -p maillon-gemma-bridge -- \
+    --llm-base-url http://127.0.0.1:8080/v1 --llm-model gemma-4-27b \
+    --report var/gemma-bridge/rapport-reel.json
+```
+
+Architecture : trait `Planner` (`MockPlanner` scripté déterministe /
+`OpenAiCompatPlanner` pour Gemma 4) + trait `LlmBackend` (transport découplé,
+testable sans réseau) + `MaillonCliRunner` (exécution du vrai binaire,
+stdout/stderr capturés, code retour **jamais masqué**, timeout + kill) + 4
+scénarios avec vérifications réelles des métriques JSON :
+
+| Scénario | Commande réelle pilotée | Vérifications du pont |
+|---|---|---|
+| `load-ramp` | `energy-isolated` | conservation stricte, réduction on-chain ≥ 80 % (833 ‰), 288 → 48 |
+| `gateway-outage-resync` | `energy-isolated` (coupure pas 10-11 + resync) | `outage_steps_missed = 2`, `resync_packets ≥ 2`, `duplicates_ignored ≥ 1` |
+| `bft-node-failover` | `energy-bft --nodes 4 --target-blocks N` | phases 3/4 puis gel 2/4 puis reprise ValueSync, convergence des 4 nœuds (même `state_root`), conservation |
+| `validator-rotation` | `validator-rotation` (nouvelle sous-commande, chantier 3) | `epoch_after = epoch_before + 1`, bloc/vote de `V_old` rejetés, bloc/vote de `V_new` acceptés, continuité parent/enfant, soldes intacts |
+
+Le rapport JSON (`--report`, sinon stdout) journalise chaque décision du
+planner, la ligne de commande réelle, le code retour, les sorties tronquées,
+les durées, les métriques (`metrics_source` : `stdout` ou `out-file` — la
+CLI imprime des lignes de progression avant le JSON pour `energy-bft`), les
+checks et les erreurs avec leur `error_kind`. Le code de sortie de la CLI
+est 1 dès qu'une étape échoue.
+
+Sous-commande ajoutée à `maillon` (chantier 3) : `validator-rotation` —
+rotation multisig ML-DSA-65 **réelle** `V7 → V8` (7 validateurs, seuil
+`floor(2·7/3)+1 = 5 signatures`) via le noyau `maillon-state`, bloc de
+rotation appliqué par `RotationApplier`, porte d'admission d'epoch
+`maillon-bft` ; JSON métriques déterministe.
+
 ## Tests
 
 ```sh
 cd maillon-core
-cargo test --release --workspace          # 130 tests verts (2 ignérés : E2E réseau réel + vrai run BFT du dashboard)
+cargo test --release --workspace          # 160 tests verts (4 ignorés documentés)
+cargo kani -p maillon-state               # 6 harnais vérifiés
+cargo kani -p maillon-energy              # 1 harnais vérifié
+```
+
+Tests `#[ignore]` (4, tous documentés ; cf. `metrics/energy-bft-run-*.txt`
+et [`crates/maillon-gemma-bridge/PREUVES.md`](crates/maillon-gemma-bridge/PREUVES.md)) :
+
+```sh
 cargo test --release -p maillon-bft --test e2e_network -- --ignored --nocapture
                                           # E2E réseau réel 4 nœuds (~1 min)
+cargo test --release -p maillon-cli --test dashboard -- post_run_bft_runs_the_real_e2e --ignored --nocapture
+                                          # vrai run BFT via le serveur P1
+cargo test --release -p maillon-gemma-bridge --test bridge -- --ignored bft_node_failover --nocapture
+                                          # BFT réel via le pont (~1 min)
+cargo test --release -p maillon-gemma-bridge --test bridge -- --ignored --nocapture
+                                          # + Gemma réel si serveur :8080 présent
 ```
+
+Les tests du pont avec binaire réel (dry-run `load-ramp`,
+`gateway-outage-resync`, `validator-rotation`) s'exécutent dans
+`cargo test --release --workspace` (quelques centaines de ms) ; les cas
+limites (binaire absent, exit non nul, métriques invalides, timeout, action
+incohérente/inconnue, rapport non inscriptible, réponse LLM invalide) sont
+figés par des tests déterministes avec bouchons `sh` — aucun panic, erreur
+propre + rapport JSON. Isolément (`cargo test -p maillon-gemma-bridge`), les
+tests avec binaire réel s'ignorent avec note honnête si le binaire `maillon`
+n'est pas construit (le crate n'a aucune dépendance projet).
 
 L'E2E réseau réel est marqué `#[ignore]` (trop lourd pour le test par
 défaut) ; il utilise exactement le même code d'orchestration que la CLI
