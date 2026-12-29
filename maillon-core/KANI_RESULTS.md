@@ -10,13 +10,19 @@ Les cibles de Kani sont les **helpers purs de production** (entrées
 `u64`/`bool` symboliques uniquement) :
 
 - `maillon_state::{checked_credit, checked_debit, record_reading_arithmetic,
-  dedup_gate}` (utilisés par `State::credit`, `State::debit`,
-  `State::record_reading`) ;
+  dedup_gate, rotation_gate, quorum_threshold_for}` (utilisés par
+  `State::credit`, `State::debit`, `State::record_reading`,
+  `State::apply_rotation` — Chantier 1, P1 phase 2) ;
 - `maillon_energy::checked_totals_step` (utilisé par
   `EnergyBatch::recompute_totals`, `EnergyBatch::check_structure` et
   `Gateway::seal_batch`).
 
-## maillon-state (4 harnais, tous vérifiés)
+## maillon-state (6 harnais, tous vérifiés)
+
+Mise à jour Chantier 1 (feat/p1-phase2) : `cargo kani -p maillon-state`
+exécuté après l'ajout de la gouvernance — **6 harnais vérifiés, 0 échec**
+(sortie réelle : `Complete - 6 successfully verified harnesses, 0 failures,
+6 total.`).
 
 | Harnais | Invariant | Temps de vérification | VCC |
 |---|---|---|---|
@@ -24,6 +30,8 @@ Les cibles de Kani sont les **helpers purs de production** (entrées
 | `checked_debit_exact_or_insufficient_never_panics` | jamais de panic ; `Ok` ssi `wh <= current` (résultat exact), sinon `Err(Insufficient { available, requested })` exacts | 0,05 s | 9 |
 | `record_reading_arithmetic_exact_and_conserves_never_panics` | jamais de panic/overflow ; entrées satisfaisant la conservation : `Ok` => totaux/stock exacts et `new_in == new_out + new_stored` ; `Err(Overflow)`/`Err(ConservationBroken)` caractérisés exactement | 10,47 s | 272 |
 | `dedup_gate_exact_decision_table` | table de décision exacte Ignored / Conflicting / SequenceNotIncreasing / Apply pour toutes entrées symboliques | 0,03 s | 5 |
+| `rotation_gate_exact_decision_table_never_panics` *(Chantier 1)* | table de décision exacte de la porte de rotation multisig (Apply / BadTargetEpoch / NoChange / UnknownRemoval / DuplicateAddition / InsufficientSignatures) pour toutes entrées `u64`/`bool` symboliques — aucun `BTreeMap`/`String`/hachage | 0,04 s | 13 |
+| `quorum_threshold_never_zero_or_panics` *(Chantier 1)* | jamais de panic ; seuil `floor(2n/3)+1` exact et jamais nul pour tout `usize` symbolique (débordements `u64` exclus) | 0,29 s | 14 |
 
 Sortie type (extraits réels) :
 
@@ -42,10 +50,16 @@ Crates entiers (tous les harnais d'un coup) :
 
 ```text
 $ cargo kani -p maillon-state
-Complete - 4 successfully verified harnesses, 0 failures, 4 total.
+Complete - 6 successfully verified harnesses, 0 failures, 6 total.
 $ cargo kani -p maillon-energy
 Complete - 1 successfully verified harnesses, 0 failures, 1 total.
 ```
+
+Mise à jour Chantier 1 (gouvernance/rotation par epoch, feat/p1-phase2) :
+les 4 harnais historiques restent verts **sans modification**, les 2
+nouveaux harnais (`rotation_gate_exact_decision_table_never_panics`,
+`quorum_threshold_never_zero_or_panics`) ont chacun été vérifiés
+individuellement puis avec le crate entier (commandes ci-dessous).
 
 Note d'honnêteté : une première version du harnais
 `record_reading_arithmetic` a été **rejetée par Kani** (contre-exemple réel :
@@ -72,6 +86,8 @@ cargo kani -p maillon-state --harness checked_credit_exact_or_overflow_never_pan
 cargo kani -p maillon-state --harness checked_debit_exact_or_insufficient_never_panics
 cargo kani -p maillon-state --harness record_reading_arithmetic_exact_and_conserves_never_panics
 cargo kani -p maillon-state --harness dedup_gate_exact_decision_table
+cargo kani -p maillon-state --harness rotation_gate_exact_decision_table_never_panics
+cargo kani -p maillon-state --harness quorum_threshold_never_zero_or_panics
 cargo kani -p maillon-energy --harness checked_totals_step_exact_or_overflow_never_panics
 # crates entiers
 cargo kani -p maillon-state
