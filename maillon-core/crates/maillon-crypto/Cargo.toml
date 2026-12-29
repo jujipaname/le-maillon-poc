@@ -1,0 +1,23 @@
+# maillon-crypto : primitives ML-DSA-65 (FIPS 204) + BLAKE3 + Merkle + encodage
+# canonique. Aucune dépendance projet (plan §1). Aucun flottant.
+[package]
+name = "maillon-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Primitives crypto du noyau P1 : ML-DSA-65 (3309 o), BLAKE3, arbre de Merkle, encodage canonique"
+
+[dependencies]
+ml-dsa.workspace = true
+blake3.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+# maillon-energy : relevés signés ML-DSA-65, batching Merkle BLAKE3, déduplication
+# idempotente (meter_id, meter_seq), comptabilité Wh, preuves d'inclusion.
+# Dépend de maillon-crypto + maillon-state (plan §1). Aucun flottant.
+[package]
+name = "maillon-energy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Module énergie P1 : MeterReading signé, EnergyBatch Merkle, preuves d'inclusion, conservation Wh"
+
+[dependencies]
+maillon-crypto.workspace = true
+maillon-state.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+
+[lints]
+workspace = true

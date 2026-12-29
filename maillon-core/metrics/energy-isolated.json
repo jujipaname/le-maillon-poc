@@ -1,0 +1,23 @@
+{
+  "mode": "isolated",
+  "scenario": "energy_microgrid",
+  "meters": 12,
+  "gateways": 2,
+  "steps": 24,
+  "onchain_tx_before": 288,
+  "onchain_tx_after": 48,
+  "reduction_permille": 833,
+  "wh_in_total": 152640,
+  "wh_out_total": 105120,
+  "stored_wh": 47520,
+  "conservation_ok": true,
+  "duration_ms": 279,
+  "avg_batch_bytes": 6815,
+  "avg_block_bytes": 10391,
+  "duplicates_ignored": 6,
+  "merkle_proofs_verified": 4,
+  "height": 48,
+  "blocks": 48,
+  "outage_steps_missed": 2,
+  "resync_packets": 3
+}

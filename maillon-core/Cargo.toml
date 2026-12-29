@@ -1,0 +1,86 @@
+# Workspace `maillon-core` — P1 Phase 1 (vagues A + B) : noyau d'état
+# déterministe, module énergie, mode Site Isolé, adaptateur BFT Malachite et
+# CLI. Voir docs/PLAN_P1_CORE_ENERGY.md.
+#
+# Règles de dépendance (plan §1) :
+#   maillon-crypto   -> aucune dépendance projet
+#   maillon-state    -> maillon-crypto
+#   maillon-energy   -> maillon-crypto + maillon-state
+#   maillon-isolated -> maillon-energy (+ state + crypto)
+#   maillon-bft      -> maillon-isolated (+ energy + state + crypto) + runtime
+#                       Malachite 0.5.0 réel (crates.io + crates vendorisés
+#                       du PoC `poc_p1_bft_pq/vendor/`, utilisés en l'état)
+#   maillon-cli      -> tout (vague B inclus)
+# Aucun flottant dans crypto/state/energy (u64/i64, checked_*), encodage
+# canonique binaire (postcard) + BLAKE3.
+[workspace]
+resolver = "2"
+members = [
+    "crates/maillon-crypto",
+    "crates/maillon-state",
+    "crates/maillon-energy",
+    "crates/maillon-isolated",
+    "crates/maillon-bft",
+    "crates/maillon-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+rust-version = "1.80"
+
+[workspace.dependencies]
+# Primitives
+ml-dsa = "0.1.3"
+blake3 = "1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { version = "1.0", default-features = false, features = ["derive", "std"] }
+thiserror = { version = "2.0", default-features = false }
+hex = { version = "0.4.3", features = ["serde"] }
+
+# Couches hautes
+serde_json = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+# --- Vague B : runtime Malachite 0.5.0 réel (crates.io) ----------------------
+# Aligné sur le workspace du PoC `poc_p1_bft_pq/Cargo.toml` (mêmes versions).
+async-trait        = "0.1.88"
+bytes              = { version = "1", default-features = false }
+color-eyre         = "0.6"
+config             = { version = "0.14", features = ["toml"], default-features = false }
+eyre               = "0.6"
+itertools          = "0.14"
+prost              = "0.13"
+rand               = { version = "0.8.5", features = ["std_rng", "small_rng"] }
+redb               = "2.6.1"
+sha3               = "0.10"
+tokio              = "1.46.1"
+tracing            = "0.1.41"
+
+malachitebft-app-channel    = { version = "0.5.0", package = "informalsystems-malachitebft-app-channel" }
+malachitebft-core-consensus = { version = "0.5.0", package = "informalsystems-malachitebft-core-consensus" }
+malachitebft-proto          = { version = "0.5.0", package = "informalsystems-malachitebft-proto" }
+
+# Crates vendorisées du PoC (ML-DSA-65), utilisées par chemin, SANS
+# modification du PoC (cf. brief vague B §1).
+malachitebft-test     = { path = "../poc_p1_bft_pq/vendor/malachite-test", package = "informalsystems-malachitebft-test" }
+malachitebft-test-cli = { path = "../poc_p1_bft_pq/vendor/malachite-test-cli", package = "informalsystems-malachitebft-test-cli" }
+
+# Dépendances de projet (chemin)
+maillon-crypto = { path = "crates/maillon-crypto" }
+maillon-state = { path = "crates/maillon-state" }
+maillon-energy = { path = "crates/maillon-energy" }
+maillon-isolated = { path = "crates/maillon-isolated" }
+maillon-bft = { path = "crates/maillon-bft" }
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
+strip = "debuginfo"

@@ -1,0 +1,5 @@
+# Artefacts de build Cargo
+/target
+
+# Runs E2E réels (logs nœuds, registres locaux) — preuves conservées sur disque
+/var

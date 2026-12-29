@@ -32,6 +32,12 @@
   }
   header h1 { font-size: 17px; margin: 0; }
   header .statut { color: var(--attenué); font-size: 12px; }
+  .lien-p1 {
+    margin-left: auto; color: var(--texte); background: #0d1220;
+    border: 1px solid var(--bord); border-radius: 8px;
+    padding: 5px 10px; text-decoration: none; font-size: 12px; font-weight: 600;
+  }
+  .lien-p1:hover { border-color: var(--accue); color: var(--accue); }
   main { display: grid; gap: 12px; padding: 12px 16px; max-width: 1400px; margin: 0 auto; }
   @media (min-width: 980px) {
     main { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
@@ -115,6 +121,7 @@
 <header>
   <h1>Le Maillon — banc Gemma 4 · vue fourmilière</h1>
   <span class="statut" id="statut-lecture">lecture de reports/live_state.json…</span>
+  <a class="lien-p1" href="/p1-energy.html">P1 Énergie</a>
 </header>
 <main>
   <section class="pleine-largeur">

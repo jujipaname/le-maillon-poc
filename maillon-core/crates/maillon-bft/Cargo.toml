@@ -1,0 +1,62 @@
+# maillon-bft : adaptateur du noyau d'état (maillon-state / maillon-energy)
+# sur le runtime de consensus Malachite 0.5.0 RÉEL (moteur + libp2p) avec
+# signatures ML-DSA-65 (crates vendorisés du PoC, cf. brief vague B §1).
+#
+# L'application Malachite ne contient AUCUNE logique d'état métier : à la
+# décision d'un bloc, elle décode un payload canonique d'`EnergyBatch`, le
+# vérifie via `maillon-energy` et l'applique au noyau `maillon-state`.
+[package]
+name = "maillon-bft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Adaptateur BFT Malachite 0.5.0 du noyau d'état P1 (lots énergie ML-DSA-65)"
+
+[lib]
+name = "maillon_bft"
+path = "src/lib.rs"
+
+[[bin]]
+name = "maillon-bft-node"
+path = "src/bin/node.rs"
+
+[dependencies]
+# Noyau P1 (vague A)
+maillon-crypto.workspace = true
+maillon-state.workspace = true
+maillon-energy.workspace = true
+maillon-isolated.workspace = true
+
+# Runtime Malachite 0.5.0 réel
+malachitebft-app-channel.workspace = true
+malachitebft-core-consensus.workspace = true
+malachitebft-proto.workspace = true
+malachitebft-test.workspace = true
+malachitebft-test-cli.workspace = true
+
+# Tierces (alignées sur le PoC)
+async-trait.workspace = true
+bytes.workspace = true
+color-eyre.workspace = true
+config.workspace = true
+eyre.workspace = true
+itertools.workspace = true
+prost.workspace = true
+rand.workspace = true
+redb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha3.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+blake3 = "1"
+
+[dev-dependencies]
+tempfile = "3"
+toml = "0.8.21"
+
+[lints]
+workspace = true
