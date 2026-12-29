@@ -1,0 +1,889 @@
+{
+  "schema": "le-maillon:p0-scenarios-metrics:v1",
+  "generated_by": "python -m le_maillon.scenarios.cli (scénarios supply_chain_loop, validator_rotation, energy_microgrid)",
+  "date": "2026-12-29",
+  "branch": "feat/gemma4-lifecycle-tester",
+  "crypto_backend": "simulated",
+  "scenarios": {
+    "supply_chain_loop": {
+      "scenario": "supply_chain_loop",
+      "status": "completed",
+      "scenario_id": "99debf3467c246a5ab4d562b5679d3d8",
+      "result": {
+        "node_count": 4,
+        "quorum": 3,
+        "actors": {
+          "habitants": 10,
+          "epiceries": 2,
+          "maraicher": 1,
+          "fournisseur": 1,
+          "hors_boucle": "fournisseur-01",
+          "accounts": [
+            "habitant-01",
+            "habitant-02",
+            "habitant-03",
+            "habitant-04",
+            "habitant-05",
+            "habitant-06",
+            "habitant-07",
+            "habitant-08",
+            "habitant-09",
+            "habitant-10",
+            "epicerie-01",
+            "epicerie-02",
+            "maraicher-01",
+            "fournisseur-01"
+          ]
+        },
+        "carence": {
+          "lock_duration_days": 30,
+          "carence_end_ms": 1702592001000
+        },
+        "quota": {
+          "monthly_reconversion_quota_pct": 50,
+          "quota_bps": 5000,
+          "eligible_revenue": 3600000,
+          "quota_amount": 1800000
+        },
+        "payments_during_carence": {
+          "count": 13,
+          "total": 11200000,
+          "all_accepted": true,
+          "all_before_carence_end": true
+        },
+        "reconversions": [
+          {
+            "amount": 2000000,
+            "status": "refused",
+            "reason": "solde ou recettes éligibles insuffisants",
+            "before_carence_end": true,
+            "state_unchanged": true
+          },
+          {
+            "amount": 2000000,
+            "status": "refused",
+            "reason": "quota mensuel de reconversion dépassé",
+            "before_carence_end": false,
+            "state_unchanged": true
+          },
+          {
+            "amount": 1800000,
+            "status": "accepted",
+            "height": 4,
+            "tx_id": "051cdf9c298b6885b159d6afde8fbb4081d8b3f5edf3898f799a38c9e8be8124",
+            "fee_amount": 54000,
+            "net_amount": 1746000
+          }
+        ],
+        "conservation": {
+          "sum_soldes": 8200000,
+          "emitted_total": 10000000,
+          "burned_total": 1800000,
+          "ok": true,
+          "balances": {
+            "association-demo": 0,
+            "citizen-demo": 0,
+            "epicerie-01": 200000,
+            "epicerie-02": 200000,
+            "fournisseur-01": 1800000,
+            "habitant-01": 600000,
+            "habitant-02": 600000,
+            "habitant-03": 600000,
+            "habitant-04": 600000,
+            "habitant-05": 600000,
+            "habitant-06": 600000,
+            "habitant-07": 600000,
+            "habitant-08": 600000,
+            "habitant-09": 600000,
+            "habitant-10": 600000,
+            "maraicher-01": 0,
+            "merchant-demo": 0,
+            "supplier-demo": 0
+          }
+        },
+        "flows": [
+          {
+            "height": 0,
+            "tx_id": "44670104f036dabe85c861297ed95aa21b923135f55c3866122f43af46fc3bdb",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-01",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "627afd2c99989333a9036642d7fd9dec126dd376b235ecd82bdb7f4373c05058",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-02",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "e217e6054b53db75d449f9321582abafbc6e89bc64b0075a7aa62861f4b569f6",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-03",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "f49e54c57450cf4bea1768cd5fed4509324526900344ab46c8f00469094da822",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-04",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "b641818da6651c0138e7f4066cf690f4cfe0773a8b36adf30edf808b7da88e1b",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-05",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "3c61c5cc57df8b5171fd5a54378f540db0ea5a3f1bd5f47f8ad27d0dba05e723",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-06",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "a8d840b7845e124283c2862f4055de8a0aca2f10c1b864662d5ec97dedbf0b78",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-07",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "a7799901a69f1ce304481accb2e9f528bbff04437a94379f856457efa26bbd56",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-08",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "7d1a468b83dcdd240b593243c5fab3156f086a34e0cec0040bc73581a3eb9b93",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-09",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 0,
+            "tx_id": "92eb398fd2541ed622e2adb55ce05ac6b0646f4bdab5b03ee034c3faab7b9605",
+            "type": "mint",
+            "sender": "association-demo",
+            "recipient": "habitant-10",
+            "amount": 1000000,
+            "created_at_ms": 1700000001000
+          },
+          {
+            "height": 1,
+            "tx_id": "82b5f1ae93045e96d3ddcf90092cee8acf643e26fedee74bacbf759a88625418",
+            "type": "B2C",
+            "sender": "habitant-01",
+            "recipient": "epicerie-01",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "848c0fbc735558a3eb5c05e5e6fb48c410c73b5714220d545272d11e261cc64e",
+            "type": "B2C",
+            "sender": "habitant-02",
+            "recipient": "epicerie-02",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "8a7f2813f6a4a9c27a820d0d2777de6766cca6a3f1309bc6ce9eb244eea0accc",
+            "type": "B2C",
+            "sender": "habitant-03",
+            "recipient": "epicerie-01",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "6eb29f69e1e39e071dc7f260d4730d66bb944cb8f1b33762473cc570301fc652",
+            "type": "B2C",
+            "sender": "habitant-04",
+            "recipient": "epicerie-02",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "b8026fb23c94addaf133029a5f47a7b388b0f29c0e64721292c790e3067777cd",
+            "type": "B2C",
+            "sender": "habitant-05",
+            "recipient": "epicerie-01",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "9004d648b975a680bdc77b6a7dc200e0c39e8d5850802fd46e1560a84789e298",
+            "type": "B2C",
+            "sender": "habitant-06",
+            "recipient": "epicerie-02",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "689314f2a24d73659579cd51699f31adb9e0efc859958fa99908c83aa9762d88",
+            "type": "B2C",
+            "sender": "habitant-07",
+            "recipient": "epicerie-01",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "9424ee721b3dca7a2ee637fc8b9cab6cd39616c48ecb2448850b945cb378a56b",
+            "type": "B2C",
+            "sender": "habitant-08",
+            "recipient": "epicerie-02",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "3291eb1fe04e94e6ad1c3021b9a595546d74dd462b32b63903cccab9c7710e95",
+            "type": "B2C",
+            "sender": "habitant-09",
+            "recipient": "epicerie-01",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 1,
+            "tx_id": "5d09260470b55ec9058c60c372947f0c3f90c04767ac85ec1f1df4ec984ae8d6",
+            "type": "B2C",
+            "sender": "habitant-10",
+            "recipient": "epicerie-02",
+            "amount": 400000,
+            "created_at_ms": 1700000002000
+          },
+          {
+            "height": 2,
+            "tx_id": "ef3bb2f81c6d716b3af676b76a661713790c4cafa7fe4b5a6b108f58f40a2c4a",
+            "type": "B2B",
+            "sender": "epicerie-01",
+            "recipient": "maraicher-01",
+            "amount": 1800000,
+            "created_at_ms": 1700000003000
+          },
+          {
+            "height": 2,
+            "tx_id": "f7550af484a88b101e2155d2fd9f4011532af18b3a4911433db2ca246ed89d6f",
+            "type": "B2B",
+            "sender": "epicerie-02",
+            "recipient": "maraicher-01",
+            "amount": 1800000,
+            "created_at_ms": 1700000003000
+          },
+          {
+            "height": 3,
+            "tx_id": "04081d16da8ea67d90a3d864d989f44d8688033d67ab2f0593cadfed981c3507",
+            "type": "B2B",
+            "sender": "maraicher-01",
+            "recipient": "fournisseur-01",
+            "amount": 3600000,
+            "created_at_ms": 1700000004000
+          },
+          {
+            "height": 4,
+            "tx_id": "051cdf9c298b6885b159d6afde8fbb4081d8b3f5edf3898f799a38c9e8be8124",
+            "type": "reconversion",
+            "sender": "fournisseur-01",
+            "recipient": "association-demo",
+            "amount": 1800000,
+            "created_at_ms": 1702764802000
+          }
+        ],
+        "blocks": {
+          "count": 5,
+          "heights": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "sizes_bytes": [
+            113269,
+            112869,
+            52677,
+            45100,
+            45315
+          ],
+          "total_bytes": 369230
+        },
+        "metrics": {
+          "duration_ns": 97204080,
+          "duration_s": 0.09720408,
+          "tps": 246.90321640820017,
+          "transactions": 24,
+          "blocks": 5,
+          "finalization_latencies_ns": [
+            23035185,
+            29770393,
+            13553515,
+            10177705,
+            10438318
+          ]
+        },
+        "crypto_mode": "simulated",
+        "crypto_backend": "simulated-ml-dsa-65",
+        "crypto_public_key_bytes": 1952,
+        "crypto_signature_bytes": 3309
+      },
+      "error": null
+    },
+    "validator_rotation": {
+      "scenario": "validator_rotation",
+      "status": "completed",
+      "scenario_id": "2a3cdd3325804e20a77a62ec469bc1a1",
+      "result": {
+        "node_count": 7,
+        "validators": {
+          "initial": [
+            "rpi-01",
+            "rpi-02",
+            "rpi-03",
+            "rpi-04",
+            "rpi-05",
+            "rpi-06",
+            "rpi-07"
+          ],
+          "count": 7,
+          "quorum_before": 5,
+          "quorum_after": 5
+        },
+        "pre_rotation": {
+          "heights": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ],
+          "transactions": 5,
+          "v7_participated": true
+        },
+        "compromise": {
+          "node_id": "rpi-07",
+          "status": "compromised"
+        },
+        "multisig": {
+          "threshold": 5,
+          "signers": [
+            "rpi-01",
+            "rpi-02",
+            "rpi-03",
+            "rpi-04",
+            "rpi-05"
+          ],
+          "signatures_verified": 5,
+          "decision": [
+            "remove:rpi-07",
+            "add:rpi-08"
+          ],
+          "payload_sha256": "986a8a1b6ef5d85c463f506fcba49ebc8381f9d677f425397f08c09d721641cd"
+        },
+        "rotation": {
+          "epoch_height": 5,
+          "removed": "rpi-07",
+          "added": "rpi-08",
+          "committee_before": [
+            "rpi-05",
+            "rpi-04",
+            "rpi-06",
+            "rpi-07",
+            "rpi-03",
+            "rpi-02",
+            "rpi-01"
+          ],
+          "committee_after": [
+            "rpi-02",
+            "rpi-04",
+            "rpi-05",
+            "rpi-06",
+            "rpi-01",
+            "rpi-03",
+            "rpi-08"
+          ],
+          "new_public_key_sha256": "32fa5999dc05cdaca1ee1c495c5fe439a148942ed0d6f1cb505d78f8083e057e",
+          "rotation_time_ms": 29.161827
+        },
+        "late_vote_rejections": [
+          {
+            "voter_id": "rpi-07",
+            "key": "old",
+            "accepted": false,
+            "reason": "voter non membre du comité figé"
+          },
+          {
+            "voter_id": "rpi-08",
+            "key": "old_v7",
+            "accepted": false,
+            "reason": "clé publique non enregistrée pour ce votant"
+          }
+        ],
+        "network_level_rejection": {
+          "dropped": true,
+          "sender": "rpi-07"
+        },
+        "post_rotation": {
+          "heights": [
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "transactions": 5,
+          "quorum": 5,
+          "v8_vote_heights": [
+            5,
+            6,
+            7,
+            8,
+            9
+          ]
+        },
+        "chain": {
+          "heights": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "contiguous": true,
+          "no_orphan": true,
+          "archive_block_count": 10
+        },
+        "state": {
+          "balances_unchanged_by_rotation": true,
+          "conservation_ok": true,
+          "state_root_coherent": true,
+          "balances_before_rotation": {
+            "association-demo": 0,
+            "citizen-demo": 9600000,
+            "merchant-demo": 400000,
+            "supplier-demo": 0
+          },
+          "balances_after_rotation": {
+            "association-demo": 0,
+            "citizen-demo": 9100000,
+            "merchant-demo": 900000,
+            "supplier-demo": 0
+          },
+          "conservation": {
+            "sum_soldes": 10000000,
+            "emitted_total": 10000000,
+            "burned_total": 0
+          }
+        },
+        "metrics": {
+          "duration_ns": 184698459,
+          "duration_s": 0.184698459,
+          "tps": 54.142303374604765,
+          "transactions": 10,
+          "blocks": 10,
+          "block_sizes_bytes": [
+            71810,
+            71780,
+            71780,
+            71780,
+            71780,
+            98623,
+            71808,
+            71808,
+            71808,
+            71808
+          ],
+          "finalization_latencies_ns": [
+            13339521,
+            15442843,
+            14967917,
+            14529239,
+            13036085,
+            23715159,
+            14816784,
+            14930323,
+            15082547,
+            15769555
+          ]
+        },
+        "crypto_mode": "simulated",
+        "crypto_backend": "simulated-ml-dsa-65",
+        "crypto_public_key_bytes": 1952,
+        "crypto_signature_bytes": 3309
+      },
+      "error": null
+    },
+    "energy_microgrid": {
+      "scenario": "energy_microgrid",
+      "status": "completed",
+      "scenario_id": "d1418c6edc9949c185759af5daa6b4fc",
+      "result": {
+        "node_count": 4,
+        "quorum": 3,
+        "meters": {
+          "producers": [
+            "producteur-01",
+            "producteur-02",
+            "producteur-03",
+            "producteur-04",
+            "producteur-05",
+            "producteur-06"
+          ],
+          "consumers": [
+            "consommateur-01",
+            "consommateur-02",
+            "consommateur-03",
+            "consommateur-04",
+            "consommateur-05",
+            "consommateur-06"
+          ],
+          "count": 12
+        },
+        "gateways": [
+          "passerelle-01",
+          "passerelle-02"
+        ],
+        "site_isole": {
+          "gateway": "passerelle-02",
+          "registre_signe": true,
+          "journal_entries": 2
+        },
+        "steps": 24,
+        "step_minutes": 15,
+        "readings": {
+          "total": 288,
+          "accepted": 288,
+          "rejected": 4
+        },
+        "rejections": [
+          {
+            "reason": "INVALID_SIGNATURE",
+            "count": 1,
+            "meters": [
+              "producteur-01"
+            ],
+            "steps": [
+              2
+            ]
+          },
+          {
+            "reason": "DUPLICATE_READING",
+            "count": 2,
+            "meters": [
+              "producteur-01",
+              "producteur-04"
+            ],
+            "steps": [
+              3,
+              12
+            ]
+          },
+          {
+            "reason": "NON_MONOTONIC_SEQ",
+            "count": 1,
+            "meters": [
+              "consommateur-01"
+            ],
+            "steps": [
+              4
+            ]
+          }
+        ],
+        "outage": {
+          "gateway": "passerelle-02",
+          "steps": [
+            12,
+            13
+          ],
+          "buffered_readings": 12,
+          "journal_signatures_verified": 2,
+          "late_batch_steps": [
+            12,
+            13
+          ],
+          "reemission_rejected": true,
+          "reemission_reason": "DUPLICATE_BATCH"
+        },
+        "batching": {
+          "steps_on_chain": 24,
+          "batched_transactions": 48,
+          "batched_on_chain_bytes": 105390,
+          "non_batched_bytes_estimate": 2541600,
+          "reduction_pct": 95.85339943342777,
+          "min_required_pct": 80,
+          "ok": true
+        },
+        "energy": {
+          "wh_in_total": 309600,
+          "wh_out_total": 247680,
+          "stored_total": 61920,
+          "conservation_ok": true,
+          "credits_non_negative": true,
+          "credits_by_gateway": {
+            "passerelle-01": {
+              "credits_wh": {
+                "producteur-01": 50400,
+                "producteur-02": 50400,
+                "producteur-03": 50400,
+                "consommateur-01": 40320,
+                "consommateur-02": 40320,
+                "consommateur-03": 40320
+              },
+              "stored_wh": 30240,
+              "producer_credits_wh": 151200,
+              "consumer_credits_wh": 120960
+            },
+            "passerelle-02": {
+              "credits_wh": {
+                "producteur-04": 52800,
+                "producteur-05": 52800,
+                "producteur-06": 52800,
+                "consommateur-04": 42240,
+                "consommateur-05": 42240,
+                "consommateur-06": 42240
+              },
+              "stored_wh": 31680,
+              "producer_credits_wh": 158400,
+              "consumer_credits_wh": 126720
+            }
+          }
+        },
+        "merkle": {
+          "roots_by_step": {
+            "1": [
+              "1f0e28b66179f73f5fc32cccbea8207e3f234ba03aa4be4ebd204813618e8087",
+              "04b014f88e84a994e4a44cb5b78c0de72dd7a50f25ec3083ca7e15fa212e0ba7"
+            ],
+            "2": [
+              "c1f0a5ac52407f4c760dff27e9db7a894ae12d58cefea87a0bc17aa8bca9410c",
+              "f8621f82bf6a3315c370862503aa81f24b86099f53a8217351ab38582e6196c0"
+            ],
+            "3": [
+              "4f2e1dc6e7ec16b9d405a9b23b5fdb42cd5634e904892ffebbece265f4bb51ac",
+              "abb7632d00caa77c46de32c448f6af5b88a55bf07a2c34905cb1d93ff1386b96"
+            ],
+            "4": [
+              "ccda0cbfdeceabf4f8a2c30a8289c6d7cd7a65cdd93c2bc52427a3fa35027f20",
+              "c9e7609502f7c9ead1d082c59af2ee8aff3d838e3f47c9091b433c391c63df62"
+            ],
+            "5": [
+              "eff414d0fac7f1924822bff05fbe4b0db922eace961c6b4cf6fcaada31cde906",
+              "7ddc3cd502254355b690c1e41eb33e2682c7ce8aa026d59d4174944035308577"
+            ],
+            "6": [
+              "9118f561010b84782724c812e7305e707be2a3180ebfb77aa569ee70bc1a0e2b",
+              "893a0c6f81c638b7ab84a2da708a94325327f88eea498af04b8a1b600b6c8862"
+            ],
+            "7": [
+              "9d53b1b5ca536cf495575992c4f50f60f1e72e5318d9424d0391fc11be95bb32",
+              "e48fe25b7e852d709fd0deba24c31f92bcb15a809943fbbc49b3ea66f78d80a2"
+            ],
+            "8": [
+              "f58afbd7a449cef2812b1c44998b0527419ac47cd03700d53b7e2b1a2f7ed592",
+              "1c1614ed28168baec790707d95dd3fcb10656ae7ed8c3630374bc945e50c51c6"
+            ],
+            "9": [
+              "5119edad505fce347ddbd46561b7a59d2964d4b0a302227b2b71f75d08c81b30",
+              "2bae341423101870500a891db8601d8a99fef805e3b4900f927938bcbba22e01"
+            ],
+            "10": [
+              "8f5a33f9e3dc4ecdbcfef23c6908d374f068bbdbbbacdd7099fc7b2906464ee3",
+              "054d0ea9e8c4949e229aa1b4e3915598775b2d8ef65c92018adacaeedc4c181b"
+            ],
+            "11": [
+              "05d4fe4941d00b583285b821e3ee6d90c8653a4b334a0fc27c027311a68389dd",
+              "b4819d525001b3419cf96c551721e86c9aa9b6e3c0f17d2e11a85f5287b38457"
+            ],
+            "12": [
+              "dc34657c8b00112e5f01000f45792bf92db62aeda091963bdf7a4731d57e9431",
+              "183a09eb4b5f72ce9ef4fdfe357e5d30ad355040dca33cdc64d7b511f5f9cb91"
+            ],
+            "13": [
+              "211d2cd343f8103bbda9588143e20875d881de96b55e14ce94116f4fcaafc542",
+              "b13f09ec8fd0694076188d81e17622e4f9d9da43b6c1d82f08e91db3a1966efc"
+            ],
+            "14": [
+              "f652855c942c45c74c450abd66e759973d953e7a7fef7f7a3c0b632749ceddc6",
+              "a2e35d69fbb01342a1e0835bc7a0b3f84ba791fa09e8fd1412a92c610a2871aa"
+            ],
+            "15": [
+              "291c2bbbc128c99ecf0e736d12131ac5b63e616ac6018d0d7532dc280c038633",
+              "ec7b0c4f163f253702b5b3204ff63d65487317b68e3548ba33ed777848f35c37"
+            ],
+            "16": [
+              "1ebe5df082bf52a90304a0d53e4034df96cabd166dd5a6a9ad368b1bdeea0bf4",
+              "025ff01f59e67d9067360f7c1a574818a2b7f925c49d8e32ace20de8b58d4e27"
+            ],
+            "17": [
+              "6aa9ee5397cb39bf69917b98a0f01ad0386e35f346d1e2d0d2312741e9dc17bc",
+              "335a4627469abae134fd0dc63a3a28243325755bb33b6cba978db653c7b16ea5"
+            ],
+            "18": [
+              "0fec777ec123adac3b90c2c2cf7df7d3133b63b27a17f5c7003028286d3c5031",
+              "e6143a4e118b76320f766953df63f1c09b0af0348862f7c98feb3e486e3c012d"
+            ],
+            "19": [
+              "5315cde2a4187a123c29f2bfaa0b03e0610983d4f3b7b351f732b145f1be5529",
+              "d78c98e7642e8b4a7cec4b6e5baffd63c0711ebd69c8e54c83ca2986ae7e2e79"
+            ],
+            "20": [
+              "edb7338a3e70d7761d860ff5fe3f78a7a01753eae1e3825b90bf5f68e2a0e449",
+              "36aecc160340712e70b4176b13f1d5806bb8956c3af0f280767fd975ed03d739"
+            ],
+            "21": [
+              "7740eaebdbf7805d364402a23ea0fb9edbc62c652914abc50cb27e34f96d0f2b",
+              "e67f5988a0b78d654854859e7026e80bf0c187032bdefb2af31f3fab581bb4a8"
+            ],
+            "22": [
+              "f939dbbdf56db6277e6ac5b0d988261becd2fcc0b1b6d8f4134edf84d27062c1",
+              "e9639745f34d86a4f473c52009efeac4d723ad981693f2a15c0505d86616ec2a"
+            ],
+            "23": [
+              "82b36c61e0a12a74f3d5c5f6053c9c6f612e240dcb6b7ced3c85a74ab971cdd4",
+              "6d06947fecbd60fb17fe8ea77da7cb55863a3a9b2433f6cb437b82632f1f5df9"
+            ],
+            "24": [
+              "bbb92aaccd0205ed3e57c47f92e73f16151303817ec40b760797d5326a86e07f",
+              "566166b0ab06ae52f554bcefcbf7a3ee554752bda51a7703f29efe30817f904c"
+            ]
+          },
+          "algorithm": "merkle_root BLAKE3 (le_maillon.crypto.merkle)"
+        },
+        "blocks": {
+          "count": 26,
+          "heights": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25
+          ],
+          "sizes_bytes": [
+            37555,
+            52665,
+            53093,
+            53093,
+            53093,
+            69222,
+            53093,
+            53093,
+            53093,
+            53093,
+            69222,
+            53097,
+            53097,
+            45328,
+            45328,
+            84764,
+            53097,
+            53097,
+            53097,
+            53097,
+            69226,
+            53097,
+            53097,
+            53097,
+            53097,
+            69226
+          ],
+          "mean_size_bytes": 55582.96153846154
+        },
+        "metrics": {
+          "duration_ns": 304012637,
+          "duration_s": 0.304012637,
+          "tps": 157.88817357615304,
+          "transactions": 50,
+          "blocks": 26,
+          "finalization_latencies_ns": [
+            4974146,
+            7572984,
+            8033614,
+            7943280,
+            8265713,
+            12405378,
+            8470428,
+            9202271,
+            9347081,
+            9534522,
+            13305265,
+            9471771,
+            9729820,
+            8079593,
+            7954402,
+            17341210,
+            10845725,
+            11385808,
+            10475971,
+            10585342,
+            14327279,
+            10910019,
+            11122249,
+            11092551,
+            11390919,
+            15416172
+          ]
+        },
+        "crypto_mode": "simulated",
+        "crypto_backend": "simulated-ml-dsa-65",
+        "crypto_public_key_bytes": 1952,
+        "crypto_signature_bytes": 3309
+      },
+      "error": null
+    }
+  }
+}

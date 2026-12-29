@@ -170,7 +170,11 @@ def test_seven_exact_scenarios_in_buttons_dispatch_and_backend() -> None:
     text, parser = parsed_copy()
     assert len(parser.scenarios) == 7
     assert len(set(parser.scenarios)) == 7
-    assert set(parser.scenarios) == set(SCENARIOS) == set(PUBLIC_SCENARIO_NAMES)
+    # Les 7 scénarios du HTML restent exacts ; le registre backend est un
+    # sur-ensemble (les 3 scénarios P0 additionnels ne sont pas exposés au
+    # HTML public, qui est une autre mission).
+    assert set(parser.scenarios) == set(SCENARIOS)
+    assert set(SCENARIOS) <= set(PUBLIC_SCENARIO_NAMES)
     for name, occurrences in SCENARIO_OCCURRENCES.items():
         assert text.count(name) == occurrences, name
         assert f'data-scenario="{name}"' in text

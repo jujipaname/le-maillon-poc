@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le Maillon — banc Gemma 4 · vue fourmilière</title>
+<style>
+  :root {
+    --fond: #10151c;
+    --panneau: #182130;
+    --bord: #2a3550;
+    --texte: #dbe4f0;
+    --attenué: #8fa1bd;
+    --sain: #3fb950;
+    --horsligne: #6e7681;
+    --corrompu: #d1242f;
+    --latence: #d29922;
+    --partition: #a371f7;
+    --fraude: #ff5d5d;
+    --orange: #f0883e;
+    --jaune: #ffd33d;
+    --accue: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fond); color: var(--texte);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline;
+    padding: 12px 16px; border-bottom: 1px solid var(--bord);
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header .statut { color: var(--attenué); font-size: 12px; }
+  main { display: grid; gap: 12px; padding: 12px 16px; max-width: 1400px; margin: 0 auto; }
+  @media (min-width: 980px) {
+    main { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+    .pleine-largeur { grid-column: 1 / -1; }
+  }
+  section {
+    background: var(--panneau); border: 1px solid var(--bord);
+    border-radius: 10px; padding: 10px 12px; min-width: 0;
+  }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--accue); margin: 0 0 8px; }
+  .grille-metriques { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .metrique { background: #0d1220; border: 1px solid var(--bord); border-radius: 8px; padding: 6px 8px; }
+  .metrique .cle { color: var(--attenué); font-size: 11px; }
+  .metrique .valeur { font-size: 15px; font-weight: 600; word-break: break-all; }
+  svg { width: 100%; height: auto; display: block; }
+  .bandeau-scenario {
+    background: #0d1220; border: 2px solid var(--accue); border-radius: 10px;
+    padding: 8px 10px; margin-bottom: 8px; display: grid; gap: 4px;
+  }
+  .bandeau-ligne { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+  .bandeau-cle {
+    color: var(--attenué); font-size: 10px; text-transform: uppercase;
+    letter-spacing: .08em; flex: none;
+  }
+  .phase-titre { font-size: 17px; font-weight: 700; color: var(--accue); }
+  .phase-statut {
+    margin-left: auto; font-size: 12px; font-weight: 700; color: var(--latence);
+    border: 1px solid var(--bord); border-radius: 999px; padding: 1px 10px;
+  }
+  .scenario-hypothesis { font-size: 14px; color: var(--texte); min-width: 0; overflow-wrap: anywhere; }
+  .scenario-action {
+    font-size: 13px; color: var(--latence); font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .legende { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--attenué); }
+  .legende span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+                          border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .legende .sain::before { background: var(--sain); }
+  .legende .hors-ligne::before { background: var(--horsligne); }
+  .legende .corrompu::before { background: var(--corrompu); }
+  .legende .latence-injectee::before { background: var(--latence); }
+  .legende .partitionne::before { background: var(--partition); }
+  .legende .clients-legende::before { background: var(--accue); border-radius: 0; }
+  .legende .commercants-legende::before { background: var(--latence); border-radius: 2px; }
+  .legende .depenses-legende::before {
+    background: var(--fraude);
+  }
+  .legende .paquets-nodes-legende::before { background: var(--orange); }
+  .legende .horsligne-paquets::before { background: var(--horsligne); }
+  .legende .suspects-legende::before { background: var(--fraude); }
+  .legende .proposeur-legende::before {
+    background: transparent; border: 1.5px dashed var(--accue);
+  }
+  .phases { display: grid; gap: 6px; }
+  .phase { display: flex; gap: 8px; align-items: baseline; padding: 5px 8px;
+           background: #0d1220; border: 1px solid var(--bord); border-radius: 8px; }
+  .phase .numero { font-weight: 700; color: var(--accue); }
+  .phase .etat { margin-left: auto; font-size: 11px; color: var(--attenué); }
+  .phase.terminee .etat { color: var(--sain); }
+  .journal { max-height: 260px; overflow-y: auto; font-size: 12px; }
+  .journal .ligne { padding: 4px 6px; border-bottom: 1px solid #202940; }
+  .journal .moment { color: var(--attenué); font-size: 10px; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px;
+         border: 1px solid var(--bord); margin-right: 4px; }
+  .tag.critique { color: var(--fraude); border-color: var(--fraude); }
+  .tag.majeur { color: var(--latence); border-color: var(--latence); }
+  .tag.mineur { color: var(--attenué); }
+  .alerte-fraude { color: var(--fraude); font-weight: 600; }
+  .barre-outils { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+  button, input[type="file"]::file-selector-button {
+    background: #0d1220; color: var(--texte); border: 1px solid var(--bord);
+    border-radius: 8px; padding: 5px 10px; cursor: pointer; font: inherit;
+  }
+  button.actif { border-color: var(--accue); color: var(--accue); }
+  .vide { color: var(--attenué); font-style: italic; }
+  footer { padding: 10px 16px 20px; color: var(--attenué); font-size: 11px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Le Maillon — banc Gemma 4 · vue fourmilière</h1>
+  <span class="statut" id="statut-lecture">lecture de reports/live_state.json…</span>
+</header>
+<main>
+  <section class="pleine-largeur">
+    <div class="barre-outils">
+      <button id="btn-live" class="actif" type="button">Mode live (polling 1 s)</button>
+      <button id="btn-replay" type="button">Mode replay (charger un état)</button>
+      <input id="fichier-replay" type="file" accept=".json,.jsonl" hidden>
+      <span class="vide" id="info-replay" hidden>Mode replay : état et événements chargés localement, aucun appel réseau.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Fourmilière — nœuds et flux</h2>
+    <div class="bandeau-scenario" id="bandeau-scenario">
+      <div class="bandeau-ligne">
+        <span id="phase-titre" class="phase-titre">Phase — en attente d'état</span>
+        <span id="phase-statut" class="phase-statut">—</span>
+      </div>
+      <div class="bandeau-ligne">
+        <span class="bandeau-cle">hypothèse</span>
+        <span id="scenario-hypothesis" class="scenario-hypothesis">
+          En attente d'événements (journal vide)…
+        </span>
+      </div>
+      <div class="bandeau-ligne">
+        <span class="bandeau-cle">action</span>
+        <span id="scenario-action" class="scenario-action">—</span>
+      </div>
+    </div>
+    <svg id="fourmiliere" viewBox="0 0 520 420" role="img" aria-label="vue fourmilière du réseau"></svg>
+    <div class="legende">
+      <span class="sain">sain</span>
+      <span class="hors-ligne">hors ligne</span>
+      <span class="corrompu">corrompu</span>
+      <span class="latence-injectee">latence injectée</span>
+      <span class="partitionne">partitionné</span>
+      <span class="clients-legende">clients (fourmis)</span>
+      <span class="commercants-legende">commerçants (fourmis)</span>
+      <span class="depenses-legende">dépenses animées (transactions rouges)</span>
+      <span class="paquets-nodes-legende">paquets nœud↔nœud : orange</span>
+      <span class="horsligne-paquets">nœud hors ligne : aucun paquet</span>
+      <span class="suspects-legende">paquets suspects (rouge/jaune bicolore)</span>
+      <span class="proposeur-legende">cercle bleu pointillé = proposeur actif</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Métriques temps réel</h2>
+    <div class="grille-metriques" id="metriques">
+      <div class="metrique"><div class="cle">hauteur</div><div class="valeur" id="m-hauteur">—</div></div>
+      <div class="metrique"><div class="cle">TPS</div><div class="valeur" id="m-tps">—</div></div>
+      <div class="metrique"><div class="cle">latence injectée max</div><div class="valeur" id="m-latence">—</div></div>
+      <div class="metrique"><div class="cle">comité / quorum</div><div class="valeur" id="m-comite">—</div></div>
+      <div class="metrique"><div class="cle">proposeur</div><div class="valeur" id="m-proposeur">—</div></div>
+      <div class="metrique"><div class="cle">CPU hôte (WSL2)</div><div class="valeur" id="m-cpu">—</div></div>
+      <div class="metrique"><div class="cle">RAM hôte (WSL2)</div><div class="valeur" id="m-ram">—</div></div>
+      <div class="metrique"><div class="cle">stockage actif</div><div class="valeur" id="m-stockage-actif">—</div></div>
+      <div class="metrique"><div class="cle">stockage archive</div><div class="valeur" id="m-stockage-archive">—</div></div>
+      <div class="metrique"><div class="cle">pruning (purges)</div><div class="valeur" id="m-pruning">—</div></div>
+      <div class="metrique"><div class="cle">checkpoints</div><div class="valeur" id="m-checkpoints">—</div></div>
+      <div class="metrique"><div class="cle">utilisateurs virtuels</div><div class="valeur" id="m-utilisateurs">—</div></div>
+      <div class="metrique"><div class="cle">Mémoire simulation (wsl)</div><div class="valeur" id="m-memoire-wsl">—</div></div>
+      <div class="metrique"><div class="cle">Mémoire Gemma (windows_host)</div><div class="valeur" id="m-memoire-gemma">—</div></div>
+    </div>
+    <p id="alertes" style="margin:8px 0 0"></p>
+  </section>
+
+  <section>
+    <h2>Chronologie des cinq phases</h2>
+    <div class="phases" id="phases">
+      <div class="phase" data-phase="1"><span class="numero">1</span> Mise en service <span class="etat">—</span></div>
+      <div class="phase" data-phase="2"><span class="numero">2</span> Montée en puissance <span class="etat">—</span></div>
+      <div class="phase" data-phase="3"><span class="numero">3</span> Transitions critiques <span class="etat">—</span></div>
+      <div class="phase" data-phase="4"><span class="numero">4</span> Dégradation progressive <span class="etat">—</span></div>
+      <div class="phase" data-phase="5"><span class="numero">5</span> Extinction <span class="etat">—</span></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Hypothèses de Gemma &amp; actions</h2>
+    <div class="journal" id="journal-gemma"><p class="vide">Aucun événement chargé (reports/gemma4-lifecycle-events.jsonl).</p></div>
+  </section>
+
+  <section>
+    <h2>Findings &amp; points de vigilance</h2>
+    <div class="journal" id="journal-findings"><p class="vide">Aucun finding.</p></div>
+  </section>
+</main>
+<footer>
+  Dashboard autonome, lecture seule : lit reports/live_state.json (polling 1 s) et
+  reports/gemma4-lifecycle-events.jsonl. N'appelle jamais l'API de contrôle du réseau.
+</footer>
+
+<script>
+"use strict";
+(() => {
+  const ETAT_CIBLES = {
+    1: "Mise en service", 2: "Montée en puissance", 3: "Transitions critiques",
+    4: "Dégradation progressive", 5: "Extinction"
+  };
+  let mode = "live";
+  let etatCourant = null;
+  let evenements = [];
+  let etatsPrecedentsNoeuds = {};
+  let derniereSignature = null;
+  const $ = (id) => document.getElementById(id);
+
+  function texteOctets(v) {
+    if (typeof v !== "number" || !isFinite(v)) return "—";
+    let u = ["o", "Kio", "Mio", "Gio"], i = 0, n = v;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return n.toFixed(1) + " " + u[i];
+  }
+
+  function statutPhase(evenements, numero) {
+    const complets = evenements.filter(e => e.event === "phase_completed" && e.phase === numero);
+    if (complets.length) {
+      const dernier = complets[complets.length - 1];
+      return { texte: `terminée · ${dernier.turns ?? "?"} tours · intégrité ` +
+        (dernier.python_integrity_ok ? "OK" : "ÉCHEC"), ok: true };
+    }
+    const limites = evenements.filter(e => e.event === "phase_turn_limit" && e.phase === numero);
+    if (limites.length) return { texte: "limite de tours", ok: false };
+    const demarres = evenements.filter(e => e.event === "turn" && e.phase === numero);
+    if (demarres.length) return { texte: `en cours · ${demarres.length} tours`, ok: false };
+    return { texte: "—", ok: false };
+  }
+
+  function afficherPhases() {
+    for (let numero = 1; numero <= 5; numero++) {
+      const bloc = document.querySelector(`.phase[data-phase="${numero}"]`);
+      if (!bloc) continue;
+      const info = statutPhase(evenements, numero);
+      bloc.classList.toggle("terminee", info.ok);
+      bloc.querySelector(".etat").textContent = info.texte;
+      bloc.title = `Phase ${numero} — ${ETAT_CIBLES[numero]}`;
+    }
+  }
+
+  function afficherMetriques(etat) {
+    $("m-hauteur").textContent = etat.height ?? "—";
+    $("m-tps").textContent = typeof etat.tps === "number" ? etat.tps.toFixed(2) : "—";
+    const latence = etat.latency || {};
+    $("m-latence").textContent = latence.max_injected_ms != null ? latence.max_injected_ms + " ms" : "—";
+    const comite = etat.committee || {};
+    $("m-comite").textContent = comite.size != null ? `${comite.size} membres · quorum ${comite.quorum}` : "—";
+    $("m-proposeur").textContent = comite.proposer_id || "—";
+    const hote = etat.host || {};
+    $("m-cpu").textContent = hote.cpu_percent != null ? hote.cpu_percent.toFixed(1) + " %" : "—";
+    $("m-ram").textContent = hote.ram_available_bytes != null ? texteOctets(hote.ram_available_bytes) + " libres" : "—";
+    const stockage = etat.storage || {};
+    $("m-stockage-actif").textContent = texteOctets(stockage.active_bytes);
+    $("m-stockage-archive").textContent = texteOctets(stockage.archive_bytes);
+    const pruning = etat.pruning || {};
+    $("m-pruning").textContent = pruning.events != null ? pruning.events + " événement(s)" : "—";
+    const checkpoints = etat.checkpoints || [];
+    $("m-checkpoints").textContent = checkpoints.length + " · dernier h" + (checkpoints.length ? checkpoints[checkpoints.length - 1].height : "?");
+    const utilisateurs = etat.virtual_users || {};
+    $("m-utilisateurs").textContent = utilisateurs.total != null ? utilisateurs.total : "—";
+    const memoire = etat.memory || {};
+    const wsl = memoire.wsl || {}, windows = memoire.windows_host || {};
+    $("m-memoire-wsl").textContent = wsl.rss_bytes != null ? texteOctets(wsl.rss_bytes) : "—";
+    $("m-memoire-gemma").textContent = windows.rss_bytes != null ? texteOctets(windows.rss_bytes)
+      : (windows.available ? "—" : "non surveillée");
+    const alertes = etat.fraud_alerts || [];
+    $("alertes").innerHTML = alertes.length
+      ? `<span class="alerte-fraude">⚠ FRAUD_DETECTED × ${alertes.length}</span>` : "";
+  }
+
+  function couleurNoeud(noeud, etat) {
+    const latence = (etat.latency && etat.latency.injected_ms) || {};
+    const partition = etat.partition || {};
+    if ((partition.isolated || null) === noeud.node_id) return "var(--partition)";
+    if (noeud.status === "compromised") return "var(--corrompu)";
+    if (noeud.status === "offline") return "var(--horsligne)";
+    if ((latence[noeud.node_id] || 0) > 0) return "var(--latence)";
+    return "var(--sain)";
+  }
+
+  function etatNoeud(noeud, etat) {
+    const latence = (etat.latency && etat.latency.injected_ms) || {};
+    return {
+      status: noeud.status,
+      latency: latence[noeud.node_id] || 0,
+      partition: ((etat.partition || {}).isolated || null) === noeud.node_id,
+    };
+  }
+
+  function transitionsNoeuds(etat) {
+    const courant = {};
+    (etat.nodes || []).forEach((n) => {
+      if (n.node_id) courant[n.node_id] = etatNoeud(n, etat);
+    });
+    const badges = [];
+    for (const [nodeId, nouvel] of Object.entries(courant)) {
+      const avant = etatsPrecedentsNoeuds[nodeId];
+      if (!avant) {
+        badges.push({ nodeId, type: "apparu" });
+        continue;
+      }
+      const change =
+        nouvel.status !== avant.status ||
+        nouvel.latency !== avant.latency ||
+        nouvel.partition !== avant.partition;
+      if (!change) continue;
+      const degrade =
+        nouvel.status === "offline" ||
+        nouvel.status === "compromised" ||
+        nouvel.latency > 0 ||
+        nouvel.partition;
+      const restaure =
+        !degrade &&
+        nouvel.status === "healthy" &&
+        (avant.status !== "healthy" || avant.latency > 0 || avant.partition);
+      if (degrade) badges.push({ nodeId, type: "degrade" });
+      else if (restaure) badges.push({ nodeId, type: "restaure" });
+    }
+    etatsPrecedentsNoeuds = courant;
+    return badges;
+  }
+
+  function surBadge(badge, x, y) {
+    if (badge.type === "apparu") {
+      return `<circle cx="${x}" cy="${y}" r="24" fill="none" stroke="var(--sain)" stroke-width="2">
+          <animate attributeName="r" values="18;32;24" dur="1.4s" repeatCount="indefinite"></animate>
+          <animate attributeName="opacity" values="0.9;0.25;0.9" dur="1.4s" repeatCount="indefinite"></animate>
+        </circle>
+        <text x="${x}" y="${y - 30}" text-anchor="middle" font-size="10" fill="var(--sain)" font-weight="700">nœud apparu</text>`;
+    }
+    if (badge.type === "degrade") {
+      return `<circle cx="${x}" cy="${y}" r="24" fill="none" stroke="var(--fraude)" stroke-width="2">
+          <animate attributeName="opacity" values="1;0.25;1" dur="0.9s" repeatCount="indefinite"></animate>
+        </circle>
+        <text x="${x}" y="${y - 30}" text-anchor="middle" font-size="10" fill="var(--fraude)" font-weight="700">⚠ nœud dégradé</text>`;
+    }
+    return `<circle cx="${x}" cy="${y}" r="24" fill="none" stroke="var(--sain)" stroke-width="1.5" stroke-dasharray="3 3"></circle>
+      <text x="${x}" y="${y - 30}" text-anchor="middle" font-size="10" fill="var(--sain)">nœud restauré</text>`;
+  }
+
+  function populationExacte(etat) {
+    const utilisateurs = (etat && etat.virtual_users) || {};
+    const total = typeof utilisateurs.total === "number" ? utilisateurs.total : 0;
+    const merchants =
+      typeof utilisateurs.merchants === "number" ? utilisateurs.merchants : 0;
+    // total <= 100 : exactement total clients (au moins 8 même à vide) ;
+    // total > 100 : au plus 100 clients dessinés + étiquette population ×N.
+    const clients = total <= 100 ? Math.max(total, 8) : Math.min(total, 100);
+    const multiplicateur = Math.max(1, Math.ceil(total / 100));
+    const commercants = Math.max(2, Math.min(merchants, 12));
+    const queued =
+      typeof utilisateurs.queued === "number" ? utilisateurs.queued : 0;
+    const transactionsTotal =
+      typeof etat?.transactions_total === "number" ? etat.transactions_total : 0;
+    // Dépenses : 12 flux permanents, jusqu'à 20 selon la charge.
+    const depenses = Math.min(
+      20,
+      12 + Math.min(8, Math.floor(transactionsTotal / 20) + queued)
+    );
+    return { clients, commercants, multiplicateur, total, merchants, depenses };
+  }
+
+  function positionFourmi(index, comercant) {
+    const angle = (comercant ? 0.8 : 0) + index * 2.399963;
+    const rayon = comercant ? 14 + ((index * 11) % 40) : 22 + ((index * 13) % 62);
+    return [
+      260 + rayon * Math.cos(angle),
+      210 + rayon * 0.62 * Math.sin(angle),
+    ];
+  }
+
+  const LARGEUR_SCENE = 520;
+  const HAUTEUR_SCENE = 420;
+  const CENTRE_X = LARGEUR_SCENE / 2;
+  const CENTRE_Y = HAUTEUR_SCENE / 2;
+
+  function repartitionClients(index) {
+    // Grille déterministe sur TOUT le rectangle de la scène (marge 22 px),
+    // jamais seulement l'ellipse centrale.
+    const colonnes = 10;
+    const lignes = 10;
+    const marge = 22;
+    const pasX = (LARGEUR_SCENE - 2 * marge) / (colonnes - 1);
+    const pasY = (HAUTEUR_SCENE - 2 * marge) / (lignes - 1);
+    let x = marge + (index % colonnes) * pasX;
+    let y = marge + (Math.floor(index / colonnes) % lignes) * pasY;
+    // Jamais superposé à un nœud (anneau r=150) ni à un commerçant (zone
+    // centrale) : éloignement radial déterministe, borné à la scène.
+    const dx = x - CENTRE_X;
+    const dy = y - CENTRE_Y;
+    const distanceCentre = Math.hypot(dx, dy) || 1;
+    const dansZoneCommercant = distanceCentre < 70;
+    const dansAnneauNoeud = Math.abs(distanceCentre - 150) < 34;
+    if (dansZoneCommercant || dansAnneauNoeud) {
+      const angle = (distanceCentre < 1 ? index * 2.399963 : Math.atan2(dy, dx));
+      const cible = dansZoneCommercant
+        ? 70
+        : distanceCentre >= 150
+          ? 184
+          : 116;
+      x = CENTRE_X + cible * Math.cos(angle);
+      y = CENTRE_Y + cible * Math.sin(angle);
+    }
+    return [
+      Math.min(LARGEUR_SCENE - marge, Math.max(marge, x)),
+      Math.min(HAUTEUR_SCENE - marge, Math.max(marge, y)),
+    ];
+  }
+
+  function positionCommercant(index) {
+    // Emplacement fixe près du centre : les commerçants sont sédentaires.
+    const angle = 0.8 + index * 2.399963;
+    const rayon = 14 + ((index * 11) % 40);
+    return [
+      CENTRE_X + rayon * Math.cos(angle),
+      CENTRE_Y + rayon * 0.62 * Math.sin(angle),
+    ];
+  }
+
+  function dessinerClients(population) {
+    let clients = "";
+    for (let i = 0; i < population.clients; i++) {
+      const [x, y] = repartitionClients(i);
+      // Déplacement ample et visible (12 à 26 px), jamais un micro-jitter.
+      const dx = 12 + ((i * 7) % 15);
+      const dy = 10 + ((i * 5) % 13);
+      const duree = 4 + (i % 5);
+      clients += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
+          <circle r="4.5" fill="var(--accue)" opacity="0.95"></circle>
+          <animateTransform attributeName="transform" type="translate" additive="sum"
+            values="0 0; ${dx} ${-dy}; ${-dx} ${dy}; 0 0" dur="${duree}s" repeatCount="indefinite"></animateTransform>
+        </g>`;
+    }
+    return `<g id="fourmis-population">${clients}</g>`;
+  }
+
+  function dessinerCommercants(population) {
+    // Commerçants sédentaires : marqueurs statiques, aucune animation de
+    // mouvement, identifiables par leur carré ambre près du centre.
+    let commercants = "";
+    for (let i = 0; i < population.commercants; i++) {
+      const [x, y] = positionCommercant(i);
+      commercants += `<rect x="${(x - 4.5).toFixed(1)}" y="${(y - 4.5).toFixed(1)}"
+          width="9" height="9" rx="2" fill="var(--latence)" opacity="0.95"></rect>`;
+    }
+    return `<g id="commercants-sedentaires">${commercants}</g>`;
+  }
+
+  function dessinerDepenses(population, positionsNoeuds, noeuds, etat) {
+    const noeudsActifs = (noeuds || []).filter(endpointActif);
+    if (!noeudsActifs.length || !positionsNoeuds) {
+      // Tous les nœuds hors ligne : aucune dépense dessinée.
+      return "";
+    }
+    const latences = (etat && etat.latency && etat.latency.injected_ms) || {};
+    let flux = "";
+    for (let k = 0; k < population.depenses; k++) {
+      const [cx, cy] = repartitionClients(k);
+      const [mx, my] = positionCommercant(k);
+      const nodeId = noeudsActifs[k % noeudsActifs.length].node_id;
+      const [nx, ny] = positionsNoeuds[nodeId];
+      // Transaction rouge : chaîne client → commerçant → nœud (un seul
+      // paquet, chemin en deux segments, tracé fantôme lisible).
+      const facteurLatence = (latences[nodeId] || 0) > 0 ? 1.6 : 1;
+      const jitter = 1 + (((Math.abs(cx * 5 + ny * 11)) % 7) - 3) / 100;
+      // Même règle que les liens : vitesse par distance réelle, latence du
+      // nœud cible qui ralentit le second segment, micro-jitter léger.
+      const duree =
+        dureeParDistance(cx, cy, mx, my, VITESSE_PAQUET_PX_S, jitter) +
+        dureeParDistance(mx, my, nx, ny, VITESSE_PAQUET_PX_S, facteurLatence * jitter);
+      const depart = -(k * 0.35).toFixed(1);
+      const chemin = `M ${cx.toFixed(1)} ${cy.toFixed(1)} L ${mx.toFixed(1)} ${my.toFixed(1)} L ${nx.toFixed(1)} ${ny.toFixed(1)}`;
+      flux += `<path d="${chemin}" fill="none" stroke="var(--fraude)" stroke-width="0.7"
+          opacity="0.35" stroke-dasharray="2 3"></path>
+        <circle r="4.5" fill="var(--fraude)" opacity="0.95">
+          <animateMotion dur="${duree.toFixed(2)}s" begin="${depart}s" repeatCount="indefinite"
+            path="${chemin}"></animateMotion>
+        </circle>`;
+    }
+    return `<g id="depenses-animées">${flux}</g>`;
+  }
+
+  function dessinerPanneauPopulation(population, etat) {
+    const lignes = [
+      `${population.clients} clients`,
+      `${population.commercants} commerçants`,
+      `dépenses ×${population.depenses}`,
+    ];
+    if (population.multiplicateur > 1) {
+      lignes.push(`population ×${population.multiplicateur}`);
+    }
+    const dureeTour =
+      etat &&
+      etat.runner &&
+      typeof etat.runner.last_turn_duration_s === "number"
+        ? `${etat.runner.last_turn_duration_s.toFixed(2)} s`
+        : "n/d";
+    lignes.push(`durée du dernier tour : ${dureeTour}`);
+    lignes.push(
+      `transactions : ${
+        etat && typeof etat.transactions_total === "number"
+          ? etat.transactions_total
+          : "n/d"
+      }`
+    );
+    const textes = lignes
+      .map(
+        (ligne, index) =>
+          `<text x="14" y="${22 + index * 15}" font-size="12" fill="var(--texte)" font-weight="600">${ligne}</text>`
+      )
+      .join("");
+    return `<g id="population-exacte">
+        <rect x="6" y="6" width="168" height="${26 + lignes.length * 15}" rx="6"
+          fill="#0d1220" stroke="var(--bord)" opacity="0.92"></rect>
+        ${textes}
+      </g>`;
+  }
+
+  function signatureScene(etat) {
+    return JSON.stringify({
+      nodes: etat.nodes,
+      latency: etat.latency,
+      partition: etat.partition,
+      virtual_users: etat.virtual_users,
+      transactions_total: etat.transactions_total,
+      committee: etat.committee && etat.committee.proposer_id,
+      fraud: etat.fraud_alerts && etat.fraud_alerts.length,
+    });
+  }
+
+  const VITESSE_PAQUET_PX_S = 65;
+
+  function dureeParDistance(x1, y1, x2, y2, vitesseBase, facteur) {
+    // Durée = distance euclidienne réelle / vitesse (px/s), bornée
+    // (0,8 s minimum, 8 s maximum) et multipliée par le facteur passé
+    // (latence injectée, nœud compromis, micro-jitter).
+    const distance = Math.hypot(x2 - x1, y2 - y1);
+    const vitesse = vitesseBase || VITESSE_PAQUET_PX_S;
+    const dureeBrute = distance / vitesse;
+    return Math.min(8, Math.max(0.8, dureeBrute * (facteur || 1)));
+  }
+
+  function endpointActif(noeud) {
+    // Un nœud hors ligne n'émet ni n'accepte aucun paquet animé.
+    return !!noeud && noeud.status !== "offline";
+  }
+
+  function rendreLien(noeudA, noeudB, positions, etat) {
+    const [x1, y1] = positions[noeudA.node_id];
+    const [x2, y2] = positions[noeudB.node_id];
+    const milieuX = (x1 + x2) / 2;
+    const milieuY = (y1 + y2) / 2;
+    const partition = etat.partition || {};
+    const coupe = partition.groups
+      ? partition.groups.some(
+          (g) => g.includes(noeudA.node_id) !== g.includes(noeudB.node_id)
+        )
+      : false;
+    if (coupe) {
+      // Partition prioritaire : lien coupé violet, aucune pulsation.
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+          stroke="var(--partition)" stroke-width="2.5" stroke-dasharray="6 5"></line>
+        <text x="${milieuX}" y="${milieuY - 4}" text-anchor="middle" font-size="9"
+          fill="var(--partition)">lien coupé</text>`;
+    }
+    if (!endpointActif(noeudA) || !endpointActif(noeudB)) {
+      // Nœud hors ligne : maintenance grise, aucun paquet animé.
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+          stroke="var(--horsligne)" stroke-width="1" stroke-dasharray="3 6"></line>
+        <text x="${milieuX}" y="${milieuY - 4}" text-anchor="middle" font-size="9"
+          fill="var(--horsligne)">nœud hors ligne</text>`;
+    }
+    const latences = (etat.latency && etat.latency.injected_ms) || {};
+    const latent =
+      (latences[noeudA.node_id] || 0) > 0 ||
+      (latences[noeudB.node_id] || 0) > 0;
+    const suspect =
+      noeudA.status === "compromised" || noeudB.status === "compromised";
+    // La latence injectée ralentit visiblement le paquet (facteur 1,6) ;
+    // un nœud compromis est légèrement plus lent.
+    const facteurLatence = latent ? 1.6 : 1;
+    const facteur = suspect ? Math.max(facteurLatence, 1.2) : facteurLatence;
+    // Couleurs : paquets suspects rouge/jaune bicolore, latence ambre.
+    const couleurLigne = suspect
+      ? "var(--fraude)"
+      : latent
+        ? "var(--latence)"
+        : "#2a3550";
+    const couleurPulse = suspect ? "var(--fraude)" : "var(--orange)";
+    const bordPulse = suspect
+      ? ' stroke="var(--jaune)" stroke-width="1"'
+      : "";
+    const pointilles = suspect || latent ? 'stroke-dasharray="2 4"' : "";
+    // Vitesse proportionnelle à la distance réelle, micro-jitter léger
+    // (±3 %) et décalage de départ déterministe par paquet.
+    const jitter = 1 + (((Math.abs(x1 * 7 + y2 * 13)) % 7) - 3) / 100;
+    const duree = dureeParDistance(x1, y1, x2, y2, VITESSE_PAQUET_PX_S, facteur * jitter);
+    const depart = -(((Math.abs(x1 * 13 + y2 * 7)) % 100) / 400 * duree).toFixed(2);
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+        stroke="${couleurLigne}" stroke-width="${latent || suspect ? 1.5 : 1}" ${pointilles}></line>
+      <circle r="2.5" fill="${couleurPulse}"${bordPulse}>
+        <animateMotion dur="${duree.toFixed(2)}s" begin="${depart}s" repeatCount="indefinite"
+          path="M ${x1} ${y1} L ${x2} ${y2}"></animateMotion></circle>
+      ${suspect ? `<text x="${milieuX}" y="${milieuY + 12}" text-anchor="middle" font-size="9" fill="var(--fraude)">paquets suspects</text>` : ""}`;
+  }
+
+  function dessinerFourmiliere(etat) {
+    const svg = $("fourmiliere");
+    const noeuds = (etat.nodes || []).map((n) =>
+      n.node_id ? n : { node_id: String(n), status: "healthy" }
+    );
+    if (!noeuds.length) {
+      etatsPrecedentsNoeuds = {};
+      derniereSignature = null;
+      svg.innerHTML =
+        '<text x="20" y="60" fill="#8fa1bd">Aucun état réseau : lance le banc ou charge un replay.</text>';
+      return;
+    }
+    const signature = signatureScene(etat);
+    if (signature === derniereSignature) {
+      // Données identiques : la scène reste en place, animations continues
+      // (aucun clignotement au polling).
+      return;
+    }
+    derniereSignature = signature;
+    const cx = 260, cy = 210, rayon = 150;
+    const positions = {};
+    noeuds.forEach((n, i) => {
+      const angle = (2 * Math.PI * i) / noeuds.length - Math.PI / 2;
+      positions[n.node_id] = [cx + rayon * Math.cos(angle), cy + rayon * Math.sin(angle)];
+    });
+    const comite = etat.committee || {};
+    const membres = new Set(comite.member_ids || []);
+    let liens = "";
+    for (let i = 0; i < noeuds.length; i++) {
+      for (let j = i + 1; j < noeuds.length; j++) {
+        liens += rendreLien(noeuds[i], noeuds[j], positions, etat);
+      }
+    }
+    const badges = transitionsNoeuds(etat);
+    const badgeParNoeud = {};
+    badges.forEach((b) => { badgeParNoeud[b.nodeId] = b; });
+    const points = noeuds.map((n) => {
+      const [x, y] = positions[n.node_id];
+      const couleur = couleurNoeud(n, etat);
+      const anneau = membres.has(n.node_id)
+        ? `<circle cx="${x}" cy="${y}" r="26" fill="none" stroke="var(--accue)" stroke-width="1.5"></circle>`
+        : "";
+      const marqueur =
+        n.node_id === comite.proposer_id
+          ? `<circle cx="${x}" cy="${y}" r="34" fill="none" stroke="var(--accue)" stroke-width="1.5" stroke-dasharray="4 3"></circle>`
+          : "";
+      const badge = badgeParNoeud[n.node_id]
+        ? surBadge(badgeParNoeud[n.node_id], x, y)
+        : "";
+      const etatNoeudTexte =
+        n.status === "offline"
+          ? `${n.status} · maintenance`
+          : n.node_id === comite.proposer_id
+            ? `${n.status} · proposeur`
+            : n.status;
+      return `${anneau}${marqueur}
+        <circle cx="${x}" cy="${y}" r="18" fill="${couleur}"></circle>
+        <text x="${x}" y="${y + 4}" text-anchor="middle" font-size="11" fill="#0d1220" font-weight="700">${n.node_id.replace("rpi-", "")}</text>
+        <text x="${x}" y="${y + 34}" text-anchor="middle" font-size="10" fill="#8fa1bd">${etatNoeudTexte}</text>
+        ${badge}`;
+    });
+    const population = populationExacte(etat);
+    const zoneColonie = `<ellipse cx="260" cy="210" rx="118" ry="84"
+      fill="rgba(88,166,255,0.07)" stroke="var(--bord)" stroke-dasharray="4 4"></ellipse>`;
+    svg.innerHTML =
+      zoneColonie +
+      liens +
+      dessinerDepenses(population, positions, noeuds, etat) +
+      dessinerCommercants(population) +
+      dessinerClients(population) +
+      points.join("") +
+      dessinerPanneauPopulation(population, etat);
+  }
+
+  function formatAction(evenement) {
+    const args = evenement.arguments || {};
+    if (evenement.tool === "spawn_users") {
+      return `spawn_users ×${args.count ?? "?"} · ${args.profile ?? ""}`.trim();
+    }
+    if (evenement.tool === "trigger_transition") {
+      return `trigger_transition · ${args.type ?? ""}`.trim();
+    }
+    if (evenement.tool === "mutate_network") {
+      let libelle = `mutate_network · ${args.action ?? ""}`.trim();
+      if (args.target_node) libelle += ` · ${args.target_node}`;
+      if (args.latency_ms) libelle += ` (${args.latency_ms} ms)`;
+      return libelle;
+    }
+    return String(evenement.tool || "—");
+  }
+
+  function mettreAJourBandeau(etat) {
+    const runner = (etat && etat.runner) || {};
+    const dernierTour = [...evenements]
+      .reverse()
+      .find((e) => e.event === "turn" || e.event === "harness_action");
+    let numeroPhase = typeof runner.phase === "number" ? runner.phase : null;
+    if (!numeroPhase && dernierTour && typeof dernierTour.phase === "number") {
+      numeroPhase = dernierTour.phase;
+    }
+    $("phase-titre").textContent = numeroPhase
+      ? `Phase ${numeroPhase} — ${ETAT_CIBLES[numeroPhase] || ""}`.trim()
+      : "Phase — en attente d'état";
+    $("phase-statut").textContent = runner.status || "—";
+    if (dernierTour) {
+      $("scenario-hypothesis").textContent =
+        dernierTour.hypothesis || "(action du harnais, sans hypothèse)";
+      $("scenario-action").textContent = formatAction(dernierTour);
+    } else {
+      $("scenario-hypothesis").textContent =
+        "En attente d'événements (journal vide)…";
+      $("scenario-action").textContent = "—";
+    }
+  }
+
+  function afficherEvenements() {
+    const journal = $("journal-gemma");
+    const tours = evenements.filter(e => e.event === "turn" || e.event === "harness_action").slice(-40).reverse();
+    if (!tours.length) {
+      journal.innerHTML = '<p class="vide">Aucune hypothèse ni action chargée (reports/gemma4-lifecycle-events.jsonl).</p>';
+    } else {
+      journal.innerHTML = tours.map(e => `<div class="ligne">
+        <span class="moment">tour ${e.step ?? "?"} · phase ${e.phase ?? "?"}</span><br>
+        <span class="tag">${e.tool}</span> ${e.hypothesis ?? e.summary ?? ""}
+      </div>`).join("");
+    }
+    const findings = evenements.filter(e => e.event === "validation_error" || e.event === "action_error"
+      || e.event === "memory_guard" || (e.findings && e.findings.length));
+    const bloc = $("journal-findings");
+    if (!findings.length) {
+      bloc.innerHTML = '<p class="vide">Aucun finding ni point de vigilance.</p>';
+    } else {
+      bloc.innerHTML = findings.slice(-40).reverse().map(e => {
+        let severite = "mineur";
+        if (e.event === "memory_guard" || e.event === "action_error") severite = "critique";
+        if (e.event === "validation_error") severite = "majeur";
+        const libelles = { critique: "Critique", majeur: "Majeur", mineur: "Mineur" };
+        return `<div class="ligne"><span class="tag ${severite}">${libelles[severite]}</span>
+          <span class="moment">${e.event}</span><br>${e.error ?? e.reason ?? ""}</div>`;
+      }).join("");
+    }
+    afficherPhases();
+    mettreAJourBandeau(etatCourant);
+  }
+
+  function appliquerEtat(etat) {
+    etatCourant = etat || {};
+    dessinerFourmiliere(etatCourant);
+    afficherMetriques(etatCourant);
+    mettreAJourBandeau(etatCourant);
+  }
+
+  async function lireLiveState() {
+    const reponse = await fetch("reports/live_state.json", { cache: "no-store" });
+    if (!reponse.ok) throw new Error("live_state.json indisponible (HTTP " + reponse.status + ")");
+    return reponse.json();
+  }
+
+  async function lireEvenements() {
+    const reponse = await fetch("reports/gemma4-lifecycle-events.jsonl", { cache: "no-store" });
+    if (!reponse.ok) return [];
+    const texte = await reponse.text();
+    const lignes = texte.split("\n").filter(l => l.trim());
+    try {
+      return lignes.slice(-200).map(l => JSON.parse(l));
+    } catch (erreur) {
+      return lignes.slice(-200).map(l => { try { return JSON.parse(l); } catch (_) { return null; } })
+        .filter(Boolean);
+    }
+  }
+
+  function activerModeLive() {
+    mode = "live";
+    $("btn-live").classList.add("actif");
+    $("btn-replay").classList.remove("actif");
+    $("info-replay").hidden = true;
+  }
+
+  function activerModeReplay() {
+    mode = "replay";
+    $("btn-live").classList.remove("actif");
+    $("btn-replay").classList.add("actif");
+    $("info-replay").hidden = false;
+    $("fichier-replay").click();
+  }
+
+  function chargerReplay(fichier) {
+    const lecteur = new FileReader();
+    lecteur.onload = () => {
+      const contenu = String(lecteur.result || "");
+      if (fichier.name.endsWith(".jsonl") || (!contenu.trim().startsWith("{") && contenu.includes("\n"))) {
+        evenements = contenu.split("\n").filter(l => l.trim())
+          .map(l => { try { return JSON.parse(l); } catch (_) { return null; } }).filter(Boolean);
+        afficherEvenements();
+      } else {
+        try { appliquerEtat(JSON.parse(contenu)); } catch (_) { appliquerEtat({}); }
+      }
+    };
+    lecteur.readAsText(fichier);
+  }
+
+  async function boucle() {
+    if (mode !== "live") { window.setTimeout(boucle, 1000); return; }
+    try {
+      const etat = await lireLiveState();
+      $("statut-lecture").textContent = "live_state.json lu · h" + (etat.height ?? "?");
+      appliquerEtat(etat);
+    } catch (erreur) {
+      $("statut-lecture").textContent = "live_state.json absent ou vide — en attente du banc.";
+      appliquerEtat({});
+    }
+    try {
+      const nouveaux = await lireEvenements();
+      if (nouveaux.length) { evenements = nouveaux; afficherEvenements(); }
+    } catch (erreur) { /* journal absent : toléré */ }
+    window.setTimeout(boucle, 1000);
+  }
+
+  $("btn-live").addEventListener("click", activerModeLive);
+  $("btn-replay").addEventListener("click", activerModeReplay);
+  $("fichier-replay").addEventListener("change", (e) => {
+    if (e.target.files && e.target.files[0]) chargerReplay(e.target.files[0]);
+  });
+  window.addEventListener("unhandledrejection", () => {});
+  boucle();
+})();
+</script>
+</body>
+</html>
