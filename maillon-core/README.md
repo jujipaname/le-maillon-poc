@@ -13,7 +13,7 @@ Noyau d'état déterministe, module énergie et modes d'exécution du projet
 | `maillon-energy` | relevés signés, passerelles, `EnergyBatch` (racine Merkle), `EnergyApplier` |
 | `maillon-isolated` | mode **Site Isolé** : scénario `energy_microgrid` en un seul processus |
 | `maillon-bft` | mode **Village BFT** : le même noyau branché sur le **vrai runtime Malachite 0.5.0** (moteur consensus + libp2p, ML-DSA-65 via les crates vendorisés du PoC `../poc_p1_bft_pq/vendor/`), binaire `maillon-bft-node` |
-| `maillon-cli` | commandes de reproduction et métriques JSON |
+| `maillon-cli` | commandes de reproduction et métriques JSON, serveur web P1 Énergie (`serve-dashboard`) |
 
 Règles : aucun flottant dans crypto/state/energy (u64/i64, `checked_*`) ;
 encodage canonique binaire + BLAKE3 ; `#![forbid(unsafe_code)]`.
@@ -101,11 +101,55 @@ cargo run --release -q -p maillon-cli -- energy-compare
 # écrit metrics/energy-both-modes.json
 ```
 
+## Serveur web P1 Énergie (`serve-dashboard`, chantier 2)
+
+Interface web dédiée **P1 Énergie**, totalement indépendante du dashboard
+P0 (`:8091`) : port **8092** par défaut, processus séparé, page autonome
+(`web/index.html`, aucune ressource CDN).
+
+```sh
+cd maillon-core
+cargo run --release -p maillon-cli -- serve-dashboard
+# → http://127.0.0.1:8092 (indépendant du dashboard P0 :8091)
+```
+
+Options : `--bind` (`127.0.0.1`), `--port` (`8092`, `0` = port éphémère pour
+les tests), `--web-dir` (défaut `maillon-core/web`), `--metrics-dir` (défaut
+`maillon-core/metrics`), `--data-dir` (défaut `maillon-core/var`). L'URL
+réelle est affichée sur stdout au démarrage, y compris avec `--port 0`.
+
+Endpoints :
+
+- `GET /` — page P1 Énergie (12 compteurs, 2 passerelles, 48 lots, 24 pas,
+  réduction 288 → 48 = 83,3 %, badge conservation, comparatif Site Isolé vs
+  Village BFT, scène animée, boutons « Rejouer Site Isolé / Village BFT ») ;
+- `GET /web/<fichier>` — fichiers statiques (traversée de chemin refusée) ;
+- `GET /api/metrics` — bundle JSON des deux modes (`energy-both-modes.json`
+  s'il existe, sinon recalculé à la volée depuis
+  `energy-isolated.json` + `energy-bft.json` via `both_modes_report`) ;
+- `GET /metrics/<fichier>.json` — fichier de métriques brut ;
+- `GET /api/status` — drapeaux « en cours » + dernier run de chaque mode ;
+- `POST /api/run/isolated` — exécute réellement le scénario Site Isolé
+  (quelques centaines de ms, synchrone) puis met à jour
+  `metrics/energy-isolated.json` et `metrics/energy-both-modes.json`
+  (écriture atomique tmp + rename ; en cas d'échec, aucun fichier touché) ;
+- `POST /api/run/bft` — exécute réellement l'E2E Village BFT (4 nœuds
+  Malachite réels, ~1 min) dans un thread de fond ; la réponse est
+  immédiate (`started: true`) et la page interroge `/api/status` jusqu'à la
+  fin. Un seul run à la fois (les requêtes concurrentes reçoivent HTTP 409,
+  jamais d'interblocage).
+
+Dépendance serveur minimale : `tiny_http 0.12` (sans `log`, sans TLS),
+ajoutée au workspace pour ce chantier. Les tests correspondants sont dans
+`crates/maillon-cli/tests/dashboard.rs` (le vrai run BFT via l'endpoint est
+marqué `#[ignore]`, cf. `cargo test --release -p maillon-cli --test
+dashboard -- --ignored --nocapture`).
+
 ## Tests
 
 ```sh
 cd maillon-core
-cargo test --release --workspace          # 93 tests verts (1 test E2E ignoré)
+cargo test --release --workspace          # 130 tests verts (2 ignérés : E2E réseau réel + vrai run BFT du dashboard)
 cargo test --release -p maillon-bft --test e2e_network -- --ignored --nocapture
                                           # E2E réseau réel 4 nœuds (~1 min)
 ```
@@ -113,7 +157,9 @@ cargo test --release -p maillon-bft --test e2e_network -- --ignored --nocapture
 L'E2E réseau réel est marqué `#[ignore]` (trop lourd pour le test par
 défaut) ; il utilise exactement le même code d'orchestration que la CLI
 `energy-bft` et a été exécuté réellement (voir
-`metrics/energy-bft-run-*.txt`).
+`metrics/energy-bft-run-*.txt`). Le vrai run BFT déclenché via
+`POST /api/run/bft` du serveur P1 Énergie est lui aussi marqué `#[ignore]`
+(dépend du port 8092 local et de 4 nœuds réels).
 
 ## Vérification formelle
 
