@@ -7,6 +7,7 @@ from le_maillon.scenarios.attacks import (
     AttackSybilFloodScenario,
     ByzantineAttackScenario,
 )
+from le_maillon.scenarios.energy_microgrid import EnergyMicrogridScenario
 from le_maillon.scenarios.first_payment import FirstPaymentScenario
 from le_maillon.scenarios.load_test import LoadTestScenario
 from le_maillon.scenarios.partition import NetworkPartitionScenario
@@ -23,6 +24,7 @@ PUBLIC_SCENARIO_NAMES = (
     "network_partition",
     "supply_chain_loop",
     "validator_rotation",
+    "energy_microgrid",
 )
 
 
@@ -52,6 +54,8 @@ async def register_scenarios(simulator: NetworkSimulator) -> ScenarioRunner:
     )
     rotation = ValidatorRotationScenario()
     await simulator.register_scenario(rotation.name, rotation.run)
+    microgrid = EnergyMicrogridScenario()
+    await simulator.register_scenario(microgrid.name, microgrid.run)
     return runner
 
 
