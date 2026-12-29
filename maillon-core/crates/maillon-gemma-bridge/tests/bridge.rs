@@ -715,10 +715,8 @@ fn report_file_is_valid_json_with_the_expected_shape() {
 #[test]
 #[ignore = "lourd : E2E BFT réel 4 nœuds (~1 min), cf. PREUVES.md"]
 fn bft_node_failover_with_real_binary_is_ok() {
-    let Some(binary) = real_binary() else {
-        eprintln!("skip : binaire maillon non construit");
-        return;
-    };
+    let binary = real_binary()
+        .expect("binaire maillon requis pour le test BFT réel (cargo build --release --workspace)");
     let dir = tmpdir("bft-real");
     let mut options = options_for(&dir, binary);
     options.work_dir = dir.join("work");
@@ -732,15 +730,15 @@ fn bft_node_failover_with_real_binary_is_ok() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Gemma 4 **réel** sur 127.0.0.1:8080 : ignoré par défaut ; si le serveur
-/// est absent, note honnête et fin propre (pas de faux succès).
+/// Gemma 4 **réel** sur 127.0.0.1:8080 : ignoré par défaut ; échoue
+/// explicitement si le serveur ou le binaire est absent (pas de faux succès).
 #[test]
 #[ignore = "réseau : serveur Gemma 4 local requis (127.0.0.1:8080)"]
 fn real_gemma_planner_decides_when_server_present() {
-    if !endpoint_reachable("127.0.0.1", 8080) {
-        eprintln!("skip : aucun serveur Gemma/OpenAI-compatible sur 127.0.0.1:8080");
-        return;
-    }
+    assert!(
+        endpoint_reachable("127.0.0.1", 8080),
+        "serveur Gemma 4/OpenAI-compatible requis sur 127.0.0.1:8080 pour ce test réel"
+    );
     let dir = tmpdir("gemma-real");
     let binary = real_binary().expect("binaire maillon construit");
     let backend = maillon_gemma_bridge::openai::OpenAiCompatLlmBackend {
