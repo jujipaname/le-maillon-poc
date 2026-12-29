@@ -5,6 +5,11 @@
 //!   synthétiques (et les écrit dans FILE si `--out`) ;
 //! - `maillon verify-state [--data-dir DIR]` : reprise à froid + vérification
 //!   complète du registre, rapport JSON ;
+//! - `maillon energy-bft --nodes N --target-blocks M [--data-dir DIR] [--out FILE]` :
+//!   scénario `energy_microgrid` Village BFT (4 vrais nœuds Malachite 0.5.0) ;
+//! - `maillon validator-rotation [--out FILE]` : rotation réelle `V7 → V8`
+//!   par epoch (chantier 3, multisig + porte d'admission d'epoch), JSON
+//!   métriques vérifié par le pont `maillon-gemma-bridge` ;
 //! - `maillon serve-dashboard [--bind ADDR] [--port PORT] [--web-dir DIR]
 //!   [--metrics-dir DIR] [--data-dir DIR]` : serveur web P1 Énergie autonome
 //!   (chantier 2), port 8092 par défaut, indépendant du dashboard P0 8091.
@@ -81,6 +86,16 @@ enum Commands {
         /// Rapport comparatif produit.
         #[arg(long, default_value = "metrics/energy-both-modes.json")]
         out: PathBuf,
+    },
+    /// Rotation de validateur réelle `V7 → V8` par epoch (chantier 3) :
+    /// rotation multisig ML-DSA-65 sur 7 validateurs actifs via le noyau
+    /// `maillon-state`, blocs chaînés avant/après, rejet de `V_old` /
+    /// admission de `V_new` par la porte d'epoch `maillon-bft`. JSON
+    /// métriques vérifié par le pont `maillon-gemma-bridge`.
+    ValidatorRotation {
+        /// Écrit les métriques JSON dans ce fichier.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Serveur web P1 Énergie autonome (chantier 2) : page dédiée + API
     /// métriques + endpoints de relance locale. Port **8092** par défaut,
@@ -172,6 +187,18 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(&out, &json)?;
+            Ok(())
+        }
+        Commands::ValidatorRotation { out } => {
+            let metrics = maillon_cli::rotation::run_validator_rotation()?;
+            let json = serde_json::to_string_pretty(&metrics)?;
+            println!("{json}");
+            if let Some(path) = out {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&path, &json)?;
+            }
             Ok(())
         }
         Commands::ServeDashboard {

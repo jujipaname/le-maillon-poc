@@ -7,3 +7,7 @@
 
 /// Serveur P1 Énergie autonome (commande `serve-dashboard`, chantier 2).
 pub mod dashboard;
+/// Scénario de rotation de validateur `V7 → V8` (chantier 3), exposé par la
+/// sous-commande `validator-rotation` et piloté par le pont
+/// `maillon-gemma-bridge`.
+pub mod rotation;

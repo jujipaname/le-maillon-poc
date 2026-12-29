@@ -26,6 +26,10 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 tiny_http.workspace = true
+thiserror.workspace = true
+# Table de correspondance `ValidatorId -> Address` du registre d'epoch
+# (`maillon-bft`), utilisée par la sous-commande `validator-rotation`.
+malachitebft-test.workspace = true
 
 [dev-dependencies]
 
