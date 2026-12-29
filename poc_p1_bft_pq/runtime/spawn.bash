@@ -80,4 +80,3 @@ echo "Press Ctrl+C to stop the nodes."
 
 # Keep the script running
 while true; do sleep 1; done
-

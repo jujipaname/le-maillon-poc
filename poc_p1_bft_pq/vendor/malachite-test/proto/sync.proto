@@ -62,4 +62,3 @@ message SyncResponse {
     ValueResponse value_response = 1;
   }
 }
-

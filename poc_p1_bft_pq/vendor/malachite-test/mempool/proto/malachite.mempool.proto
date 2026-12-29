@@ -7,4 +7,3 @@ import "google/protobuf/any.proto";
 message MempoolTransactionBatch {
     google.protobuf.Any transaction_batch = 1;
 }
-

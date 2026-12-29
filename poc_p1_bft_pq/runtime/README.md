@@ -49,4 +49,3 @@ $ tail -f nodes/0/logs/node.log
 ```
 
 Press `Ctrl-C` to stop all the nodes.
-
