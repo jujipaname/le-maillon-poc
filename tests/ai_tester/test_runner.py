@@ -259,6 +259,74 @@ def _payload_actions(actions: list[dict]) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_live_state_written_after_each_action_with_updated_at(
+    tmp_path, monkeypatch
+):
+    """Mission live : live_state écrit après CHAQUE action, updated_at UTC."""
+    import json as json_module
+    from datetime import datetime
+
+    import le_maillon.ai_tester.runner as runner_module
+
+    appels: list[dict] = []
+    original = runner_module._ecrire_atomique
+
+    def espion(path, texte):
+        appels.append({"path": str(path), "json": json_module.loads(texte)})
+        return original(path, texte)
+
+    monkeypatch.setattr(runner_module, "_ecrire_atomique", espion)
+
+    llm = ScriptedLLM(
+        [
+            json.dumps(
+                _payload_actions(
+                    [
+                        {"tool": "get_network_state", "arguments": {}},
+                        {
+                            "tool": "spawn_users",
+                            "arguments": {"count": 5, "profile": "normal"},
+                        },
+                        {
+                            "tool": "spawn_users",
+                            "arguments": {"count": 3, "profile": "normal"},
+                        },
+                    ]
+                ),
+                ensure_ascii=False,
+            )
+        ]
+    )
+    runner = LifecycleRunner(
+        _config(tmp_path, dry_run=False, max_steps=1, phase_turn_limit=20),
+        llm=llm,
+    )
+    result = await runner.run()
+
+    assert result.metrics["virtual_users"]["total"] == 8
+    # Une écriture par action : un instantané à 5 (après la 1re inscription)
+    # puis un à 8 (après la 2e) — preuve que le dashboard ne reste pas figé
+    # pendant le macro-tour.
+    totaux = [
+        appel["json"].get("virtual_users", {}).get("total")
+        for appel in appels
+        if "virtual_users" in appel["json"]
+    ]
+    assert 5 in totaux and 8 in totaux
+    # updated_at présent, ISO UTC parsable, dans chaque écriture.
+    assert appels
+    horodatages = [appel["json"].get("updated_at") for appel in appels]
+    assert all(horodatages)
+    for horodatage in horodatages:
+        datetime.fromisoformat(horodatage)
+        assert horodatage.endswith("+00:00")
+    # Écriture atomique : le fichier final est un JSON complet avec updated_at.
+    live = json.loads(result.live_state_path.read_text("utf-8"))
+    assert live["updated_at"]
+    datetime.fromisoformat(live["updated_at"])
+
+
+@pytest.mark.asyncio
 async def test_invalid_json_gets_one_correction_attempt_then_executes(tmp_path):
     valid_spawn = json.dumps(
         {

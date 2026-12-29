@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -18,6 +19,10 @@ _SRC = ROOT / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from le_maillon.ai_tester.dashboard_link import (
+    RefusLiaisonError,
+    link_dashboard_to_run,
+)
 from le_maillon.ai_tester.runner import LifecycleRunner, RunnerConfig  # noqa: E402
 
 
@@ -89,6 +94,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--var-root", default="var", help="racine des données du simulateur (défaut var)"
     )
     parser.add_argument(
+        "--dashboard-dir",
+        default=None,
+        help=(
+            "dossier dashboard à lier au run (défaut : GEMMA_DASHBOARD_DIR, "
+            "puis /tmp/gemma4-dashboard s'il existe)"
+        ),
+    )
+    parser.add_argument(
         "--context-window",
         type=int,
         default=7,
@@ -109,6 +122,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def lier_dashboard(args) -> str | None:
+    """Mission live : lie le dashboard au run qui démarre (avant le runner).
+
+    Ordre de résolution : --dashboard-dir, puis GEMMA_DASHBOARD_DIR, puis
+    /tmp/gemma4-dashboard s'il existe déjà. Un refus explicite (vrai fichier
+    non-symlink) n'empêche jamais le run de démarrer.
+    """
+    dashboard_dir = args.dashboard_dir or os.environ.get("GEMMA_DASHBOARD_DIR")
+    if not dashboard_dir:
+        repli = Path("/tmp/gemma4-dashboard")
+        if repli.exists():
+            dashboard_dir = str(repli)
+    if not dashboard_dir:
+        return None
+    try:
+        resultat = link_dashboard_to_run(dashboard_dir, Path(args.report_dir))
+    except RefusLiaisonError as exc:
+        return f"REFUSÉ ({exc})"
+    return (
+        f"{resultat['mode']} → {resultat['report_dir']} "
+        f"(liens : {', '.join(resultat['lies']) or 'dossier entier'})"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -126,6 +163,9 @@ def main(argv: list[str] | None = None) -> int:
         phase_turn_limit=args.phase_turn_limit,
         max_duration_s=args.max_duration,
     )
+    liaison = lier_dashboard(args)
+    if liaison:
+        print(f"Dashboard: {liaison}")
     result = asyncio.run(LifecycleRunner(config).run())
     print(f"Statut: {result.status}")
     if result.reason:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +31,8 @@ def test_cli_dry_run_realistic_produces_report(tmp_path):
             str(tmp_path / "reports"),
             "--var-root",
             str(tmp_path / "var"),
+            "--dashboard-dir",
+            str(tmp_path / "dashboard"),
         ],
         cwd=ROOT,
         capture_output=True,
@@ -45,6 +48,14 @@ def test_cli_dry_run_realistic_produces_report(tmp_path):
     assert "realistic" in content
     assert "Recommandations P1" in content
     assert "COMPLETED" in result.stdout
+    # Mission live : le dashboard temporaire est lié au run lancé.
+    assert "Dashboard:" in result.stdout
+    dashboard_reports = tmp_path / "dashboard" / "reports"
+    # reports manquant → créé comme symlink vers le dossier du run.
+    assert dashboard_reports.is_symlink()
+    assert json.loads(
+        (dashboard_reports / "live_state.json").read_text("utf-8")
+    )["updated_at"]
 
 
 def test_cli_rejects_nodes_outside_4_to_10(tmp_path):
@@ -59,6 +70,8 @@ def test_cli_rejects_nodes_outside_4_to_10(tmp_path):
             str(tmp_path / "reports"),
             "--var-root",
             str(tmp_path / "var"),
+            "--dashboard-dir",
+            str(tmp_path / "dashboard"),
         ],
         cwd=ROOT,
         capture_output=True,

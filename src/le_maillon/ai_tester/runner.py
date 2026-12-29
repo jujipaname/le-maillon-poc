@@ -14,6 +14,7 @@ import os
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,14 @@ from le_maillon.ai_tester.testbed import (
 )
 
 MAX_CONSECUTIVE_LLM_ERRORS = 3
+
+
+def _ecrire_atomique(path: Path, texte: str) -> None:
+    """Écriture atomique : fichier temporaire puis os.replace (jamais de JSON
+    partiel visible par le dashboard)."""
+    temporaire = path.with_name(path.name + ".tmp")
+    temporaire.write_text(texte, encoding="utf-8")
+    os.replace(temporaire, path)
 
 PHASE_NAMES = {
     1: "Mise en service",
@@ -283,6 +292,9 @@ class LifecycleRunner:
                 "label": "live_state",
                 "profile": cfg.profile,
                 "dry_run": cfg.dry_run,
+                "updated_at": datetime.now(timezone.utc).isoformat(
+                    timespec="milliseconds"
+                ),
                 "runner": {
                     "status": status,
                     "profile": cfg.profile,
@@ -304,8 +316,9 @@ class LifecycleRunner:
                 payload["memory"] = guard.sample()
             except Exception:  # noqa: BLE001 - état live best effort
                 payload["memory"] = {}
-            live_state_path.write_text(
-                json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+            _ecrire_atomique(
+                live_state_path,
+                json.dumps(payload, ensure_ascii=False),
             )
 
         monitor_interval = getattr(guard, "monitor_interval_s", None)
@@ -577,6 +590,7 @@ class LifecycleRunner:
                                 ),
                             }
                         )
+                        write_live_state()
                         break
                     except Exception as exc:  # noqa: BLE001 - constat Python
                         sequence_interrompue = (
@@ -603,6 +617,7 @@ class LifecycleRunner:
                                 "error": f"{type(exc).__name__}: {exc}"[:2000],
                             }
                         )
+                        write_live_state()
                         break
                     correction_error = None
                     dernier_resultat = resultat
@@ -625,6 +640,10 @@ class LifecycleRunner:
                         {"tool": outil, "summary": resumé}
                     )
                     dernieres_actions = dernieres_actions[-3:]
+                    # Mission live : état écrit après CHAQUE action (et ses
+                    # métriques intermédiaires) — le dashboard ne reste pas
+                    # figé pendant un macro-tour.
+                    write_live_state()
                     if outil != "get_network_state":
                         # Invariant critique : intégrité Python après chaque
                         # action mutatrice ; casse → arrêt immédiat de la
@@ -652,6 +671,7 @@ class LifecycleRunner:
                                     ),
                                 }
                             )
+                            write_live_state()
                             break
 
                 for finding in parsed.findings:
