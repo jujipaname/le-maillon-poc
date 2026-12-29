@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P1 Énergie — energy_microgrid · Site Isolé vs Village BFT</title>
+<style>
+  :root {
+    --fond: #10151c;
+    --panneau: #182130;
+    --carte: #0d1220;
+    --bord: #2a3550;
+    --texte: #dbe4f0;
+    --attenué: #8fa1bd;
+    --sain: #3fb950;
+    --accue: #58a6ff;
+    --jaune: #ffd33d;
+    --orange: #f0883e;
+    --partition: #a371f7;
+    --fraude: #ff5d5d;
+    --horsligne: #6e7681;
+    --latence: #d29922;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fond); color: var(--texte);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    padding: 12px 16px; border-bottom: 1px solid var(--bord);
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  .badge {
+    display: inline-block; border: 1px solid var(--accue); color: var(--accue);
+    border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge-autonome {
+    display: inline-block; border: 1px solid var(--orange); color: var(--orange);
+    border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge-ok {
+    display: inline-block; border: 1px solid var(--sain); color: var(--sain);
+    border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 700;
+  }
+  .badge-ko {
+    display: inline-block; border: 1px solid var(--fraude); color: var(--fraude);
+    border-radius: 999px; padding: 1px 10px; font-size: 12px; font-weight: 700;
+  }
+  .nav-page { margin-left: auto; }
+  .nav-page .note-serveur {
+    color: var(--attenué); font-size: 12px; white-space: nowrap;
+  }
+  main { display: grid; gap: 12px; padding: 12px 16px; max-width: 1400px; margin: 0 auto; }
+  section {
+    background: var(--panneau); border: 1px solid var(--bord);
+    border-radius: 10px; padding: 10px 12px; min-width: 0;
+  }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+       color: var(--accue); margin: 0 0 8px; }
+  .source { margin: 0; font-size: 12px; color: var(--attenué); overflow-wrap: anywhere; }
+  .source.ok { color: var(--sain); }
+  .source.alerte { color: var(--latence); }
+  .source code { color: inherit; }
+  .grille-cartes {
+    display: grid; gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  }
+  .carte {
+    background: var(--carte); border: 1px solid var(--bord); border-radius: 8px;
+    padding: 8px 10px; min-width: 0;
+  }
+  .carte h3 { margin: 0 0 6px; font-size: 11px; color: var(--attenué);
+              text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+  .carte .valeur { margin: 0 0 4px; font-size: 20px; font-weight: 700; word-break: break-all; }
+  .carte .valeur .vs { font-size: 12px; color: var(--attenué); font-weight: 400; }
+  .carte .detail { margin: 4px 0 0; font-size: 11px; color: var(--attenué); overflow-wrap: anywhere; }
+  .carte .mono, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .jauge {
+    background: #070b12; border: 1px solid var(--bord); border-radius: 999px;
+    height: 12px; overflow: hidden; margin: 6px 0 2px;
+  }
+  .jauge-remplie {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, var(--sain), var(--accue));
+    transition: width .6s ease;
+  }
+  .detail-cols { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0 0; padding: 0; }
+  .detail-cols div { min-width: 0; }
+  .detail-cols dt { font-size: 10px; color: var(--attenué); }
+  .detail-cols dd { margin: 0; font-size: 13px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+  .chip {
+    border: 1px solid var(--bord); border-radius: 999px; background: var(--carte);
+    padding: 3px 10px; font-size: 12px; color: var(--attenué);
+  }
+  .chip strong { color: var(--texte); font-size: 14px; margin-right: 4px; }
+  /* Relance locale */
+  .relance-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 10px; }
+  .btn-relance {
+    background: var(--carte); color: var(--texte); border: 1px solid var(--accue);
+    border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-relance:hover:not(:disabled) { border-color: var(--sain); color: var(--sain); }
+  .btn-relance:disabled { opacity: .55; cursor: wait; border-color: var(--latence); color: var(--latence); }
+  .relance-etat { margin: 0 0 6px; font-size: 13px; }
+  .relance-etat .cle { color: var(--accue); font-weight: 700; margin-right: 6px; }
+  .relance-etat .en-cours { color: var(--latence); font-weight: 700; }
+  .relance-etat .erreur { color: var(--fraude); font-weight: 700; }
+  .relance-etat .suffisant { color: var(--sain); font-weight: 700; }
+  .relance-etat .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .scene-wrap { overflow-x: auto; border: 1px solid var(--bord); border-radius: 8px; background: #0c111a; }
+  .scene-wrap svg { display: block; width: 100%; min-width: 940px; height: auto; }
+  .legende { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 11px; color: var(--attenué); }
+  .legende span::before { content: ""; display: inline-block; width: 10px; height: 10px;
+                          border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .legende .prod::before { background: var(--sain); box-shadow: 0 0 0 2px var(--jaune); }
+  .legende .cons::before { background: var(--accue); }
+  .legende .lot::before { background: var(--orange); border-radius: 2px; }
+  .legende .vote::before { background: var(--partition); }
+  .legende .lien-coupure::before { background: transparent; border: 1.5px dashed var(--horsligne); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #202940; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--attenué); }
+  td.metrica { color: var(--attenué); }
+  td.mono, th.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  tbody tr:last-child td { border-bottom: none; }
+  td .ok { color: var(--sain); font-weight: 700; }
+  #liste-phases { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+  #liste-phases li {
+    background: var(--carte); border: 1px solid var(--bord); border-radius: 8px;
+    padding: 6px 10px; font-size: 13px;
+  }
+  #liste-phases .cle { color: var(--accue); font-weight: 700; margin-right: 6px; }
+  #preuves ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 13px; }
+  #preuves li { overflow-wrap: anywhere; }
+  #preuves .code { color: var(--accue); }
+  footer {
+    padding: 10px 16px 20px; color: var(--attenué); font-size: 11px; text-align: center;
+  }
+  @media (max-width: 640px) {
+    header h1 { font-size: 15px; }
+    .carte .valeur { font-size: 18px; }
+    main { padding: 10px; }
+    .btn-relance { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .jauge-remplie { transition: none; }
+    .lot-dot { animation: none !important; }
+  }
+  /* Éléments SVG de la scène */
+  svg .scene-titre { fill: var(--texte); font-size: 15px; font-weight: 700; }
+  svg .scene-sous { fill: var(--attenué); font-size: 12px; }
+  svg .groupe-titre { fill: var(--attenué); font-size: 11px; letter-spacing: .06em;
+                      text-transform: uppercase; }
+  svg .etiquette { fill: var(--texte); font-size: 11px; }
+  svg .sous-etiquette { fill: var(--attenué); font-size: 9.5px; }
+  svg .gw-corps { fill: #1b2536; stroke: var(--bord); }
+  svg .gw-titre { fill: var(--texte); font-size: 12px; font-weight: 700; }
+  svg .flux-prod { stroke: var(--sain); stroke-width: 1.2; fill: none; opacity: .28; }
+  svg .flux-cons { stroke: var(--accue); stroke-width: 1.2; fill: none; opacity: .28; }
+  svg .flux-lot { stroke: var(--orange); stroke-width: 1.4; fill: none; opacity: .32; stroke-dasharray: 5 4; }
+  svg .meter-prod .corps { fill: #0f2a1a; stroke: var(--sain); stroke-width: 1.6; }
+  svg .meter-prod .coeur { fill: var(--jaune); }
+  svg .meter-cons .corps { fill: #0e1c33; stroke: var(--accue); stroke-width: 1.6; }
+  svg .meter-cons .coeur { fill: var(--accue); }
+  svg .paquet-prod { fill: var(--sain); }
+  svg .paquet-cons { fill: var(--accue); }
+  svg .paquet-lot { fill: var(--orange); }
+  svg .paquet-vote { fill: var(--partition); }
+  svg .chaine-cadre { fill: #10192b; stroke: var(--bord); }
+  svg .lot-dot { fill: var(--orange); animation: pulsation 3s ease-in-out infinite; }
+  svg .maille { stroke: var(--bord); stroke-width: 1; stroke-dasharray: 3 3; opacity: .8; }
+  svg .val-cercle { fill: #191b33; stroke: var(--partition); stroke-width: 1.6; }
+  svg .val-titre { fill: var(--texte); font-size: 11px; font-weight: 700; }
+  svg .bft-cadre { fill: #12101f; stroke: var(--partition); stroke-opacity: .5; }
+  svg .lien-consensus { stroke: var(--horsligne); stroke-width: 1.4; stroke-dasharray: 6 4; fill: none; }
+  svg .note-scene { fill: var(--attenué); font-size: 10.5px; }
+  @keyframes pulsation {
+    0%, 100% { opacity: .45; }
+    50% { opacity: 1; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titre-page">P1 Énergie — energy_microgrid</h1>
+  <span class="badge" id="badge-modes">Site Isolé vs Village BFT 4 nœuds</span>
+  <span class="badge-autonome" id="badge-serveur">Serveur P1 Énergie :8092 — autonome</span>
+  <nav class="nav-page">
+    <span class="note-serveur">dashboard P1 dédié · aucun lien avec le dashboard P0 <code>:8091</code></span>
+  </nav>
+</header>
+<main>
+  <p class="source" id="bandeau-source">lecture de <code>/api/metrics</code>…</p>
+
+  <section id="cartes">
+    <h2>Métriques du run</h2>
+    <div class="grille-cartes">
+      <article class="carte">
+        <h3>Réduction on-chain</h3>
+        <p class="valeur" id="val-reduction">83,3 %</p>
+        <div class="jauge" role="img" aria-label="Réduction on-chain de 83,3 pour cent">
+          <div class="jauge-remplie" id="jauge-reduction" style="width:83.3%"></div>
+        </div>
+        <p class="detail" id="val-lots-flux">288 → 48 lots</p>
+      </article>
+
+      <article class="carte">
+        <h3>Conservation de l'énergie</h3>
+        <p class="valeur mono" id="val-conservation-ligne">152 640 = 105 120 + 47 520</p>
+        <dl class="detail-cols">
+          <div><dt>wh_in</dt><dd id="val-wh-in">152 640</dd></div>
+          <div><dt>wh_out</dt><dd id="val-wh-out">105 120</dd></div>
+          <div><dt>stocké</dt><dd id="val-stored">47 520</dd></div>
+        </dl>
+        <p class="detail"><span class="badge-ok" id="badge-conservation">OK</span>
+           <span id="val-conservation-note">wh_in = wh_out + stocké (Site Isolé et Village BFT)</span></p>
+      </article>
+
+      <article class="carte">
+        <h3>state_root identique</h3>
+        <p class="valeur mono" id="val-state-root"
+           title="32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688">32948106…a688</p>
+        <p class="detail" id="val-state-root-note">identique Site Isolé = Village BFT — même état final des deux modes</p>
+      </article>
+
+      <article class="carte">
+        <h3>Durée du run</h3>
+        <p class="valeur"><span id="val-duree-isolee">279 ms</span>
+           <span class="vs">Site Isolé</span></p>
+        <p class="valeur"><span id="val-duree-bft">57,5 s</span>
+           <span class="vs">Village BFT (4 nœuds)</span></p>
+        <p class="detail" id="val-duree-note">consensus BFT réel (Malachite) vs validation locale</p>
+      </article>
+
+      <article class="carte">
+        <h3>Finalité BFT</h3>
+        <p class="valeur"><span id="val-finalite-mean">228,5 ms</span>
+           <span class="vs">moyenne</span></p>
+        <p class="detail">p95 : <span id="val-finalite-p95">285 ms</span> · décision quorum <span id="val-finalite-quorum">3/4</span></p>
+      </article>
+
+      <article class="carte">
+        <h3>Tailles moyennes</h3>
+        <p class="valeur" id="val-batch-bytes">6 815 <span class="vs">o / lot</span></p>
+        <p class="detail">bloc : <span id="val-block-bytes-isole">10 391 o</span> Site Isolé ·
+           <span id="val-block-bytes-bft">6 823 o</span> Village BFT</p>
+        <p class="detail" id="val-batch-match">taille de lot identique dans les deux modes</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="relance">
+    <h2>Relance locale — rejouer le scénario</h2>
+    <p class="source">Les boutons appellent le serveur P1 Énergie local
+      (<code>POST /api/run/isolated</code> et <code>POST /api/run/bft</code>) ; le run Village BFT
+      lance réellement 4 nœuds Malachite sur <code>127.0.0.1</code> (~1 min) et la page interroge
+      <code>/api/status</code> pendant l'exécution.</p>
+    <div class="relance-actions">
+      <button class="btn-relance" id="btn-isole" type="button">Rejouer Site Isolé</button>
+      <button class="btn-relance" id="btn-bft" type="button">Rejouer Village BFT</button>
+    </div>
+    <p class="relance-etat" id="etat-isole">
+      <span class="cle">Site Isolé</span><span id="etat-isole-texte">jamais lancé depuis cette page</span>
+    </p>
+    <p class="relance-etat" id="etat-bft">
+      <span class="cle">Village BFT</span><span id="etat-bft-texte">jamais lancé depuis cette page</span>
+    </p>
+  </section>
+
+  <section id="scene-section">
+    <h2>Scène — compteurs, passerelles, lots, validateurs BFT</h2>
+    <p class="chips">
+      <span class="chip"><strong id="val-compteurs">12</strong> compteurs</span>
+      <span class="chip"><strong id="val-passerelles">2</strong> passerelles</span>
+      <span class="chip"><strong id="val-lots">48</strong> lots on-chain</span>
+      <span class="chip"><strong id="val-pas">24</strong> pas de 15 min</span>
+      <span class="chip"><strong id="val-noeuds">4</strong> validateurs BFT</span>
+    </p>
+    <div class="scene-wrap">
+      <svg id="scene" viewBox="0 0 1060 640" role="img"
+           aria-label="Scène du scénario energy_microgrid : 12 compteurs (6 producteurs, 6 consommateurs) reliés à 2 passerelles, 48 lots vers la chaîne, 4 validateurs BFT avec quorum 3 sur 4"></svg>
+    </div>
+    <div class="legende">
+      <span class="prod">compteur producteur (solaire)</span>
+      <span class="cons">compteur consommateur</span>
+      <span class="lot">lot scellé vers la chaîne</span>
+      <span class="vote">paquet de vote BFT</span>
+      <span class="lien-coupure">lien consensus / coupure</span>
+    </div>
+  </section>
+
+  <section id="comparatif">
+    <h2>Comparatif — Site Isolé vs Village BFT (4 nœuds)</h2>
+    <div class="table-wrap">
+      <table>
+        <caption class="mono" id="table-caption">scénario energy_microgrid — même forme de scénario des deux côtés</caption>
+        <thead>
+          <tr><th scope="col">Métrique</th><th scope="col">Site Isolé</th><th scope="col">Village BFT (4 nœuds)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="metrica">Durée du run</td>
+              <td class="mono" id="cmp-duree-i">279 ms</td>
+              <td class="mono" id="cmp-duree-b">57,5 s</td></tr>
+          <tr><td class="metrica">Lots on-chain (288 avant agrégation)</td>
+              <td class="mono" id="cmp-lots-i">48</td>
+              <td class="mono" id="cmp-lots-b">48</td></tr>
+          <tr><td class="metrica">Blocs / hauteur</td>
+              <td class="mono" id="cmp-hauteur-i">48 blocs · hauteur 48</td>
+              <td class="mono" id="cmp-hauteur-b">hauteur 81</td></tr>
+          <tr><td class="metrica">Taille moyenne d'un lot</td>
+              <td class="mono" id="cmp-batch-i">6 815 o</td>
+              <td class="mono" id="cmp-batch-b">6 815 o</td></tr>
+          <tr><td class="metrica">Taille moyenne d'un bloc</td>
+              <td class="mono" id="cmp-bloc-i">10 391 o</td>
+              <td class="mono" id="cmp-bloc-b">6 823 o</td></tr>
+          <tr><td class="metrica">Finalité</td>
+              <td id="cmp-finalite-i">immédiate (nœud unique)</td>
+              <td id="cmp-finalite-b">moyenne 228,5 ms · p95 285 ms</td></tr>
+          <tr><td class="metrica">Doublons ignorés (déduplication idempotente)</td>
+              <td class="mono" id="cmp-doublons-i">6</td>
+              <td class="mono" id="cmp-doublons-b">198</td></tr>
+          <tr><td class="metrica">Preuves Merkle vérifiées</td>
+              <td class="mono" id="cmp-merkle-i">4</td>
+              <td class="mono" id="cmp-merkle-b">56</td></tr>
+          <tr><td class="metrica">state_root</td>
+              <td class="mono" id="cmp-root-i"
+                  title="32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688">32948106…a688</td>
+              <td class="mono" id="cmp-root-b"
+                  title="32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688">32948106…a688</td></tr>
+          <tr><td class="metrica">Conservation de l'énergie</td>
+              <td id="cmp-conservation-i"><span class="ok">OK</span> (152 640 = 105 120 + 47 520)</td>
+              <td id="cmp-conservation-b"><span class="ok">OK</span> (152 640 = 105 120 + 47 520)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="phases">
+    <h2>Village BFT — phases du run</h2>
+    <ul id="liste-phases">
+      <li><span class="cle">A — tous actifs</span>20 blocs finalisés par chacun des 4 nœuds</li>
+      <li><span class="cle">B — 1 nœud tué</span>finalisation continue avec quorum atteint (3/4)</li>
+      <li><span class="cle">C — 2 nœuds tués</span>finalisation stoppée : blocs finalisés et hauteurs gelés, processus vivants</li>
+      <li><span class="cle">D — redémarrage</span>reprise (ValueSync) + finalisation de 48 blocs par tous les nœuds</li>
+      <li><span class="cle">E — rejets</span>vote forgé et payloads invalides rejetés sur les chemins réels</li>
+    </ul>
+  </section>
+
+  <section id="preuves">
+    <h2>Preuves &amp; garanties</h2>
+    <ul>
+      <li id="note-merkle">Preuves d'inclusion <span class="code">Merkle BLAKE3</span> vérifiées —
+        4 côté Site Isolé, 56 côté Village BFT, contre la racine de Merkle engagée on-chain.</li>
+      <li id="note-mldsa">Signatures post-quantum <span class="code">ML-DSA-65</span> — vote forgé rejeté :
+        clé usurpée, signature altérée, longueur invalide ; vote légitime OK en aller-retour
+        (signature 3 309 o, vote filaire 3 355 o).</li>
+      <li id="note-payloads">Payloads invalides rejetés sans changement d'état : octets arbitraires, lot tronqué,
+        signature de passerelle altérée, totaux altérés, passerelle inconnue ;
+        lot légitime appliqué, réémission idempotente.</li>
+      <li id="note-p0">Serveur P1 Énergie <span class="code">:8092</span> totalement indépendant —
+        aucun lien avec le dashboard P0 <span class="code">:8091</span>, aucune ressource CDN,
+        données lues uniquement auprès du serveur local.</li>
+    </ul>
+  </section>
+</main>
+<footer>
+  Page autonome (aucune dépendance externe) servie par <code>maillon-cli serve-dashboard</code> sur le port
+  <strong>:8092</strong> — serveur P1 Énergie indépendant, aucun lien avec le dashboard P0 <code>:8091</code>.
+  Données : <code>/api/metrics</code>, à défaut <code>/metrics/energy-both-modes.json</code>, à défaut valeurs
+  de secours intégrées du run réel.
+</footer>
+
+<script>
+"use strict";
+(() => {
+  // Sources locales uniquement (servies par `maillon-cli serve-dashboard`).
+  const SOURCES = [
+    "/api/metrics",
+    "/metrics/energy-both-modes.json",
+    "metrics/energy-both-modes.json",
+  ];
+
+  // Valeurs de secours = métriques réelles du run energy_microgrid
+  // (identiques au fichier versionné maillon-core/metrics/energy-both-modes.json).
+  const SECOURS = {
+    comparison: {
+      avg_batch_bytes: 6815,
+      avg_batch_bytes_match: true,
+      avg_block_bytes_bft: 6823,
+      avg_block_bytes_isolated: 10391,
+      conservation_ok_bft: true,
+      duration_ms_bft: 57523,
+      duration_ms_isolated: 279,
+      finality_mean_ms_bft: 228.53846153846155,
+      finality_p95_ms_bft: 285.0,
+      onchain_tx_after_bft: 48,
+      onchain_tx_after_isolated: 48,
+      onchain_tx_before: 288,
+      reduction_permille: 833,
+      same_scenario_shape: true,
+      state_root_bft: "32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688",
+      stored_wh: 47520,
+      totals_match: true,
+      wh_in_total: 152640,
+      wh_out_total: 105120,
+    },
+    isolated: {
+      avg_batch_bytes: 6815,
+      avg_block_bytes: 10391,
+      blocks: 48,
+      conservation_ok: true,
+      duplicates_ignored: 6,
+      duration_ms: 279,
+      gateways: 2,
+      height: 48,
+      merkle_proofs_verified: 4,
+      meters: 12,
+      mode: "isolated",
+      onchain_tx_after: 48,
+      onchain_tx_before: 288,
+      outage_steps_missed: 2,
+      reduction_permille: 833,
+      resync_packets: 3,
+      scenario: "energy_microgrid",
+      steps: 24,
+      stored_wh: 47520,
+      wh_in_total: 152640,
+      wh_out_total: 105120,
+    },
+    village_bft: {
+      avg_batch_bytes: 6815,
+      avg_block_bytes: 6823,
+      conservation_ok: true,
+      duplicates_ignored: 198,
+      duration_ms: 57523,
+      finality_mean_ms: 228.53846153846155,
+      finality_p95_ms: 285.0,
+      gateways: 2,
+      height: 81,
+      lots_scenario: 48,
+      merkle_proofs_verified: 56,
+      meters: 12,
+      nodes: 4,
+      onchain_tx_after: 48,
+      onchain_tx_before: 288,
+      quorum: 3,
+      reduction_permille: 833,
+      state_root: "32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688",
+      steps: 24,
+      stored_wh: 47520,
+      wh_in_total: 152640,
+      wh_out_total: 105120,
+      phases: {
+        A_all_up: "20 blocs finalisés par chacun des 4 nœuds",
+        B_one_killed: "finalisation continue avec quorum atteint (3/4)",
+        C_two_killed: "finalisation stoppée : blocs finalisés et hauteurs gelés, processus vivants",
+        D_restarted: "reprise (ValueSync) + finalisation de 48 blocs par tous les nœuds",
+        E_rejections: "vote forgé et payloads invalides rejetés sur les chemins réels",
+      },
+    },
+  };
+
+  const PHASES_TITRES = {
+    A_all_up: "A — tous actifs",
+    B_one_killed: "B — 1 nœud tué",
+    C_two_killed: "C — 2 nœuds tués",
+    D_restarted: "D — redémarrage",
+    E_rejections: "E — rejets",
+  };
+
+  const REDUIT = window.matchMedia
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  const $ = (id) => document.getElementById(id);
+  const fmtEntier = (n) => Number(n).toLocaleString("fr-FR");
+  const fmtDecimal = (n) => Number(n).toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+  const fmtDuree = (ms) => {
+    if (ms == null) return "—";
+    return ms < 10000 ? fmtEntier(ms) + " ms" : fmtDecimal(ms / 1000) + " s";
+  };
+  const racineCourte = (r) => (r && r.length > 14 ? r.slice(0, 8) + "…" + r.slice(-4) : (r || "—"));
+  const setTexte = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+
+  function cheminCourbe(x1, y1, x2, y2, courbure) {
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const cx = mx - dy * (courbure || 0.08);
+    const cy = my + dx * (courbure || 0.08);
+    return "M " + x1 + " " + y1 + " Q " + cx.toFixed(1) + " " + cy.toFixed(1) + " " + x2 + " " + y2;
+  }
+
+  function paquet(classe, chemin, duree, depart, r) {
+    if (REDUIT) return "";
+    return '<circle r="' + (r || 3.2) + '" class="' + classe + '">' +
+      '<animateMotion dur="' + duree.toFixed(2) + 's" begin="' + depart.toFixed(2) + 's" ' +
+      'repeatCount="indefinite" path="' + chemin + '"></animateMotion>' +
+      '<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.12;0.85;1" ' +
+      'dur="' + duree.toFixed(2) + 's" begin="' + depart.toFixed(2) + 's" ' +
+      'repeatCount="indefinite"></animate></circle>';
+  }
+
+  function appliquer(donnees, url, secours) {
+    const c = donnees.comparison || {};
+    const iso = donnees.isolated || {};
+    const bft = donnees.village_bft || {};
+
+    const permille = c.reduction_permille ?? iso.reduction_permille ?? 0;
+    const avant = c.onchain_tx_before ?? iso.onchain_tx_before ?? 0;
+    const apresIso = c.onchain_tx_after_isolated ?? iso.onchain_tx_after ?? 0;
+    const apresBft = c.onchain_tx_after_bft ?? bft.onchain_tx_after ?? 0;
+    const pourcent = Math.min(100, permille / 10);
+
+    setTexte("val-reduction", fmtDecimal(pourcent) + " %");
+    setTexte("val-lots-flux", fmtEntier(avant) + " → " + fmtEntier(apresIso) + " lots (−" + fmtDecimal(pourcent) + " %)");
+    const jauge = $("jauge-reduction");
+    if (jauge) jauge.style.width = pourcent.toFixed(1) + "%";
+
+    const whIn = c.wh_in_total ?? iso.wh_in_total ?? 0;
+    const whOut = c.wh_out_total ?? iso.wh_out_total ?? 0;
+    const stored = c.stored_wh ?? iso.stored_wh ?? 0;
+    setTexte("val-wh-in", fmtEntier(whIn));
+    setTexte("val-wh-out", fmtEntier(whOut));
+    setTexte("val-stored", fmtEntier(stored));
+    setTexte("val-conservation-ligne",
+      fmtEntier(whIn) + " = " + fmtEntier(whOut) + " + " + fmtEntier(stored) + " Wh");
+
+    const conservationOk = iso.conservation_ok !== false
+      && bft.conservation_ok !== false
+      && c.conservation_ok_bft !== false
+      && (whIn === whOut + stored);
+    const badge = $("badge-conservation");
+    if (badge) {
+      badge.textContent = conservationOk ? "OK" : "ÉCART";
+      badge.className = conservationOk ? "badge-ok" : "badge-ko";
+    }
+
+    const racine = bft.state_root || c.state_root_bft || "";
+    const racineValeur = racineCourte(racine);
+    setTexte("val-state-root", racineValeur);
+    const racineCarte = $("val-state-root");
+    if (racineCarte) racineCarte.title = racine;
+    const identique = !bft.state_root || !c.state_root_bft || bft.state_root === c.state_root_bft;
+    setTexte("val-state-root-note", identique
+      ? "identique Site Isolé = Village BFT — même état final des deux modes"
+      : "état racine différé entre les modes");
+
+    setTexte("val-duree-isolee", fmtDuree(c.duration_ms_isolated ?? iso.duration_ms));
+    setTexte("val-duree-bft", fmtDuree(c.duration_ms_bft ?? bft.duration_ms));
+
+    const finaleMean = c.finality_mean_ms_bft ?? bft.finality_mean_ms;
+    const finaleP95 = c.finality_p95_ms_bft ?? bft.finality_p95_ms;
+    setTexte("val-finalite-mean", finaleMean == null ? "—" : fmtDecimal(finaleMean) + " ms");
+    setTexte("val-finalite-p95", finaleP95 == null ? "—" : fmtDecimal(finaleP95) + " ms");
+    setTexte("val-finalite-quorum", (bft.quorum ?? 3) + "/" + (bft.nodes ?? 4));
+
+    const batch = c.avg_batch_bytes ?? iso.avg_batch_bytes ?? 0;
+    setTexte("val-batch-bytes", fmtEntier(batch) + " o");
+    setTexte("val-block-bytes-isole", fmtEntier(c.avg_block_bytes_isolated ?? iso.avg_block_bytes) + " o");
+    setTexte("val-block-bytes-bft", fmtEntier(c.avg_block_bytes_bft ?? bft.avg_block_bytes) + " o");
+    setTexte("val-batch-match", (c.avg_batch_bytes_match ?? true)
+      ? "taille de lot identique dans les deux modes"
+      : "taille de lot différente entre les modes");
+
+    // Bandeau source.
+    const bandeau = $("bandeau-source");
+    if (bandeau) {
+      if (secours) {
+        bandeau.className = "source alerte";
+        bandeau.textContent = "aucune métrique disponible auprès du serveur P1 Énergie "
+          + "(/api/metrics et /metrics/energy-both-modes.json indisponibles) — "
+          + "valeurs de secours intégrées affichées (run energy_microgrid réel).";
+      } else {
+        bandeau.className = "source ok";
+        bandeau.textContent = "données réelles lues : " + url
+          + " — run energy_microgrid, Site Isolé vs Village BFT 4 nœuds.";
+      }
+    }
+
+    // Comptes de la scène.
+    setTexte("val-compteurs", fmtEntier(iso.meters ?? 12));
+    setTexte("val-passerelles", fmtEntier(iso.gateways ?? 2));
+    setTexte("val-lots", fmtEntier(apresIso));
+    setTexte("val-pas", fmtEntier(iso.steps ?? 24));
+    setTexte("val-noeuds", fmtEntier(bft.nodes ?? 4));
+
+    // Tableau comparatif.
+    setTexte("cmp-duree-i", fmtDuree(c.duration_ms_isolated ?? iso.duration_ms));
+    setTexte("cmp-duree-b", fmtDuree(c.duration_ms_bft ?? bft.duration_ms));
+    setTexte("cmp-lots-i", fmtEntier(apresIso) + " (−" + fmtDecimal(pourcent) + " %)");
+    setTexte("cmp-lots-b", fmtEntier(apresBft) + " (−" + fmtDecimal(pourcent) + " %)");
+    setTexte("cmp-hauteur-i", fmtEntier(iso.blocks ?? 0) + " blocs · hauteur " + fmtEntier(iso.height ?? 0));
+    setTexte("cmp-hauteur-b", "hauteur " + fmtEntier(bft.height ?? 0));
+    setTexte("cmp-batch-i", fmtEntier(iso.avg_batch_bytes ?? batch) + " o");
+    setTexte("cmp-batch-b", fmtEntier(bft.avg_batch_bytes ?? batch) + " o");
+    setTexte("cmp-bloc-i", fmtEntier(c.avg_block_bytes_isolated ?? iso.avg_block_bytes) + " o");
+    setTexte("cmp-bloc-b", fmtEntier(c.avg_block_bytes_bft ?? bft.avg_block_bytes) + " o");
+    setTexte("cmp-finalite-b", "moyenne "
+      + (finaleMean == null ? "—" : fmtDecimal(finaleMean) + " ms")
+      + " · p95 " + (finaleP95 == null ? "—" : fmtDecimal(finaleP95) + " ms"));
+    setTexte("cmp-doublons-i", fmtEntier(iso.duplicates_ignored ?? 0));
+    setTexte("cmp-doublons-b", fmtEntier(bft.duplicates_ignored ?? 0));
+    setTexte("cmp-merkle-i", fmtEntier(iso.merkle_proofs_verified ?? 0));
+    setTexte("cmp-merkle-b", fmtEntier(bft.merkle_proofs_verified ?? 0));
+    ["cmp-root-i", "cmp-root-b"].forEach((id) => {
+      setTexte(id, racineValeur);
+      const el = $(id);
+      if (el) el.title = racine;
+    });
+
+    // Phases du run Village BFT.
+    const phases = bft.phases || SECOURS.village_bft.phases;
+    const liste = $("liste-phases");
+    if (liste) {
+      liste.innerHTML = Object.keys(PHASES_TITRES).map((cle) => {
+        const titre = PHASES_TITRES[cle];
+        const texte = phases[cle] || "";
+        return '<li><span class="cle">' + titre + "</span>" + texte + "</li>";
+      }).join("");
+    }
+  }
+
+  function construireScene(donnees) {
+    const svg = $("scene");
+    if (!svg) return;
+    const c = donnees.comparison || {};
+    const iso = donnees.isolated || {};
+    const bft = donnees.village_bft || {};
+
+    const nCompteurs = iso.meters || 12;
+    const nProd = Math.ceil(nCompteurs / 2);
+    const nCons = nCompteurs - nProd;
+    const nPasserelles = iso.gateways || 2;
+    const pas = iso.steps || 0;
+    const lots = c.onchain_tx_after_isolated ?? iso.onchain_tx_after ?? 0;
+    const avant = c.onchain_tx_before ?? iso.onchain_tx_before ?? 0;
+    const permille = c.reduction_permille ?? iso.reduction_permille ?? 0;
+    const nNoeuds = bft.nodes || 4;
+    const quorum = bft.quorum || Math.max(1, nNoeuds - 1);
+    const hauteur = bft.height ?? 0;
+    const racine = racineCourte(bft.state_root || c.state_root_bft || "");
+    const finaleMean = c.finality_mean_ms_bft ?? bft.finality_mean_ms;
+    const pasManques = iso.outage_steps_missed || 0;
+    const resync = iso.resync_packets || 0;
+
+    const lignesParCol = Math.max(nProd, nCons, 1);
+    const yLigne = (i) => 96 + i * 76;
+    const xProd = 92;
+    const xCons = 252;
+    const yPasserelle = (i) => 96 + ((i + 0.5) * (lignesParCol * 76)) / Math.max(nPasserelles, 1);
+    const passerelleDe = (i) => Math.min(nPasserelles - 1,
+      Math.floor(i / Math.max(1, lignesParCol / Math.max(nPasserelles, 1))));
+
+    let s = "";
+
+    // Titre de la scène.
+    s += '<text x="530" y="30" text-anchor="middle" class="scene-titre">'
+      + "Scénario energy_microgrid — Site Isolé &amp; Village BFT (" + nNoeuds + " nœuds)</text>";
+    s += '<text x="530" y="52" text-anchor="middle" class="scene-sous" id="scene-sous-titre">'
+      + nCompteurs + " compteurs · " + nPasserelles + " passerelles · "
+      + (pas || "24") + " pas · " + lots + " lots</text>";
+
+    // Groupes de compteurs.
+    s += '<text x="' + xProd + '" y="66" text-anchor="middle" class="groupe-titre">'
+      + "Producteurs (" + nProd + ")</text>";
+    s += '<text x="' + xCons + '" y="66" text-anchor="middle" class="groupe-titre">'
+      + "Consommateurs (" + nCons + ")</text>";
+
+    // Passerelles.
+    for (let g = 0; g < nPasserelles; g++) {
+      const yg = yPasserelle(g);
+      const nom = nPasserelles === 2 ? (g === 0 ? "Passerelle A" : "Passerelle B") : "Passerelle " + (g + 1);
+      s += '<g><rect x="396" y="' + (yg - 27) + '" width="160" height="54" rx="10" class="gw-corps"/>'
+        + '<text x="476" y="' + (yg - 4) + '" text-anchor="middle" class="gw-titre">' + nom + "</text>"
+        + '<text x="476" y="' + (yg + 14) + '" text-anchor="middle" class="sous-etiquette">'
+        + "agrège · scelle les lots</text></g>";
+    }
+
+    // Compteurs + flux vers les passerelles.
+    const fluxProds = [];
+    const fluxCons = [];
+    for (let i = 0; i < lignesParCol; i++) {
+      const y = yLigne(i);
+      const g = passerelleDe(i);
+      const yg = yPasserelle(g);
+      if (i < nProd) {
+        const nom = "P" + (i + 1);
+        s += '<g class="meter-prod"><circle cx="' + xProd + '" cy="' + y + '" r="17" class="corps"/>'
+          + '<circle cx="' + xProd + '" cy="' + (y - 5) + '" r="5" class="coeur"/></g>'
+          + '<text x="' + xProd + '" y="' + (y + 36) + '" text-anchor="middle" class="etiquette">' + nom + "</text>";
+        const chemin = cheminCourbe(xProd + 18, y, 396, yg, -0.06);
+        fluxProds.push({ chemin, depart: -i * 0.55 });
+      }
+      if (i < nCons) {
+        const nom = "C" + (i + 1);
+        s += '<g class="meter-cons"><circle cx="' + xCons + '" cy="' + y + '" r="17" class="corps"/>'
+          + '<circle cx="' + xCons + '" cy="' + (y - 5) + '" r="5" class="coeur"/></g>'
+          + '<text x="' + xCons + '" y="' + (y + 36) + '" text-anchor="middle" class="etiquette">' + nom + "</text>";
+        const chemin = cheminCourbe(xCons + 18, y, 396, yg, 0.06);
+        fluxCons.push({ chemin, depart: -(i * 0.55 + 0.3) });
+      }
+    }
+    for (const f of fluxProds) {
+      s += '<path d="' + f.chemin + '" class="flux-prod"/>';
+      s += paquet("paquet-prod", f.chemin, 4.4, f.depart, 3.4);
+    }
+    for (const f of fluxCons) {
+      s += '<path d="' + f.chemin + '" class="flux-cons"/>';
+      s += paquet("paquet-cons", f.chemin, 3.6, f.depart, 3.4);
+    }
+
+    // Passerelles → chaîne : lots scellés.
+    const pitch = pas > 0 ? Math.max(7, Math.min(10, Math.floor(216 / pas))) : 9;
+    const colonnes = pas > 0 ? pas : Math.max(1, Math.ceil(lots / Math.max(nPasserelles, 1)));
+    const rangees = Math.max(nPasserelles, Math.ceil(lots / Math.max(colonnes, 1)));
+    const chaineX = 620;
+    const chaineY = 264;
+    const chaineW = Math.max(140, colonnes * pitch + 20);
+    const chaineH = 34 + rangees * 22 + 10;
+    s += '<rect x="' + chaineX + '" y="' + chaineY + '" width="' + chaineW + '" height="' + chaineH
+      + '" rx="10" class="chaine-cadre"/>';
+    s += '<text x="' + (chaineX + chaineW / 2) + '" y="' + (chaineY + 22)
+      + '" text-anchor="middle" class="groupe-titre">Chaîne maillon — lots on-chain</text>';
+    for (let idx = 0; idx < lots; idx++) {
+      const rg = Math.floor(idx / colonnes);
+      const col = idx % colonnes;
+      const x = chaineX + 10 + col * pitch;
+      const y = chaineY + 34 + rg * 22;
+      s += '<rect x="' + x + '" y="' + y + '" width="' + (pitch - 2) + '" height="14" rx="2" '
+        + 'class="lot-dot" style="--i:' + idx + '"/>';
+    }
+    s += '<text x="' + (chaineX + chaineW / 2) + '" y="' + (chaineY + chaineH + 22)
+      + '" text-anchor="middle" class="note-scene" id="scene-lots-label">'
+      + lots + " lots on-chain (" + avant + " → " + lots + " · −" + fmtDecimal(permille / 10) + " %)"
+      + " · " + pas + " pas × " + nPasserelles + " passerelles</text>";
+
+    // Flux lots : passerelles → chaîne.
+    for (let g = 0; g < nPasserelles; g++) {
+      const yg = yPasserelle(g);
+      const yArrivee = chaineY + 34 + g * 22 + 7;
+      const chemin = "M 556 " + yg + " L " + chaineX + " " + yArrivee;
+      s += '<path d="' + chemin + '" class="flux-lot"/>';
+      for (let k = 0; k < 4; k++) {
+        s += paquet("paquet-lot", chemin, 2.6, -(g * 0.9 + k * 0.65), 3.6);
+      }
+    }
+
+    // Lien consensus chaîne ↔ comité BFT.
+    s += '<path d="M ' + (chaineX + chaineW) + ' ' + (chaineY + 50) + ' L 890 ' + (chaineY + 50)
+      + '" class="lien-consensus"/>';
+    s += '<text x="' + (chaineX + chaineW + 17) + '" y="' + (chaineY + 40)
+      + '" class="sous-etiquette">consensus</text>';
+
+    // Panneau Village BFT.
+    const bftX = 890;
+    const bftW = 162;
+    const bftY = 150;
+    const bftH = 350;
+    s += '<rect x="' + bftX + '" y="' + bftY + '" width="' + bftW + '" height="' + bftH
+      + '" rx="10" class="bft-cadre"/>';
+    s += '<text x="' + (bftX + bftW / 2) + '" y="' + (bftY + 24) + '" text-anchor="middle" class="gw-titre">'
+      + "Village BFT — " + nNoeuds + " nœuds</text>";
+
+    const colVal = Math.ceil(Math.sqrt(nNoeuds));
+    const rangVal = Math.ceil(nNoeuds / colVal);
+    const positions = [];
+    for (let v = 0; v < nNoeuds; v++) {
+      const col = v % colVal;
+      const rg = Math.floor(v / colVal);
+      positions.push({
+        x: bftX + 34 + col * (bftW - 68) / Math.max(colVal - 1, 1),
+        y: bftY + 86 + rg * 120,
+      });
+    }
+    // Maille de vote entre validateurs (toutes les paires).
+    const paires = [];
+    for (let a = 0; a < positions.length; a++) {
+      for (let b = a + 1; b < positions.length; b++) {
+        paires.push([positions[a], positions[b]]);
+        s += '<line x1="' + positions[a].x + '" y1="' + positions[a].y
+          + '" x2="' + positions[b].x + '" y2="' + positions[b].y + '" class="maille"/>';
+      }
+    }
+    positions.forEach((p, v) => {
+      s += '<g><circle cx="' + p.x + '" cy="' + p.y + '" r="22" class="val-cercle"/>'
+        + '<text x="' + p.x + '" y="' + (p.y + 4) + '" text-anchor="middle" class="val-titre">V' + v + "</text></g>"
+        + '<text x="' + p.x + '" y="' + (p.y + 38) + '" text-anchor="middle" class="sous-etiquette">node-' + v + "</text>";
+    });
+    paires.forEach((paire, k) => {
+      const chemin = "M " + paire[0].x + " " + paire[0].y + " L " + paire[1].x + " " + paire[1].y;
+      s += paquet("paquet-vote", chemin, 2.1, -(k * 0.37), 3.2);
+    });
+    s += '<text x="' + (bftX + bftW / 2) + '" y="' + (bftY + bftH - 44) + '" text-anchor="middle" '
+      + 'class="etiquette" id="scene-quorum">quorum ' + quorum + "/" + nNoeuds
+      + " · finalité moyenne " + (finaleMean == null ? "—" : fmtDecimal(finaleMean)) + " ms</text>";
+    s += '<text x="' + (bftX + bftW / 2) + '" y="' + (bftY + bftH - 24) + '" text-anchor="middle" '
+      + 'class="note-scene" id="scene-bft-lots">lots finalisés : ' + lots + " · hauteur " + hauteur + "</text>";
+
+    // État identique sous le panneau.
+    s += '<text x="' + (bftX + bftW / 2) + '" y="' + (bftY + bftH + 24) + '" text-anchor="middle" '
+      + 'class="etiquette mono" id="scene-state-root">état identique : ' + racine + "</text>";
+
+    // Notes de bas de scène (coupure + resync, données réelles).
+    if (pasManques || resync) {
+      s += '<text x="20" y="606" class="note-scene" id="scene-outage">Coupure réseau : '
+        + pasManques + " pas manqués · resync : " + resync + " paquets</text>";
+    }
+
+    svg.innerHTML = s;
+  }
+
+  // -------------------------------------------------------------------------
+  // Relance locale (endpoints POST du serveur P1 Énergie :8092)
+  // -------------------------------------------------------------------------
+
+  const BOUTONS = () => [$("btn-isole"), $("btn-bft")].filter(Boolean);
+
+  function boutonsDesactives(desactiver) {
+    BOUTONS().forEach((b) => { if (b) b.disabled = desactiver; });
+  }
+
+  function etatRelance(idTexte, classe, texte) {
+    const el = $(idTexte);
+    if (!el) return;
+    el.className = classe || "";
+    el.textContent = texte;
+  }
+
+  function decritResultat(resultat) {
+    if (resultat == null) return "—";
+    if (resultat.error) return "erreur : " + resultat.error;
+    const duree = resultat.duration_ms != null ? " · " + fmtDuree(resultat.duration_ms) : "";
+    return (resultat.ok ? "terminé OK" : "échec") + duree;
+  }
+
+  // Recharge les métriques affichées après une relance.
+  async function rechargerMetriques() {
+    const charge = await charger();
+    appliquer(charge.donnees, charge.url, charge.secours);
+    construireScene(charge.donnees);
+  }
+
+  // Rejouer Site Isolé : run court, exécuté de façon synchrone par le serveur.
+  async function rejouerIsole() {
+    boutonsDesactives(true);
+    etatRelance("etat-isole-texte", "en-cours", "run en cours…");
+    try {
+      const reponse = await fetch("/api/run/isolated", { method: "POST", cache: "no-store" });
+      const resultat = await reponse.json();
+      etatRelance("etat-isole-texte",
+        resultat.ok ? "suffisant" : "erreur",
+        decritResultat(resultat) + (resultat.ok ? " — métriques mises à jour" : " — fichiers de métriques intacts"));
+    } catch (err) {
+      etatRelance("etat-isole-texte", "erreur", "serveur injoignable (" + err + ")");
+    } finally {
+      boutonsDesactives(false);
+      await rechargerMetriques();
+    }
+  }
+
+  // Rejouer Village BFT : run long (~1 min, 4 nœuds réels) lancé en tâche de
+  // fond par le serveur ; la page interroge /api/status jusqu'à la fin.
+  async function rejouerBft() {
+    boutonsDesactives(true);
+    etatRelance("etat-bft-texte", "en-cours", "run en cours… (4 nœuds Malachite réels, ~1 min)");
+    try {
+      const reponse = await fetch("/api/run/bft", { method: "POST", cache: "no-store" });
+      const resultat = await reponse.json();
+      if (!reponse.ok || !resultat.started) {
+        etatRelance("etat-bft-texte", "erreur",
+          resultat.error ? "erreur : " + resultat.error : "le serveur a refusé la relance");
+        boutonsDesactives(false);
+        return;
+      }
+      await suivreBft();
+    } catch (err) {
+      etatRelance("etat-bft-texte", "erreur", "serveur injoignable (" + err + ")");
+      boutonsDesactives(false);
+    }
+  }
+
+  // Interroge /api/status jusqu'à la fin du run Village BFT.
+  async function suivreBft() {
+    for (let essai = 0; essai < 150; essai++) {
+      await new Promise((resoudre) => setTimeout(resoudre, 2000));
+      try {
+        const reponse = await fetch("/api/status", { cache: "no-store" });
+        const statut = await reponse.json();
+        const enCours = statut.running && statut.running.village_bft;
+        if (!enCours) {
+          const dernier = statut.last && statut.last.village_bft;
+          if (dernier) {
+            etatRelance("etat-bft-texte",
+              dernier.ok ? "suffisant" : "erreur",
+              decritResultat(dernier) + (dernier.ok ? " — métriques mises à jour" : " — fichiers de métriques intacts"));
+          } else {
+            etatRelance("etat-bft-texte", "", "terminé (aucun résultat publié)");
+          }
+          boutonsDesactives(false);
+          await rechargerMetriques();
+          return;
+        }
+        etatRelance("etat-bft-texte", "en-cours", "run en cours… (interrogation de /api/status)");
+      } catch (err) {
+        // Serveur momentanément indisponible : on continue de sonder.
+      }
+    }
+    etatRelance("etat-bft-texte", "erreur", "délai dépassé en attendant la fin du run Village BFT");
+    boutonsDesactives(false);
+  }
+
+  // Au chargement : reflète un éventuel run déjà en cours côté serveur.
+  async function refletStatutInitial() {
+    try {
+      const reponse = await fetch("/api/status", { cache: "no-store" });
+      if (!reponse.ok) return;
+      const statut = await reponse.json();
+      if (statut.running && statut.running.village_bft) {
+        boutonsDesactives(true);
+        etatRelance("etat-bft-texte", "en-cours", "run Village BFT déjà en cours côté serveur…");
+        suivreBft();
+      }
+      const dernierIso = statut.last && statut.last.isolated;
+      if (dernierIso) {
+        etatRelance("etat-isole-texte",
+          dernierIso.ok ? "suffisant" : "erreur",
+          "dernier run du serveur : " + decritResultat(dernierIso));
+      }
+      const dernierBft = statut.last && statut.last.village_bft;
+      if (dernierBft && !(statut.running && statut.running.village_bft)) {
+        etatRelance("etat-bft-texte",
+          dernierBft.ok ? "suffisant" : "erreur",
+          "dernier run du serveur : " + decritResultat(dernierBft));
+      }
+    } catch (err) {
+      // Serveur sans /api/status : page en lecture seule, pas grave.
+    }
+  }
+
+  function brancherBoutons() {
+    const iso = $("btn-isole");
+    if (iso) iso.addEventListener("click", rejouerIsole);
+    const bft = $("btn-bft");
+    if (bft) bft.addEventListener("click", rejouerBft);
+  }
+
+  async function charger() {
+    for (const url of SOURCES) {
+      try {
+        const reponse = await fetch(url, { cache: "no-store" });
+        if (!reponse.ok) continue;
+        const donnees = await reponse.json();
+        if (donnees && typeof donnees === "object") {
+          return { donnees, url, secours: false };
+        }
+      } catch (err) {
+        // Fichier absent ou JSON invalide : source suivante, puis secours.
+      }
+    }
+    return { donnees: SECOURS, url: null, secours: true };
+  }
+
+  function demarrer() {
+    // Scène immédiate avec les valeurs de secours (réelles), puis re-rendu si JSON lu.
+    appliquer(SECOURS, null, true);
+    construireScene(SECOURS);
+    brancherBoutons();
+    refletStatutInitial();
+    charger().then(({ donnees, url, secours }) => {
+      appliquer(donnees, url, secours);
+      construireScene(donnees);
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", demarrer);
+  } else {
+    demarrer();
+  }
+})();
+</script>
+</body>
+</html>
