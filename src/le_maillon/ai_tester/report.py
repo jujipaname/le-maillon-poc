@@ -205,6 +205,12 @@ def render_report(
         f"blocs : {integrity.get('block_count', 'n/d')} — "
         f"nœuds vérifiés : {integrity.get('nodes_checked', 'n/d')}"
     )
+    if integrity.get("offline_pending_resync"):
+        lines.append(
+            "- Nœud(s) hors ligne non comparés aux pairs actifs — "
+            "resynchronisation obligatoire depuis l'archive à leur retour : "
+            + ", ".join(integrity.get("offline_nodes") or [])
+        )
     for error in integrity.get("errors") or []:
         lines.append(f"  - {error}")
     lines.append("")

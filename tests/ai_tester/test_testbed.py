@@ -341,3 +341,40 @@ async def test_pruning_during_burst_and_cold_restart_preserve_integrity(
         assert len(asyncio.all_tasks()) >= 1
     finally:
         await testbed.close()
+
+
+@pytest.mark.asyncio
+async def test_verify_integrity_tolerates_offline_node_pending_resync(tmp_path):
+    """Mission A : un nœud offline ne fait pas échouer l'intégrité finale."""
+    testbed = await _started(
+        tmp_path, node_count=4, users=100, profile="realistic", seed=14
+    )
+    try:
+        await testbed.spawn_users(5, "normal")
+        state = testbed.get_network_state()
+        target = next(
+            node_id
+            for node_id in testbed.node_ids
+            if node_id != state["committee"]["proposer_id"]
+        )
+        await testbed.mutate_network("stop_node", target)
+        for _ in range(2):
+            # La hauteur avance pendant l'arrêt : le ledger du nœud diverge.
+            await testbed.spawn_users(3, "micro")
+
+        integrity = testbed.verify_integrity()
+        assert integrity["ok"] is True
+        assert target in integrity["offline_nodes"]
+        assert integrity["offline_pending_resync"] is True
+        assert integrity["nodes_checked"] == 3
+        assert integrity["snapshots_identical"] is True
+
+        # Au retour du nœud : resync puis plus aucune marque hors ligne.
+        await testbed.mutate_network("start_node", target)
+        integrity = testbed.verify_integrity()
+        assert integrity["ok"] is True
+        assert integrity["offline_nodes"] == []
+        assert integrity["offline_pending_resync"] is False
+        assert integrity["nodes_checked"] == 4
+    finally:
+        await testbed.close()

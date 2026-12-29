@@ -1336,6 +1336,8 @@ class LifecycleTestbed:
                 "errors": ["testbed non démarré"],
                 "no_invalid_finality": False,
                 "snapshots_identical": False,
+                "offline_nodes": [],
+                "offline_pending_resync": False,
             }
         simulator = self.simulator
         errors: list[str] = []
@@ -1343,6 +1345,8 @@ class LifecycleTestbed:
         archive_hash = ""
         tip_root_hex: str | None = None
         snapshots_identical = False
+        noeuds_actifs: list[Any] = list(simulator.nodes)
+        noeuds_hors_ligne: list[Any] = []
         try:
             archive = simulator.archive_storage
             blocks = list(iter_archive_blocks(archive.blocks_path))
@@ -1472,8 +1476,19 @@ class LifecycleTestbed:
                 errors.append("archive vide")
             else:
                 tip_root_hex = tip_root.hex()
+            # Mission A : un nœud offline n'est pas comparé aux pairs actifs
+            # (son état est figé avant l'arrêt) ; il devra resynchroniser à
+            # son retour. Les nœuds actifs restent vérifiés strictement.
+            noeuds_actifs = [
+                node for node in simulator.nodes if node.status != "offline"
+            ]
+            noeuds_hors_ligne = [
+                node for node in simulator.nodes if node.status == "offline"
+            ]
+            if not noeuds_actifs:
+                errors.append("aucun nœud actif pour l'intégrité")
             snapshots = []
-            for node in simulator.nodes:
+            for node in noeuds_actifs:
                 ledger = simulator.ledger_for(node.node_id)
                 root = ledger.state_root()
                 snapshot = ledger.snapshot()
@@ -1492,7 +1507,7 @@ class LifecycleTestbed:
                 block.proposal.header.height: block for block in blocks
             }
             final_height = block_count - 1
-            for node in simulator.nodes:
+            for node in noeuds_actifs:
                 storage = simulator.active_storages[node.node_id]
                 active = list(storage.iter_blocks())
                 active_heights = [
@@ -1517,7 +1532,7 @@ class LifecycleTestbed:
                         )
             committees = {
                 simulator.consensus_for(node.node_id).committee
-                for node in simulator.nodes
+                for node in noeuds_actifs
             }
             if len(committees) != 1:
                 errors.append("comités consensus divergents entre les nœuds")
@@ -1532,7 +1547,9 @@ class LifecycleTestbed:
             "block_count": block_count,
             "archive_hash": archive_hash,
             "ledger_root": tip_root_hex,
-            "nodes_checked": len(simulator.nodes),
+            "nodes_checked": len(noeuds_actifs),
+            "offline_nodes": [node.node_id for node in noeuds_hors_ligne],
+            "offline_pending_resync": bool(noeuds_hors_ligne),
             "snapshots_identical": snapshots_identical,
             "no_invalid_finality": ok,
             "errors": errors,
