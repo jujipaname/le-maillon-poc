@@ -2984,6 +2984,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "maillon-currency"
+version = "0.1.0"
+dependencies = [
+ "maillon-crypto",
+ "maillon-state",
+ "postcard",
+ "proptest",
+ "serde",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "maillon-energy"
 version = "0.1.0"
 dependencies = [

@@ -26,6 +26,7 @@ members = [
     "crates/maillon-bft",
     "crates/maillon-cli",
     "crates/maillon-gemma-bridge",
+    "crates/maillon-currency",
 ]
 
 [workspace.package]
@@ -81,6 +82,7 @@ maillon-state = { path = "crates/maillon-state" }
 maillon-energy = { path = "crates/maillon-energy" }
 maillon-isolated = { path = "crates/maillon-isolated" }
 maillon-bft = { path = "crates/maillon-bft" }
+maillon-currency = { path = "crates/maillon-currency" }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
