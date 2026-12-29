@@ -281,7 +281,15 @@ utilisés par les méthodes de production :
   SequenceNotIncreasing / Apply) ;
 - `maillon-energy` : `checked_totals_step` (utilisé par
   `recompute_totals`, `check_structure` et `Gateway::seal_batch` ; `Ok` ssi
-  les deux additions tiennent, résultats exacts, sinon `Err(Overflow)`).
+  les deux additions tiennent, résultats exacts, sinon `Err(Overflow)`);
+- `maillon-currency` (3 harnais) : `carence_gate` (table de décision exacte
+  des 4 variantes ZeroAmount / InsufficientBalance / LockedBalance / Apply),
+  `unlock_time` (jamais de panic ; `Ok` ssi durée non négative et addition
+  exacte, erreurs caractérisées) et `net_amount` (jamais de panic ; `Ok` ssi
+  `fee <= amount`, net exact, sinon `Err(Overflow)`) — tous utilisés par
+  `CurrencyLedger::apply_tx`. **`mul_bps` est volontairement hors Kani** :
+  la multiplication `u64 × u64` symbolique sature CBMC (mesuré > 10 min à
+  99 % CPU) ; il reste couvert par les tests unitaires et le proptest.
 
 Chaque harnais est vérifié individuellement (< 11 s, mémoire très faible —
 voir les sorties `VERIFICATION: SUCCESSFUL` capturées dans
@@ -294,6 +302,9 @@ cargo kani -p maillon-state --harness checked_debit_exact_or_insufficient_never_
 cargo kani -p maillon-state --harness record_reading_arithmetic_exact_and_conserves_never_panics
 cargo kani -p maillon-state --harness dedup_gate_exact_decision_table
 cargo kani -p maillon-energy --harness checked_totals_step_exact_or_overflow_never_panics
+cargo kani -p maillon-currency --harness carence_gate_exact_decision_table
+cargo kani -p maillon-currency --harness unlock_time_exact_or_rejected_never_panics
+cargo kani -p maillon-currency --harness net_amount_exact_or_rejected_never_panics
 ```
 
 **Proptest — état concret et atomicité.** Ce que Kani ne couvre pas

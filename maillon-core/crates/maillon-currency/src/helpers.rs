@@ -2,10 +2,13 @@
 //! arithmétique vérifiée (`checked_*`) et tables de décision exactes.
 //!
 //! Ce sont les cibles des preuves Kani (Tâche 3, `src/proofs.rs`) :
-//! `mul_bps` (frais), `carence_gate` (porte de carence) et `unlock_time`
-//! (déblocage), sur des entrées `u64`/`i64` entièrement symboliques. Les
-//! propriétés de niveau grand livre (collections, chaînes, digests) sont
-//! couvertes par proptest dans `tests/proptests_currency.rs`.
+//! `carence_gate` (porte de carence), `unlock_time` (déblocage) et
+//! `net_amount` (net de reconversion), sur des entrées `u64`/`i64`
+//! entièrement symboliques. NOTE : `mul_bps` est volontairement **hors
+//! Kani** — la multiplication 64×64 symbolique sature CBMC (mesuré > 10 min
+//! à 99 % CPU avant arrêt) ; il reste couvert par les tests unitaires et le
+//! proptest. Les propriétés de niveau grand livre (collections, chaînes,
+//! digests) sont couvertes par proptest dans `tests/proptests_currency.rs`.
 
 use crate::CurrencyError;
 
@@ -65,6 +68,12 @@ pub fn unlock_time(created_at_ms: i64, lock_duration_ms: i64) -> Result<i64, Cur
     created_at_ms.checked_add(lock_duration_ms).ok_or(CurrencyError::Overflow)
 }
 
+/// Net de reconversion : `amount - fee`, soustraction vérifiée —
+/// `Err(Overflow)` ssi `fee > amount` (jamais de wrap silencieux).
+pub fn net_amount(amount: u64, fee: u64) -> Result<u64, CurrencyError> {
+    amount.checked_sub(fee).ok_or(CurrencyError::Overflow)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +122,15 @@ mod tests {
         assert_eq!(unlock_time(0, 0).expect("ok"), 0);
         assert_eq!(unlock_time(10, -1), Err(CurrencyError::InvalidLockDuration(-1)));
         assert!(matches!(unlock_time(i64::MAX, 1), Err(CurrencyError::Overflow)));
+    }
+
+    #[test]
+    fn net_amount_is_exact_or_rejected() {
+        // Vecteur P0 : 12 500 000 bruts - 375 000 de frais = 12 125 000.
+        assert_eq!(net_amount(12_500_000, 375_000).expect("ok"), 12_125_000);
+        assert_eq!(net_amount(5_000_000, 150_000).expect("ok"), 4_850_000);
+        assert_eq!(net_amount(0, 0).expect("ok"), 0);
+        // fee > amount => Err(Overflow) (pas de wrap silencieux).
+        assert_eq!(net_amount(100, 101), Err(CurrencyError::Overflow));
     }
 }

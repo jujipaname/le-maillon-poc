@@ -5,8 +5,9 @@
 //!   identifiants [`TrancheId`]/[`TxId`] et tranches datées [`Tranche`] ;
 //! - transactions signées ML-DSA-65 [`CurrencyTx`] (domaines dédiés
 //!   [`TX_DOMAIN`]/[`TX_ID_DOMAIN`]), identifiant canonique [`tx_id_of`] ;
-//! - helpers purs prouvés par Kani : [`mul_bps`], [`carence_gate`],
-//!   [`unlock_time`] ;
+//! - helpers purs prouvés par Kani : [`carence_gate`], [`unlock_time`],
+//!   [`net_amount`] ([`mul_bps`] reste hors Kani : multiplication 64×64
+//!   symbolique saturant CBMC — couvert par tests unitaires + proptest) ;
 //! - grand livre déterministe [`CurrencyLedger`] : tranches datées FIFO,
 //!   carence, frais en points de base, application atomique (staging) et
 //!   racine propre [`LEDGER_ROOT_DOMAIN`].
@@ -23,7 +24,12 @@ mod ledger;
 mod types;
 mod tx;
 
-pub use helpers::{carence_gate, mul_bps, unlock_time, BPS_DENOMINATOR, CarenceDecision};
+#[cfg(kani)]
+mod proofs;
+
+pub use helpers::{
+    carence_gate, mul_bps, net_amount, unlock_time, BPS_DENOMINATOR, CarenceDecision,
+};
 pub use ledger::{
     CurrencyContent, CurrencyLedger, LedgerAccount, LedgerEffect, DEFAULT_FEE_BPS,
     LEDGER_ROOT_DOMAIN,

@@ -21,7 +21,7 @@ use maillon_crypto::{canonical_encode, hash_domain, Hash32, PublicKey};
 use maillon_state::AccountId;
 use serde::{Deserialize, Serialize};
 
-use crate::helpers::{carence_gate, mul_bps, unlock_time, BPS_DENOMINATOR, CarenceDecision};
+use crate::helpers::{carence_gate, mul_bps, net_amount, unlock_time, BPS_DENOMINATOR, CarenceDecision};
 use crate::tx::{CurrencyTx, CurrencyTxKind};
 use crate::types::{Role, Tranche, TrancheId, TxId, Units};
 use crate::CurrencyError;
@@ -418,9 +418,10 @@ impl CurrencyLedger {
                     });
                 }
                 // Frais exacts : floor(amount * fee_bps / 10_000), sans
-                // overflow silencieux ; le brut est brûlé.
+                // overflow silencieux ; le brut est brûlé, le net est
+                // `amount - fee` (soustraction vérifiée, `net_amount`).
                 let fee = mul_bps(amount.0, self.content.fee_bps)?;
-                let net = amount.0 - fee;
+                let net = net_amount(amount.0, fee)?;
                 self.content.burned_total = self
                     .content
                     .burned_total
