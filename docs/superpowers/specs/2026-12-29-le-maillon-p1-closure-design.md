@@ -76,9 +76,11 @@ datées / carence de base) en mode test. Quotas mensuels et traçabilité sont P
   le net. `check_conservation()` vérifie l'invariant.
 - **Atomicité** : `apply_tx` travaille sur un clone (staging) et ne commit qu'en cas de succès
   complet — tout rejet laisse `ledger_root` strictement inchangé.
-- **Helpers purs (Kani)** : `mul_bps(amount, bps)` (frais exact ou `Overflow`/`InvalidFeeBps`),
-  `carence_gate(amount, total, unlocked)` (table de décision exacte),
-  `unlock_time(created_at_ms, lock_duration_ms)` (durée négative refusée, addition vérifiée).
+- **Helpers purs** : `mul_bps(amount, bps)` (frais exact ou `Overflow`/`InvalidFeeBps` — couvert par
+  tests unitaires + Proptest, PAS par Kani : la multiplication 64×64 symbolique sature CBMC),
+  `carence_gate(amount, total, unlocked)` (table de décision exacte, Kani),
+  `unlock_time(created_at_ms, lock_duration_ms)` (durée négative refusée, addition vérifiée, Kani),
+  `net_amount(amount, fee)` (soustraction vérifiée, Kani).
 - **Scénario `currency_ong`** : déterministe (graines fixes), 8 comptes (1 association,
   5 citoyens, 2 commerçants), 5 émissions de 20 MDS avec carence 30 jours, 5 paiements
   locaux avant déblocage (acceptés), 1 reconversion anticipée (refusée `LockedBalance`),

@@ -180,6 +180,7 @@ git commit -m "feat(maillon-currency): types, transactions signées ML-DSA-65 et
   - `pub fn mul_bps(amount: u64, bps: u64) -> Result<u64, CurrencyError>`
   - `pub fn carence_gate(amount: u64, total_balance: u64, unlocked_balance: u64) -> CarenceDecision`
   - `pub fn unlock_time(created_at_ms: i64, lock_duration_ms: i64) -> Result<i64, CurrencyError>`
+  - `pub fn net_amount(amount: u64, fee: u64) -> Result<u64, CurrencyError>`
   - `pub struct LedgerAccount { pub role: Role, pub public_key: PublicKey, pub nonce: u64, pub tranches: Vec<Tranche> }`
   - `pub struct LedgerEffect { pub tx_id: TxId, pub spent_tranche_ids: Vec<TrancheId>, pub new_tranche_ids: Vec<TrancheId>, pub fee: Units, pub net: Units, pub burned: Units }`
   - `pub struct CurrencyLedger` avec : `genesis(fee_bps: u64) -> Result<CurrencyLedger, CurrencyError>`, `add_account(&mut self, account: AccountId, role: Role, public_key: PublicKey) -> Result<(), CurrencyError>`, `apply_tx(&mut self, tx: &CurrencyTx, now_ms: i64) -> Result<LedgerEffect, CurrencyError>`, `balance(&self, &AccountId) -> Units`, `unlocked_balance(&self, &AccountId, now_ms: i64) -> Units`, `tranches(&self, &AccountId) -> Option<&[Tranche]>`, `role(&self, &AccountId) -> Option<Role>`, `next_nonce(&self, &AccountId) -> Option<u64>`, `fee_bps(&self) -> u64`, `minted_total(&self) -> u64`, `burned_total(&self) -> u64`, `fees_total(&self) -> u64`, `reconverted_gross_total(&self) -> u64`, `simulated_exit_total(&self) -> u64`, `check_conservation(&self) -> Result<(), CurrencyError>`, `ledger_root(&self) -> Hash32`.
@@ -204,6 +205,10 @@ pub fn carence_gate(amount: u64, total_balance: u64, unlocked_balance: u64) -> C
 pub fn unlock_time(created_at_ms: i64, lock_duration_ms: i64) -> Result<i64, CurrencyError> {
     if lock_duration_ms < 0 { return Err(CurrencyError::InvalidLockDuration(lock_duration_ms)); }
     created_at_ms.checked_add(lock_duration_ms).ok_or(CurrencyError::Overflow)
+}
+
+pub fn net_amount(amount: u64, fee: u64) -> Result<u64, CurrencyError> {
+    amount.checked_sub(fee).ok_or(CurrencyError::Overflow)
 }
 ```
 
@@ -274,16 +279,16 @@ git commit -m "feat(maillon-currency): grand livre monnaie locale — tranches d
 - Modify: `maillon-core/README.md` (section Vérification formelle : mentionner les 3 harnais)
 
 **Interfaces:**
-- Consumes: `mul_bps`, `carence_gate`, `unlock_time`, `CarenceDecision`, `CurrencyError`, `BPS_DENOMINATOR`.
-- Produces: harnesses Kani `mul_bps_exact_or_overflow_never_panics`, `carence_gate_exact_decision_table`, `unlock_time_exact_or_rejected_never_panics`.
+- Consumes: `carence_gate`, `unlock_time`, `net_amount`, `CarenceDecision`, `CurrencyError`.
+- Produces: harnesses Kani `carence_gate_exact_decision_table`, `unlock_time_exact_or_rejected_never_panics`, `net_amount_exact_or_rejected_never_panics`. NOTE : PAS de harnais Kani sur `mul_bps` — la multiplication 64×64 symbolique sature CBMC (mesuré > 10 min à 99 % CPU sur la V3 avant arrêt) ; `mul_bps` reste couvert par les tests unitaires et le proptest.
 
 - [ ] **Step 1: Écrire `proofs.rs` (modèle : `crates/maillon-state/src/proofs.rs`)**
 
 Trois `#[kani::proof]` dans `#[cfg(kani)] mod kani_proofs` :
 
-1. `mul_bps_exact_or_overflow_never_panics` — `amount: u64 = kani::any(); bps: u64 = kani::any();` ; `match mul_bps(amount, bps)` : `Ok(v)` ⇒ `kani::assert(bps <= BPS_DENOMINATOR)` et `v == amount.checked_mul(bps).expect("ok => produit tient") / BPS_DENOMINATOR` ; `Err(InvalidFeeBps(got))` ⇒ `bps > BPS_DENOMINATOR && got == bps` ; `Err(Overflow)` ⇒ `bps <= BPS_DENOMINATOR && amount.checked_mul(bps).is_none()` ; autre ⇒ panic.
-2. `carence_gate_exact_decision_table` — `amount, total, unlocked: u64 = kani::any()` ; assertions exactes des 4 variantes : `ZeroAmount` ssi `amount == 0` ; `InsufficientBalance` ssi `amount > 0 && unlocked < amount && total < amount` ; `LockedBalance` ssi `amount > 0 && unlocked < amount && total >= amount` ; `Apply` ssi `amount > 0 && unlocked >= amount`.
-3. `unlock_time_exact_or_rejected_never_panics` — `created_at_ms: i64 = kani::any(); lock: i64 = kani::any();` ; `Ok(v)` ⇒ `lock >= 0 && v == created_at_ms.checked_add(lock).expect("ok => pas d'overflow")` ; `Err(InvalidLockDuration(d))` ⇒ `lock < 0 && d == lock` ; `Err(Overflow)` ⇒ `lock >= 0 && created_at_ms.checked_add(lock).is_none()` ; autre ⇒ panic.
+1. `carence_gate_exact_decision_table` — `amount, total, unlocked: u64 = kani::any()` ; assertions exactes des 4 variantes : `ZeroAmount` ssi `amount == 0` ; `InsufficientBalance` ssi `amount > 0 && unlocked < amount && total < amount` ; `LockedBalance` ssi `amount > 0 && unlocked < amount && total >= amount` ; `Apply` ssi `amount > 0 && unlocked >= amount`.
+2. `unlock_time_exact_or_rejected_never_panics` — `created_at_ms: i64 = kani::any(); lock: i64 = kani::any();` ; `Ok(v)` ⇒ `lock >= 0 && v == created_at_ms.checked_add(lock).expect("ok => pas d'overflow")` ; `Err(InvalidLockDuration(d))` ⇒ `lock < 0 && d == lock` ; `Err(Overflow)` ⇒ `lock >= 0 && created_at_ms.checked_add(lock).is_none()` ; autre ⇒ panic.
+3. `net_amount_exact_or_rejected_never_panics` — `amount: u64 = kani::any(); fee: u64 = kani::any();` ; `Ok(v)` ⇒ `fee <= amount && v == amount - fee` ; `Err(Overflow)` ⇒ `fee > amount` ; autre ⇒ panic.
 
 - [ ] **Step 2: Lancer chaque harnais individuellement**
 
@@ -291,11 +296,11 @@ Run (un par un, ne jamais lancer Kani sans `--harness`) :
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cd maillon-core
-cargo kani -p maillon-currency --harness mul_bps_exact_or_overflow_never_panics
 cargo kani -p maillon-currency --harness carence_gate_exact_decision_table
 cargo kani -p maillon-currency --harness unlock_time_exact_or_rejected_never_panics
+cargo kani -p maillon-currency --harness net_amount_exact_or_rejected_never_panics
 ```
-Expected: `VERIFICATION: SUCCESSFUL` pour chacun (quelques secondes à ~1 min chacun ; ne pas lancer de harnais sur `CurrencyLedger`/`BTreeMap`, interdit).
+Expected: `VERIFICATION: SUCCESSFUL` pour chacun (quelques secondes à ~1 min chacun ; ne JAMAIS lancer de harnais sur `CurrencyLedger`/`BTreeMap` ni sur une multiplication 64×64 symbolique : Kani/CBMC sature).
 
 - [ ] **Step 3: Consigner les preuves + commit**
 
@@ -422,9 +427,9 @@ Ajouter dans le tableau des crates : `maillon-currency` | socle monnaie locale P
 export PATH="$HOME/.cargo/bin:$PATH"
 cd ~/projets/le-maillon-poc/maillon-core
 cargo test --release --workspace
-cargo kani -p maillon-currency --harness mul_bps_exact_or_overflow_never_panics
 cargo kani -p maillon-currency --harness carence_gate_exact_decision_table
 cargo kani -p maillon-currency --harness unlock_time_exact_or_rejected_never_panics
+cargo kani -p maillon-currency --harness net_amount_exact_or_rejected_never_panics
 git diff --check
 git status --short
 ```
