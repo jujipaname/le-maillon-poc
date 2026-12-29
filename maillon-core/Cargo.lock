@@ -2996,6 +2996,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "maillon-gemma-bridge"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "maillon-isolated"
 version = "0.1.0"
 dependencies = [

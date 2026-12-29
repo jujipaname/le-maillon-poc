@@ -1,0 +1,28 @@
+# maillon-gemma-bridge (chantier 3) : pont Gemma 4 -> binaire réel `maillon`.
+#
+# Crate VOLONTAIREMENT ISOLÉ : aucune dépendance projet (clap/serde/
+# serde_json/thiserror uniquement). Le pont pilote le binaire `maillon-cli`
+# par sous-processus (`std::process::Command`) et ne le compile pas en
+# dépendance : le contrat est la sortie JSON des commandes, pas leur code.
+# Aucun appel réseau dans `cargo test` par défaut (mock/dry-run uniquement).
+[package]
+name = "maillon-gemma-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+description = "Pont Gemma 4 -> maillon-cli : scénarios progressifs pilotant le vrai binaire `maillon`, mock LLM déterministe pour la CI (--dry-run), planner OpenAI-compatible pour Gemma 4 réel."
+
+[[bin]]
+name = "maillon-gemma-bridge"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
