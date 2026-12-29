@@ -28,9 +28,10 @@ mod batch;
 mod gateway;
 mod reading;
 
-pub use applier::EnergyApplier;
+pub use applier::{ApplyStats, EnergyApplier};
 pub use batch::{
-    verify_batch_inclusion, EnergyBatch, SealedBatch, BATCH_DOMAIN, ENERGY_LEAF_DOMAIN,
+    energy_leaf, verify_batch_inclusion, EnergyBatch, SealedBatch, BATCH_DOMAIN,
+    ENERGY_LEAF_DOMAIN,
 };
 pub use gateway::Gateway;
 pub use reading::{

@@ -15,6 +15,16 @@ use crate::batch::EnergyBatch;
 use crate::reading::delta_digest;
 use crate::EnergyError;
 
+/// Bilan d'application d'un lot : deltas réellement appliqués vs ignorés
+/// (déduplication idempotente).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ApplyStats {
+    /// Deltas nouveaux enregistrés dans l'état.
+    pub applied: u64,
+    /// Deltas ignorés (`(meter_id, meter_seq)` déjà vu, contenu identique).
+    pub ignored: u64,
+}
+
 /// Couche applicative énergie : vérifie et applique un lot canonique.
 pub struct EnergyApplier {
     /// Clés publiques de confiance des passerelles, indexées par
@@ -44,9 +54,11 @@ impl EnergyApplier {
     }
 
     /// Applique un lot à un état (sans vérifier la signature — variante pour
-    /// les lots déjà authentifiés par la couche transport/consensus).
-    pub fn apply_verified(&self, state: &mut State, batch: &EnergyBatch) -> Result<(), EnergyError> {
+    /// les lots déjà authentifiés par la couche transport/consensus) et
+    /// renvoie le bilan des deltas (appliqués / ignorés).
+    pub fn apply_verified(&self, state: &mut State, batch: &EnergyBatch) -> Result<ApplyStats, EnergyError> {
         batch.check_structure()?;
+        let mut stats = ApplyStats::default();
         for delta in &batch.deltas {
             let digest = delta_digest(delta);
             match state.record_reading(
@@ -56,7 +68,8 @@ impl EnergyApplier {
                 delta.wh_in,
                 delta.wh_out,
             ) {
-                Ok(_) => {}
+                Ok(maillon_state::RecordOutcome::Applied) => stats.applied += 1,
+                Ok(maillon_state::RecordOutcome::Ignored) => stats.ignored += 1,
                 Err(StateError::ConflictingDuplicate { meter, seq }) => {
                     return Err(EnergyError::ConflictingDuplicate { meter, seq })
                 }
@@ -70,14 +83,14 @@ impl EnergyApplier {
         state
             .check_conservation()
             .map_err(|_| EnergyError::ConservationBroken)?;
-        Ok(())
+        Ok(stats)
     }
     /// Décode un payload canonique, vérifie le lot (signature de passerelle de
     /// confiance incluse) puis l'applique de manière idempotente.
     ///
     /// Variante typée : renvoie les erreurs énergie fines (utile aux tests et
     /// aux couches qui veulent distinguer les causes).
-    pub fn apply_canonical(&self, state: &mut State, payload: &Payload) -> Result<(), EnergyError> {
+    pub fn apply_canonical(&self, state: &mut State, payload: &Payload) -> Result<ApplyStats, EnergyError> {
         let batch: EnergyBatch = maillon_crypto::canonical_decode(payload.as_bytes())
             .map_err(|e| EnergyError::InvalidBatch(format!("lot non canonique : {e}")))?;
         self.verify_batch(&batch)?;
@@ -90,6 +103,7 @@ impl PayloadApplier for EnergyApplier {
     /// confiance incluse) puis l'applique de manière idempotente.
     fn apply_payload(&self, state: &mut State, payload: &Payload) -> Result<(), StateError> {
         self.apply_canonical(state, payload)
+            .map(|_| ())
             .map_err(|e| StateError::InvalidPayload(e.to_string()))
     }
 }

@@ -167,6 +167,26 @@ pub struct SealedBatch {
 }
 
 impl SealedBatch {
+    /// Reconstitue un lot scellé depuis un lot signé et les relevés signés
+    /// qui l'ont produit (tri canonique `(meter_id, meter_seq)`).
+    ///
+    /// Renvoie `None` si les relevés ne reproduisent pas la racine de Merkle
+    /// engagée par le lot (altération ou relevés étrangers au lot).
+    pub fn from_readings(batch: EnergyBatch, readings: &[MeterReading]) -> Option<SealedBatch> {
+        let mut sorted: Vec<MeterReading> = readings.to_vec();
+        sorted.sort_by(|a, b| (&a.meter_id.0, a.meter_seq).cmp(&(&b.meter_id.0, b.meter_seq)));
+        let leaves: Vec<Hash32> = sorted.iter().map(|r| energy_leaf(r)).collect();
+        let tree = MerkleTree::from_leaves(leaves.clone());
+        if tree.root() != batch.merkle_root {
+            return None;
+        }
+        Some(SealedBatch {
+            batch,
+            leaves,
+            tree,
+        })
+    }
+
     /// Feuilles de Merkle (ordre trié par `(meter_id, meter_seq)`).
     pub fn leaves(&self) -> &[Hash32] {
         &self.leaves
