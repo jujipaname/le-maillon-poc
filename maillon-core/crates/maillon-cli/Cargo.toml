@@ -1,6 +1,8 @@
 # maillon-cli : commandes de reproduction P1 (`energy-isolated`,
 # `energy-bft` (vague B), `energy-compare`, `verify-state`) avec sortie JSON
-# synthétique des métriques.
+# synthétique des métriques, et serveur P1 Énergie autonome
+# `serve-dashboard` (chantier 2 : page web P1 dédiée, port 8092,
+# indépendant du dashboard P0 8091).
 [package]
 name = "maillon-cli"
 version.workspace = true
@@ -8,7 +10,7 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-description = "CLI P1 : energy-isolated, energy-bft (métriques JSON), energy-compare, verify-state"
+description = "CLI P1 : energy-isolated, energy-bft (métriques JSON), energy-compare, verify-state, serve-dashboard"
 
 [[bin]]
 name = "maillon"
@@ -23,6 +25,7 @@ maillon-bft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
+tiny_http.workspace = true
 
 [dev-dependencies]
 

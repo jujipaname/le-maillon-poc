@@ -4,7 +4,10 @@
 //!   scénario `energy_microgrid` Site Isolé et affiche les métriques JSON
 //!   synthétiques (et les écrit dans FILE si `--out`) ;
 //! - `maillon verify-state [--data-dir DIR]` : reprise à froid + vérification
-//!   complète du registre, rapport JSON.
+//!   complète du registre, rapport JSON ;
+//! - `maillon serve-dashboard [--bind ADDR] [--port PORT] [--web-dir DIR]
+//!   [--metrics-dir DIR] [--data-dir DIR]` : serveur web P1 Énergie autonome
+//!   (chantier 2), port 8092 par défaut, indépendant du dashboard P0 8091.
 //!
 //! La sortie JSON est sérialisée par serde_json ; les métriques restent en
 //! entiers (réduction en pour-mille, aucune perte de précision).
@@ -13,6 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use maillon_cli::dashboard::{self, DashboardOptions};
 use maillon_crypto::{PublicKey, SecretKey};
 use maillon_isolated::{run_energy_microgrid, verify_state, GATEWAY_SEEDS, ScenarioConfig};
 use maillon_bft::e2e::{both_modes_report, run_e2e, E2eOptions};
@@ -77,6 +81,26 @@ enum Commands {
         /// Rapport comparatif produit.
         #[arg(long, default_value = "metrics/energy-both-modes.json")]
         out: PathBuf,
+    },
+    /// Serveur web P1 Énergie autonome (chantier 2) : page dédiée + API
+    /// métriques + endpoints de relance locale. Port **8092** par défaut,
+    /// totalement indépendant du dashboard P0 `:8091`.
+    ServeDashboard {
+        /// Interface d'écoute.
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+        /// Port d'écoute (`0` = port éphémère, pour les tests).
+        #[arg(long, default_value_t = 8092)]
+        port: u16,
+        /// Répertoire de la page web (défaut : `maillon-core/web`).
+        #[arg(long)]
+        web_dir: Option<PathBuf>,
+        /// Répertoire des métriques JSON (défaut : `maillon-core/metrics`).
+        #[arg(long)]
+        metrics_dir: Option<PathBuf>,
+        /// Racine des runs (défaut : `maillon-core/var`).
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
     },
 }
 
@@ -148,6 +172,40 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(&out, &json)?;
+            Ok(())
+        }
+        Commands::ServeDashboard {
+            bind,
+            port,
+            web_dir,
+            metrics_dir,
+            data_dir,
+        } => {
+            let options = DashboardOptions {
+                bind,
+                port,
+                web_dir: web_dir.unwrap_or_else(dashboard::default_web_dir),
+                metrics_dir: metrics_dir.unwrap_or_else(dashboard::default_metrics_dir),
+                data_root: data_dir.unwrap_or_else(dashboard::default_data_root),
+                nodes: 4,
+                target_blocks: 48,
+                isolated_runner: None,
+                bft_runner: None,
+            };
+            let web_dir_affiche = options.web_dir.display().to_string();
+            let metrics_dir_affiche = options.metrics_dir.display().to_string();
+            let handle = dashboard::start_server(options)
+                .map_err(|e| format!("démarrage du serveur P1 Énergie : {e}"))?;
+            println!(
+                "Serveur P1 Énergie démarré : {} (indépendant du dashboard P0 :8091)",
+                handle.url()
+            );
+            println!("Page : {}/", handle.url());
+            println!("Métriques : {}/api/metrics (répertoire : {metrics_dir_affiche})", handle.url());
+            println!("Relance : POST {}/api/run/isolated · POST {}/api/run/bft · GET {}/api/status", handle.url(), handle.url(), handle.url());
+            println!("Répertoire web : {web_dir_affiche}");
+            println!("Ctrl-C pour arrêter.");
+            dashboard::wait(handle);
             Ok(())
         }
     }
