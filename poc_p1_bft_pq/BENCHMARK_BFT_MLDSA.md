@@ -1,9 +1,10 @@
-# Benchmark BFT × ML-DSA-65 — rapport P1
+# Benchmark BFT × ML-DSA-65 — rapport P1 (runtime Malachite réel)
 
-**Date d'exécution réelle** : 2026-12-29
-**Commande exacte** : `$HOME/.cargo/bin/cargo run --release --bin bench -- --out metrics.json --blocks 20`
-**Machine** : poste local Linux (mesures `/proc`, pas de virtualisation ajoutée)
-**Versions** : `informalsystems-malachitebft-core-types` **0.5.0** · `ml-dsa` **0.1.3** (FIPS 204 final) · `blake3` 1.8.9 · `cargo 1.100.0`
+**Date d'exécution réelle du run réseau** : 2026-12-29
+**Commande exacte** : `$HOME/.cargo/bin/cargo test --release -p informalsystems-malachitebft-example-channel --test network_p1 -- --nocapture`
+**Machine** : poste local Linux (mesures `/proc` + métriques Prometheus du moteur ; pas de virtualisation ajoutée)
+**Versions** : moteur **Malachite 0.5.0** (`informalsystems-malachitebft-engine` 0.5.0, crates.io) · `ml-dsa` **0.1.3** (FIPS 204 final) · `cargo 1.100.0`
+**Preuves brutes** : `metrics_runtime.json` (généré par le run) et logs des nœuds dans `var/runtime/1798545129/`
 
 ---
 
@@ -11,107 +12,143 @@
 
 | Composant | Testé | Non testé |
 |---|---|---|
-| **Schéma de signature ML-DSA-65** branché sur le trait Malachite `SigningScheme` (compile-time + runtime) | ✅ | |
-| Votes `Prevote`/`Precommit` signés ML-DSA-65, en-têtes signés par le proposeur, quorum 3/4 et 5/7, 20 blocs consécutifs | ✅ (harnais local) | |
-| Rejets de votes forgés / signatures invalides | ✅ (4 tests négatifs exécutés + 5 tests d'intégration `cargo test`) | |
-| **Runtime Malachite complet** (machine d'états, gossiped, `Context`, `SigningProvider`, réseau) | | ❌ **NON exécuté** — harnais local uniquement |
+| Schéma de signature ML-DSA-65 branché sur le trait Malachite `SigningScheme` (compile-time + runtime) | ✅ | |
+| `TestContext::SigningScheme` + `SigningProvider` ML-DSA-65 (votes, propositions, parties, extensions) | ✅ | |
+| **Runtime Malachite 0.5.0 COMPLET** : moteur de consensus réel, gossip libp2p (TCP+Noise+gossipsub), 4 puis 7 **processus séparés** sur `127.0.0.1`, ≥ 20 blocs finalisés par nœud | ✅ | |
+| Résilience : 1 validateur coupé (3/4) → finalisation continue ; 2 coupés (2/4) → arrêt, aucune sûreté violée ; relance → reprise (ValueSync) | ✅ | |
+| Vote forgé / signature ML-DSA-65 invalide rejetés (codec réseau réel + provider réel) | ✅ | Injection TCP brute dans la session libp2p (voir §5) |
+| Harnais local (coût CPU isolé du schéma, conservé du P0) | ✅ | |
 
-Le harnais exécute le cycle consensus de façon mimétique et nommée
-(`run_network` : proposition → signature d'en-tête → prevote → precommit →
-vérification en maillage → quorum → finalisation) mais **n'est pas** le moteur
-Malachite complet. Chiffres = coût CPU local, sans latence réseau.
+Le moteur de consensus **n'est pas modifié** : seule la couche de signature
+est adaptée (point d'extension prévu par Malachite). L'identité réseau libp2p
+reste Ed25519 (imposée par libp2p) et ne signe aucun message de consensus.
 
-## 2. Tailles réelles (mesurées au runtime, FIPS 204 ML-DSA-65)
+## 2. Run réseau réel — 4 nœuds (processus séparés, quorum 3/4)
+
+20 blocs consécutifs finalisés par **chacun** des 4 nœuds
+(métrique moteur `malachitebft_core_consensus_time_per_block_count`).
+
+| Mesure | Valeur |
+|---|---|
+| Blocs finalisés | **20/20 par nœud** (hauteur moteur 26 au moment des mesures, phase A) |
+| Finalité par bloc — moyenne | **530,5 ms** (p95 : 536,0 ms ; 23 échantillons)¹ |
+| Signature ML-DSA-65 **mesurée par le moteur** | **≈ 0,72 ms** (moyenne sur 234 signatures) |
+| Vérification ML-DSA-65 **mesurée par le moteur** | **≈ 0,158 ms** (936 vérifications) |
+| RAM par processus validateur (`VmRSS` = `VmHWM`) | 27,3 – 27,7 MB |
+| CPU par processus pour 20 blocs (`/proc/<pid>/stat`) | 0,50 – 0,57 s |
+| Durée de la phase A (4 nœuds, 20 blocs) | ≈ 68 s wall-clock |
+
+¹ Inclut une **temporisation volontaire de 500 ms** de l'application d'exemple
+(`sleep` entre deux commits) : le coût consensus+signature est ≈ 30 ms/bloc.
+
+## 3. Run réseau réel — 7 nœuds (processus séparés, quorum 5/7)
+
+20 blocs consécutifs finalisés par chacun des 7 nœuds.
+
+| Mesure | Valeur |
+|---|---|
+| Blocs finalisés | **20/20 par nœud** |
+| Finalité par bloc (moyenne par nœud) | **≈ 550,6 ms** (même temporisation de 500 ms) |
+| RAM par validateur | 30,0 – 30,6 MB |
+| CPU par validateur pour 20 blocs | 0,69 – 0,82 s |
+| Durée de la phase | ≈ 21 s wall-clock |
+
+## 4. Tailles filaires réelles (codec Protobuf du réseau Malachite)
+
+Mesurées en encodant des messages **réellement signés par le `MlDsa65Provider`
+consommé par le moteur** :
 
 | Grandeur | Mesure |
 |---|---|
-| Signature ML-DSA-65 | **3309 octets** |
+| Signature ML-DSA-65 encodée | **3309 octets** |
 | Clé publique | **1952 octets** |
 | Graine de clé privée | **32 octets** |
-| Vote signé complet (message canonique 66 o + signature) | **3375 octets** |
-| En-tête de bloc signé (canonique 103 o + signature) | **3412 octets** |
+| Vote `Prevote` signé complet (protobuf `SignedMessage`) | **3355 octets** |
+| Proposition signée complète (protobuf `SignedMessage`) | **3355 octets** |
+| Partie de proposition `Fin` signée (protobuf) | **3318 octets** |
 
-Comparaison de référence : Ed25519 ≈ 64 o/signature → chaque vote pèse ≈ 50×
-le poids d'un vote Ed25519. À mettre en regard de la bande passante gossip.
+Référence Ed25519 : ≈ 97 octets par vote signé → chaque vote ML-DSA-65 pèse
+≈ **35×** le poids d'un vote Ed25519 sur le gossip.
 
-## 3. Chronométrage (exécution réelle, profils release)
+## 5. Résilience réseau (4 nœuds, preuves dans le log du test et `metrics_runtime.json`)
 
-### Réseau 4 validateurs — quorum **3/4** — 20 blocs **finalisés (20/20)**
+| Phase | Scénario | Résultat |
+|---|---|---|
+| A | 4/4 en vie | **20/20 blocs finalisés par chaque nœud** |
+| B | validateur 3 coupé (SIGKILL) → 3/4 | finalisation **continue** (quorum 3/4 maintenu), ≥ 5 blocs de plus finalisés |
+| C | validateur 2 coupé → 2/4 (< quorum) | finalisation **stoppée** : « Number of validators having voted: 2 / 4 », « Voting power required: 3 » (log moteur) ; blocs finalisés et hauteurs **gelés sur 25 s**, processus vivants, **aucune sûreté violée** |
+| D | relance des 2 nœuds coupés | resynchronisation **ValueSync** puis reprise : finalisation de nouveaux blocs, les 4 nœuds à la même hauteur |
+| E | vote forgé / signature invalide | **rejeté** : vote signé par la mauvaise clé (usurpation d'identité) → rejet ; signature ML-DSA-65 mutée → rejet ; signature de mauvaise longueur (3308 o) → rejet par le codec réseau ; roundtrip codec+provider d'un vote légitime → accepté |
 
-| Mesure | Moyenne | p95 | Échantillons |
-|---|---|---|---|
-| Signature ML-DSA-65 | **517,3 µs** | 1339,9 µs¹ | 180 |
-| Vérification ML-DSA-65 | **108,1 µs** | 116,6 µs | 720 |
-| Finalité par bloc | **8,56 ms** | 11,23 ms | 20 |
+### Honnêteté sur la phase E
 
-### Réseau 7 validateurs — quorum **5/7** — 20 blocs **finalisés (20/20)**
+Le rejet d'un vote forgé est prouvé sur le **chemin réel de Malachite** (le
+codec Protobuf utilisé par la couche réseau + le `SigningProvider` appelé par
+le moteur pour vérifier les votes), mais pas par injection d'une trame TCP
+brute : il faudrait d'abord établir une session libp2p valide (noise,
+identité), ce qui est hors périmètre du PoC. Le même code vérifie en
+production chaque vote reçu sur le gossip.
 
-| Mesure | Moyenne | p95 | Échantillons |
-|---|---|---|---|
-| Signature ML-DSA-65 | **502,2 µs** | 1191,8 µs¹ | 300 |
-| Vérification ML-DSA-65 | **107,9 µs** | 116,6 µs | 2100 |
-| Finalité par bloc | **18,88 ms** | 21,24 ms | 20 |
+## 6. Résultats du harnais local (conservés, coût CPU isolé)
 
-¹ Le p95 de signature est dominé par un échauffement unique (première signature
-de chaque validateur ≈ 1,3 ms, initialisation lazy des tables ml-dsa) ; le
-régime permanent est ≈ 500 µs/signature.
+Exécution réelle antérieure : `$HOME/.cargo/bin/cargo run --release --bin bench -- --out metrics.json --blocks 20`
+(quorum 3/4 et 5/7, finalité ≈ 8,6 ms/bloc à 4 validateurs et ≈ 18,9 ms/bloc à
+7 validateurs sans temporisation ni réseau ; signature ≈ 0,5 ms, vérification
+≈ 0,11 ms en régime permanent). Ce harnais est un simulateur local : les
+chiffres de référence sont ceux des sections 2–5 (runtime réel).
 
-**Volume signé et vérifié (exécution réelle)** :
-- 4 validateurs : 80 prevotes + 80 precommits + 20 en-têtes ; 720 vérifications.
-- 7 validateurs : 140 prevotes + 140 precommits + 20 en-têtes ; 2100 vérifications.
+## 7. `cargo test --release --workspace` : 34 tests PASS
 
-**Ressources du process (mesurées, 2 réseaux × 20 blocs)** :
-- `VmRSS` : 3392 kB ; `VmHWM` (peak) : 3564 kB
-- CPU user : 0,550 s ; CPU system : 0,000 s ; durée totale : 0,552 s
+Unitaires + intégration, tous verts :
+- `poc-p1-bft-pq` : 14 unitaires (schéma, harnais) + 5 négatifs (vote forgé, signature modifiée, mauvaise longueur, en-tête altéré, cas sans quorum) ;
+- `malachite-signing-mldsa` : 8 (dont sérialisation serde hex des clés/signatures) ;
+- `informalsystems-malachitebft-test` : 4 (provider ML-DSA-65 votes/propositions/parties/extensions, codec certificats) ;
+- `informalsystems-malachitebft-test-cli` : 2 (CLI) ;
+- `informalsystems-malachitebft-example-channel` : 1 (config) + **1 test réseau réel** (run 4+7 nœuds, ≈ 90 s).
 
-## 4. Tests négatifs (preuves réelles de l'exécution)
+Les cibles legacy `tests/it` et `tests/unit` de `informalsystems-malachitebft-test`
+(code Ed25519 en dur upstream) sont désactivées (`test = false`, non exécutées)
+; les crates vendorisées compilent.
 
-Exécutés par le binaire et consignés dans `metrics.json` :
+## 8. Verdict : **GO définitif** pour la poursuite P1
 
-| Test | Résultat |
-|---|---|
-| `vote_forge_rejete` (signé par le mauvais validateur) | **PASS** |
-| `signature_modifiee_rejete` (octet muté) | **PASS** |
-| `signature_mauvaise_longueur_rejete` (≠ 3309 o, erreur `Display`) | **PASS** |
-| `en_tete_modifie_rejete` (hauteur altérée post-signature) | **PASS** |
+Conditions vérifiées sur le runtime réel :
 
-`cargo test --release` : **15 tests PASS** (10 unitaires + 5 négatifs
-d'intégration, dont le cas sans quorum : 2/4 validateurs honnêtes → 0 bloc
-finalisé).
+1. **Compatibilité interface prouvée** : ML-DSA-65 branche proprement le
+   `SigningScheme` **et** le `SigningProvider` Malachite 0.5.0 (moteur et
+   codecs inchangés) ; tailles FIPS 204 exactes (3309/1952/32).
+2. **Liveness réelle** : 4 puis 7 nœuds séparés finalisent ≥ 20 blocs
+   consécutifs sur le réseau libp2p réel avec des signatures de 3309 octets.
+3. **Sûreté et résilience** : 3/4 → liveness ; 2/4 → arrêt propre sans violation
+   de sûreté ; reprise après relance (ValueSync) ; votes forgés rejetés.
+4. **Coût compatible** : ≈ 0,72 ms/signature et ≈ 0,16 ms/vérification mesurés
+   par le moteur — deux ordres de grandeur sous les temps de bloc BFT usuels ;
+   RAM ≈ 30 MB par validateur, CPU négligeable. Le surcoût de bande passante
+   (≈ 35× par vote) est significatif mais absorbable pour des réseaux de
+   dizaines de validateurs sur LAN.
 
-## 5. Verdict : **GO** (conditionnel)
+**Ce qui reste à faire avant production** (hors PoC) :
+- audit indépendant de `ml-dsa` et de la crate `malachite-signing-mldsa` ;
+- persistances clés durcies (fichier `priv_validator_key.json` = graine hex
+  non chiffrée, comme CometBFT en dev) ;
+- injection réseau hostile (vote forgé via session libp2p forgée, partitions) ;
+- dimensionnement gossip WAN avec votes de 3355 octets et blocs réels ;
+- retrait de la temporisation de 500 ms de l'application d'exemple pour
+  mesurer la latence consensus pur.
 
-**GO** pour Malachite/CometBFT + ML-DSA-65 en P1, sous les conditions suivantes :
-
-1. **Compatibilité interface prouvée** : ML-DSA-65 se branche proprement sur le
-   trait `SigningScheme` de Malachite 0.5.0 (compile-time vérifié) ; les tailles
-   FIPS 204 (3309/1952) sont exactes.
-2. **Coût CPU compatible** : ≈ 0,5 ms/signature, ≈ 0,11 ms/vérification — un
-   bloc à 7 validateurs coûte ≈ 3,5 ms de signatures + 1,5 ms de vérifications
-   en maillage, bien en dessous des temps de bloc BFT usuels (≥ 1 s). Le
-   throughput de gossip peut absorber des votes de 3375 o (vs 97 o en Ed25519 :
-   ≈ 35× la bande passante de votes) — dimensionnement réseau à planifier, mais
-   raisonnable pour des réseaux de dizaines de validateurs.
-3. **Finalité positive** : 20/20 blocs finalisés sur les deux configurations,
-   sans réconfiguration des quorums.
-
-**Ce qui reste à faire avant production** (hors mini-PoC) :
-- intégrer le runtime Malachite complet (implémenter `Context` + `SigningProvider<Ctx>`) ;
-- mesurer l'impact réel de la bande passante (gossip de votes 3375 o) sur un réseau multi-nœuds ;
-- réduire l'échauffement de signature (pré-expansion des clés au démarrage) ;
-- audit de la crate `ml-dsa` (aucun audit indépendant à ce jour, signalé par la crate).
-
-## 6. Reproductibilité
+## 9. Reproductibilité
 
 ```bash
 cd poc_p1_bft_pq
-$HOME/.cargo/bin/cargo test --release      # 15 tests
-$HOME/.cargo/bin/cargo run --release --bin bench -- --out metrics.json --blocks 20
+$HOME/.cargo/bin/cargo test --release --workspace                     # 34 tests + run réseau (~90 s)
+$HOME/.cargo/bin/cargo test --release -p informalsystems-malachitebft-example-channel --test network_p1 -- --nocapture   # run réseau seul
+$HOME/.cargo/bin/cargo run --release --bin bench -- --out metrics.json --blocks 20       # harnais local
 ```
 
-Les clés et transactions sont **déterministes** (graines dérivées de BLAKE3,
-signatures ML-DSA déterministes) : les volumes signés/vérifiés et les tailles
+Clés du testnet **déterministes** (`testnet --deterministic`, graines dérivées
+du RNG seedé) et signatures ML-DSA **déterministes** : les tailles et volumes
 sont identiques d'une exécution à l'autre ; les chronométrages varient avec la
 charge machine (ordres de grandeur stables).
 
-Source brute : `metrics.json` (généré par l'exécution réelle ci-dessus).
+Sources brutes : `metrics_runtime.json` + `var/runtime/<horodatage>/*.log`
+(générés par le run réel ci-dessus).

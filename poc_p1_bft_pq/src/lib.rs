@@ -1,16 +1,16 @@
-//! Mini-PoC P1 — ML-DSA-65 (FIPS 204) branché sur le trait [`SigningScheme`]
-//! de `informalsystems-malachitebft-core-types`, plus un harnais BFT local.
+//! Mini-PoC P1 — ML-DSA-65 (FIPS 204) branché sur le **runtime Malachite 0.5.0 complet**.
 //!
 //! Ce qui est intégré au réel :
-//! - le trait **Malachite** `SigningScheme` (v0.5.0) implémenté par [`scheme::MlDsa65Scheme`],
-//!   vérifié au moment de la compilation via `assert_signing_scheme::<MlDsa65Scheme>()` ;
-//! - signatures ML-DSA-65 de 3309 octets, clés publiques de 1952 octets.
-//!
-//! Ce qui ne l'est pas (et est documenté honnêtement) :
-//! - le **runtime Malachite complet** (machine d'états, gossiped, `Context`/`SigningProvider`)
-//!   n'est PAS exécuté : le harnais local ([`harness`]) simule 4 et 7 validateurs
-//!   qui signent des votes `Prevote`/`Precommit` et des en-têtes de bloc avec le
-//!   schéma branché sur le trait réel.
+//! - le trait **Malachite** `SigningScheme` (v0.5.0) implémenté par [`scheme::MlDsa65Scheme`]
+//!   (ré-export de la crate vendorisée `malachite-signing-mldsa`), vérifié au
+//!   moment de la compilation via `assert_signing_scheme::<MlDsa65Scheme>()` ;
+//! - signatures ML-DSA-65 de 3309 octets, clés publiques de 1952 octets ;
+//! - le **runtime Malachite complet** (`runtime/`, app "channel" upstream) :
+//!   machine d'états du moteur `informalsystems-malachitebft-engine`, gossip
+//!   libp2p, `TestContext` et `MlDsa65Provider` branchés dans les crates
+//!   vendorisées — 4 et 7 nœuds réels sur `127.0.0.1`, ≥ 20 blocs finalisés,
+//!   tests de résilience (voir `runtime/tests/network_p1.rs` et
+//!   `metrics_runtime.json`).
 
 pub mod harness;
 pub mod scheme;
