@@ -13,7 +13,8 @@ Noyau d'état déterministe, module énergie et modes d'exécution du projet
 | `maillon-energy` | relevés signés, passerelles, `EnergyBatch` (racine Merkle), `EnergyApplier` |
 | `maillon-isolated` | mode **Site Isolé** : scénario `energy_microgrid` en un seul processus |
 | `maillon-bft` | mode **Village BFT** : le même noyau branché sur le **vrai runtime Malachite 0.5.0** (moteur consensus + libp2p, ML-DSA-65 via les crates vendorisés du PoC `../poc_p1_bft_pq/vendor/`), binaire `maillon-bft-node` |
-| `maillon-cli` | commandes de reproduction et métriques JSON, serveur web P1 Énergie (`serve-dashboard`), rotation de validateur (`validator-rotation`, chantier 3) |
+| `maillon-cli` | commandes de reproduction et métriques JSON, serveur web P1 Énergie (`serve-dashboard`), rotation de validateur (`validator-rotation`, chantier 3), scénario monnaie locale (`currency-demo`, clôture P1) |
+| `maillon-currency` | socle monnaie locale P1 (mode test, sans euros réels) : portefeuille, transactions signées ML-DSA-65, tranches datées, carence, FIFO, conservation ; CLI `maillon currency-demo` |
 | `maillon-gemma-bridge` | pont comportemental Gemma 4 → **binaire réel `maillon-cli`** (chantier 3) : scénarios progressifs, mock LLM déterministe (`--dry-run`), planner OpenAI-compatible, rapport JSON — crate isolé (aucune dépendance projet) |
 
 Règles : aucun flottant dans crypto/state/energy (u64/i64, `checked_*`) ;
@@ -219,13 +220,53 @@ rotation multisig ML-DSA-65 **réelle** `V7 → V8` (7 validateurs, seuil
 rotation appliqué par `RotationApplier`, porte d'admission d'epoch
 `maillon-bft` ; JSON métriques déterministe.
 
+## Socle monnaie locale P1 (`maillon-currency`, clôture P1)
+
+Socle **mode test, sans euros réels** (aucun euro en circulation ; cadrage
+juridique requis avant toute mise en circulation réelle) : crate autonome
+dépendant de `maillon-crypto` + `AccountId` de `maillon-state`. Grand livre
+déterministe `CurrencyLedger` (`BTreeMap` ordonné) avec sa propre racine
+`BLAKE3("le-maillon/currency-ledger/v1" || encodage canonique du contenu)` :
+rôles `Association`/`Citizen`/`Merchant`, transactions signées ML-DSA-65
+(domaine `le-maillon/currency-tx/v1`), tranches datées FIFO avec découpe
+partielle, **carence** (paiement local autorisé avant déblocage,
+reconversion seulement après `unlock_at_ms`), frais de reconversion en
+points de base (300 bps = 3 %, vecteur P0) et conservation stricte
+`minted_total == Σ soldes + burned_total`. Application **atomique** :
+tout rejet (signature, nonce, montant, rôle, carence, débordement) laisse
+`ledger_root` strictement inchangé.
+
+```sh
+cd maillon-core
+cargo run --release -q -p maillon-cli -- currency-demo --out metrics/currency-ong.json
+```
+
+Scénario `currency_ong` (déterministe, graines fixes) : 8 comptes
+(1 association, 5 citoyens, 2 commerçants), 5 émissions de 20 MDS avec
+carence 30 jours, 5 paiements locaux avant déblocage (acceptés),
+1 reconversion anticipée refusée (`LockedBalance`), horloge simulée
+avancée de 30 jours + 1 ms, 1 reconversion de 12,5 MDS à 3 % acceptée
+(`fee = 375 000`, `net = 12 125 000` — vecteur P0). Métriques JSON
+déterministes versionnées : [`metrics/currency-ong.json`](metrics/currency-ong.json)
+(`scenario`, `mode = "test_sans_euros"`, comptes, mints, transfers,
+reconversions refusées/acceptées, totaux émis/brûlé/frais/net/soldes,
+`conservation_ok`, `ledger_root` hex 64).
+
+**Limite assumée** : la monnaie n'est **pas encore branchée sur le BFT**
+(`PayloadApplier`) en P1 — c'est un socle autonome Site Isolé/ONG ;
+le branchement au noyau `maillon-state` (et le passage des transactions
+dans les blocs BFT) est un chantier phase 2. Livrables terrain associés :
+`../docs/P1_MATERIAUX_TERRAIN.md` (spécification matérielle) et
+`../docs/terrain/` (2 fiches d'entretien).
+
 ## Tests
 
 ```sh
 cd maillon-core
-cargo test --release --workspace          # 160 tests verts (4 ignorés documentés)
+cargo test --release --workspace          # 199 tests verts (4 ignorés documentés)
 cargo kani -p maillon-state               # 6 harnais vérifiés
 cargo kani -p maillon-energy              # 1 harnais vérifié
+cargo kani -p maillon-currency            # 3 harnais vérifiés (carence/déblocage/net)
 ```
 
 Tests `#[ignore]` (4, tous documentés ; cf. `metrics/energy-bft-run-*.txt`
