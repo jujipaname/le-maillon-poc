@@ -1,0 +1,90 @@
+# Résultats de vérification formelle (Kani 0.69.0 / CBMC 6.11.0)
+
+Vérifications exécutées sur `feat/p1-formal-verification`, chaque harnais
+**individuellement** (`cargo kani -p <crate> --harness <nom>`), puis les
+crates entiers. Les harnais lourd historiques sur `State`/`BTreeMap`/`String`
+et `EnergyBatch` (signature ML-DSA de 3309 octets) ont été supprimés : l'un
+d'eux tournait > 1 h pour 6,3 Go de RAM sans terminer.
+
+Les cibles de Kani sont les **helpers purs de production** (entrées
+`u64`/`bool` symboliques uniquement) :
+
+- `maillon_state::{checked_credit, checked_debit, record_reading_arithmetic,
+  dedup_gate}` (utilisés par `State::credit`, `State::debit`,
+  `State::record_reading`) ;
+- `maillon_energy::checked_totals_step` (utilisé par
+  `EnergyBatch::recompute_totals`, `EnergyBatch::check_structure` et
+  `Gateway::seal_batch`).
+
+## maillon-state (4 harnais, tous vérifiés)
+
+| Harnais | Invariant | Temps de vérification | VCC |
+|---|---|---|---|
+| `checked_credit_exact_or_overflow_never_panics` | jamais de panic ; `Ok` ssi `current + wh` tient dans `u64` (résultat exact), sinon `Err(Overflow)` | 1,23 s | 253 |
+| `checked_debit_exact_or_insufficient_never_panics` | jamais de panic ; `Ok` ssi `wh <= current` (résultat exact), sinon `Err(Insufficient { available, requested })` exacts | 0,05 s | 9 |
+| `record_reading_arithmetic_exact_and_conserves_never_panics` | jamais de panic/overflow ; entrées satisfaisant la conservation : `Ok` => totaux/stock exacts et `new_in == new_out + new_stored` ; `Err(Overflow)`/`Err(ConservationBroken)` caractérisés exactement | 10,47 s | 272 |
+| `dedup_gate_exact_decision_table` | table de décision exacte Ignored / Conflicting / SequenceNotIncreasing / Apply pour toutes entrées symboliques | 0,03 s | 5 |
+
+Sortie type (extraits réels) :
+
+```text
+SUMMARY:
+ ** 0 of 253 failed (4 unreachable)
+
+VERIFICATION:- SUCCESSFUL
+Verification Time: 1.2305368s
+
+Manual Harness Summary:
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+```
+
+Crates entiers (tous les harnais d'un coup) :
+
+```text
+$ cargo kani -p maillon-state
+Complete - 4 successfully verified harnesses, 0 failures, 4 total.
+$ cargo kani -p maillon-energy
+Complete - 1 successfully verified harnesses, 0 failures, 1 total.
+```
+
+Note d'honnêteté : une première version du harnais
+`record_reading_arithmetic` a été **rejetée par Kani** (contre-exemple réel :
+`wh_out_total + stored` débordait `u64` dans l'hypothèse d'invariant) ; le
+harnais a été corrigé (`wrapping_add` + `assume(in_total >= out_total)`,
+hypothèse exactement équivalente à l'invariant d'un état réel) avant la
+vérification réussie ci-dessus.
+
+## maillon-energy (1 harnais, vérifié)
+
+| Harnais | Invariant | Temps de vérification | VCC |
+|---|---|---|---|
+| `checked_totals_step_exact_or_overflow_never_panics` | jamais de panic ; `Ok` ssi **les deux** additions tiennent dans `u64` (résultats exacts), sinon `Err(Overflow)` | 1,34 s | 126 |
+
+Problèmes CBMC typiques (petits) : p. ex. 68 494 variables / 152 625 clauses
+pour le harnais énergie, 1 859 variables / 5 728 clauses pour `checked_debit`
+— loin des limites ~30 s / ~1 Go du brief.
+
+## Commandes de reproduction
+
+```sh
+cd maillon-core
+cargo kani -p maillon-state --harness checked_credit_exact_or_overflow_never_panics
+cargo kani -p maillon-state --harness checked_debit_exact_or_insufficient_never_panics
+cargo kani -p maillon-state --harness record_reading_arithmetic_exact_and_conserves_never_panics
+cargo kani -p maillon-state --harness dedup_gate_exact_decision_table
+cargo kani -p maillon-energy --harness checked_totals_step_exact_or_overflow_never_panics
+# crates entiers
+cargo kani -p maillon-state
+cargo kani -p maillon-energy
+```
+
+## Ce que Kani ne prouve PAS (couvert par proptest)
+
+Les `BTreeMap`, `String` et digests BLAKE3 de l'état concret ne sont pas
+model-checkés (voir README § Vérification formelle) ; les propriétés de
+niveau état — conservation sur séquences aléatoires, idempotence, rejets
+strictement atomiques, **atomicité de `apply_deltas_atomically` /
+`apply_verified`** (aucune mutation partielle) — sont couvertes par proptest
+dans `crates/maillon-state/tests/proptests_state.rs` et
+`crates/maillon-energy/tests/proptests_energy.rs`, exécutés par
+`cargo test --release --workspace`.
