@@ -1,7 +1,6 @@
-"""Contrat REST du scénario ``supply_chain_loop`` via l'API existante.
+"""Contrat REST des trois nouveaux scénarios P0 via l'API existante.
 
-Étendu aux trois nouveaux scénarios P0 au fil de leurs livraisons ; chaque
-scénario doit rester exécutable via ``POST /scenario/{name}`` avec la
+Chaque scénario doit rester exécutable via ``POST /scenario/{name}`` avec la
 configuration adaptée, sans casser les 7 scénarios déjà publiés.
 """
 
@@ -20,6 +19,8 @@ from api import (
 NEW_SCENARIO_CONFIGS = {
     "supply_chain_loop": {"economy": {"lock_duration_days": 30,
                                       "monthly_reconversion_quota_pct": 50}},
+    "validator_rotation": {"node_count": 7},
+    "energy_microgrid": {},
 }
 
 
@@ -85,6 +86,12 @@ async def test_new_p0_scenarios_run_through_the_existing_api(tmp_path, name):
 
     if name == "supply_chain_loop":
         assert result.result["conservation"]["ok"] is True
+    elif name == "validator_rotation":
+        assert result.result["chain"]["contiguous"] is True
+        assert result.result["rotation"]["added"] == "rpi-08"
+    else:
+        assert result.result["energy"]["conservation_ok"] is True
+        assert result.result["batching"]["reduction_pct"] >= 80
 
 
 @pytest.mark.asyncio
