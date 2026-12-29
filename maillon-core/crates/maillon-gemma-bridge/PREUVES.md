@@ -92,7 +92,11 @@ test bft_node_failover_with_real_binary_is_ok ... ok (50.87 s)
   (ignoré) s'exécute avec note honnête si le serveur est absent.
 - **HTTP client minimal** : HTTP/1.1 en clair via `TcpStream` std (pas de
   TLS) ; suffisant pour un serveur Gemma local, pas pour un serveur distant
-  authentifié.
+  authentifié. Le corps de réponse `Transfer-Encoding: chunked`
+  (llama-server réel) est décodé par [`openai.rs`] (fonction pure
+  `parse_http_response`, insensible à la casse, testée unitairement) ; la
+  requête contraint le modèle local (`stream: false`,
+  `reasoning_effort: "none"`, `max_tokens: 256`, `cache_prompt: false`).
 - **Rotation de validateur** : la sous-commande `validator-rotation` exécute
   la rotation **multisig au niveau du noyau** (maillon-state) et la porte
   d'admission d'epoch (maillon-bft) ; le remplacement dynamique du validator

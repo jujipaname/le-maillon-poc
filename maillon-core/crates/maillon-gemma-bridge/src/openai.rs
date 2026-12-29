@@ -69,16 +69,120 @@ impl OpenAiCompatLlmBackend {
         Ok((host, port, path.to_string()))
     }
 
+    /// Corps de requête JSON : contraignements Gemma local (skill
+    /// v3-ollama-gemma) — pas de streaming, pas de thinking
+    /// (`reasoning_effort: "none"`), budget court (`max_tokens: 256`,
+    /// suffisant pour une décision JSON) et pas de cache de prompt
+    /// (`cache_prompt: false`, requêtes directes petites / SWA Gemma).
     fn request_body(&self, prompt: &str) -> String {
         let body = serde_json::json!({
             "model": self.model,
             "temperature": 0,
+            "stream": false,
+            "reasoning_effort": "none",
+            "max_tokens": 256,
+            "cache_prompt": false,
             "messages": [
                 {"role": "user", "content": prompt}
             ]
         });
         body.to_string()
     }
+}
+
+/// Recherche insensible à la casse de la valeur d'un en-tête dans la
+/// section d'en-têtes (`head` contient la ligne de statut, ignorée).
+/// Les extensions éventuelles (`; charset=...` sur Content-Type, etc.)
+/// restent dans la valeur renvoyée : c'est à l'appelant de décider.
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
+}
+
+/// Décode un corps HTTP/1.1 `Transfer-Encoding: chunked` (octets) :
+/// `<taille hex>[; extensions]\r\n<données>\r\n` répété, terminé par le
+/// chunk final `0\r\n` (les trailers éventuels sont ignorés). Le découpage
+/// est fait sur les octets (les frontières de chunk peuvent couper un
+/// caractère multi-octets) ; la conversion texte se fait ensuite en une fois.
+fn decode_chunked(body: &[u8]) -> Result<Vec<u8>, BridgeError> {
+    let mut out = Vec::with_capacity(body.len());
+    let mut rest = body;
+    loop {
+        let line_end = rest
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(|| BridgeError::LlmHttp {
+                status: 200,
+                detail: "corps chunké illisible (taille de chunk manquante)".to_string(),
+            })?;
+        let size_line = std::str::from_utf8(&rest[..line_end])
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let size = usize::from_str_radix(size_line, 16).map_err(|_| BridgeError::LlmHttp {
+            status: 200,
+            detail: format!("taille de chunk invalide : {size_line}"),
+        })?;
+        if size == 0 {
+            return Ok(out);
+        }
+        let start = line_end + 2;
+        let end = start + size;
+        if rest.len() < end {
+            return Err(BridgeError::LlmHttp {
+                status: 200,
+                detail: "corps chunké tronqué (chunk incomplet)".to_string(),
+            });
+        }
+        out.extend_from_slice(&rest[start..end]);
+        rest = rest[end..].strip_prefix(b"\r\n").unwrap_or(&rest[end..]);
+    }
+}
+
+/// Analyse une réponse HTTP/1.1 brute : sépare en-têtes et corps, lit le
+/// statut, décode le corps (`Transfer-Encoding: chunked` — insensible à la
+/// casse et aux extensions d'en-tête — ou corps direct `Content-Length`)
+/// et renvoie `(statut, corps texte)`. Fonction pure : testée sans réseau.
+/// Le `Content-Type` (et son extension `; charset`) n'est pas vérifié : le
+/// corps est parsé comme JSON par l'appelant, quel que soit l'en-tête.
+fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BridgeError> {
+    const SEP: &[u8] = b"\r\n\r\n";
+    let head_end = raw
+        .windows(SEP.len())
+        .position(|w| w == SEP)
+        .ok_or_else(|| BridgeError::LlmHttp {
+            status: 0,
+            detail: "réponse HTTP illisible".to_string(),
+        })?;
+    let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+    let body = &raw[head_end + SEP.len()..];
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| BridgeError::LlmHttp {
+            status: 0,
+            detail: format!("ligne de statut illisible : {head}"),
+        })?;
+    let chunked = header_value(&head, "Transfer-Encoding")
+        .map(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("chunked"))
+        })
+        .unwrap_or(false);
+    let decoded = if chunked {
+        decode_chunked(body)?
+    } else {
+        body.to_vec()
+    };
+    Ok((status, String::from_utf8_lossy(&decoded).into_owned()))
 }
 
 impl LlmBackend for OpenAiCompatLlmBackend {
@@ -126,22 +230,7 @@ impl LlmBackend for OpenAiCompatLlmBackend {
                 status: 0,
                 detail: format!("lecture de la réponse impossible : {e}"),
             })?;
-        let response = String::from_utf8_lossy(&raw);
-        let (head, body) = response
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| BridgeError::LlmHttp {
-                status: 0,
-                detail: "réponse HTTP illisible".to_string(),
-            })?;
-        let status: u16 = head
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|code| code.parse().ok())
-            .ok_or_else(|| BridgeError::LlmHttp {
-                status: 0,
-                detail: format!("ligne de statut illisible : {head}"),
-            })?;
+        let (status, body) = parse_http_response(&raw)?;
         if status != 200 {
             return Err(BridgeError::LlmHttp {
                 status,
@@ -353,5 +442,128 @@ mod tests {
             ..backend
         };
         assert_eq!(bad.parse_base_url().expect_err("https refusé").kind(), "llm-http");
+    }
+
+    /// Construit une réponse HTTP/1.1 brute (en-têtes + corps, séparés
+    /// par la ligne vide).
+    fn raw_response(headers: &[&str], body: &[u8]) -> Vec<u8> {
+        let mut raw = String::from("HTTP/1.1 200 OK\r\n");
+        for header in headers {
+            raw.push_str(header);
+            raw.push_str("\r\n");
+        }
+        raw.push_str("\r\n");
+        let mut bytes = raw.into_bytes();
+        bytes.extend_from_slice(body);
+        bytes
+    }
+
+    /// Ajoute un frame chunk `<taille hex>[; ext]\r\n<données>\r\n`.
+    fn push_chunk(raw: &mut Vec<u8>, data: &[u8], extension: Option<&str>) {
+        let mut frame = format!("{:x}", data.len());
+        if let Some(ext) = extension {
+            frame.push(';');
+            frame.push_str(ext);
+        }
+        frame.push_str("\r\n");
+        raw.extend_from_slice(frame.as_bytes());
+        raw.extend_from_slice(data);
+        raw.extend_from_slice(b"\r\n");
+    }
+
+    #[test]
+    fn simple_chunked_body_is_decoded() {
+        let body = b"{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+        let mut raw = raw_response(
+            &[
+                "Content-Type: application/json; charset=utf-8",
+                "Transfer-Encoding: chunked",
+            ],
+            &[],
+        );
+        push_chunk(&mut raw, body, None);
+        raw.extend_from_slice(b"0\r\n\r\n");
+        let (status, decoded) = parse_http_response(&raw).expect("réponse chunkée");
+        assert_eq!(status, 200);
+        assert_eq!(decoded.as_bytes(), &body[..]);
+    }
+
+    #[test]
+    fn multiple_chunks_final_zero_and_trailers_are_decoded() {
+        let body = b"{\"action\":\"run\"}";
+        let mut raw = raw_response(
+            &["Content-Type: application/json", "transfer-encoding: Chunked"],
+            &[],
+        );
+        push_chunk(&mut raw, &body[..4], Some("ext=1"));
+        push_chunk(&mut raw, &body[4..9], None);
+        push_chunk(&mut raw, &body[9..], None);
+        // Chunk final 0 + trailers (ignorés).
+        raw.extend_from_slice(b"0\r\nServer: llama-server\r\n\r\n");
+        let (status, decoded) = parse_http_response(&raw).expect("réponse chunkée");
+        assert_eq!(status, 200);
+        assert_eq!(decoded.as_bytes(), &body[..]);
+    }
+
+    #[test]
+    fn chunked_is_detected_case_insensitively() {
+        let body = b"{}";
+        let mut raw = raw_response(&["TRANSFER-ENCODING: CHUNKED"], &[]);
+        push_chunk(&mut raw, body, None);
+        raw.extend_from_slice(b"0\r\n\r\n");
+        let decoded = parse_http_response(&raw).expect("réponse chunkée").1;
+        assert_eq!(decoded, "{}");
+    }
+
+    #[test]
+    fn direct_content_length_body_still_works() {
+        let body = b"{\"choices\":[]}";
+        let raw = raw_response(
+            &[
+                "Content-Type: application/json",
+                "Content-Length: 14",
+                "Connection: close",
+            ],
+            body,
+        );
+        let (status, decoded) = parse_http_response(&raw).expect("réponse directe");
+        assert_eq!(status, 200);
+        assert_eq!(decoded.as_bytes(), &body[..]);
+    }
+
+    #[test]
+    fn truncated_chunk_is_a_clean_error() {
+        let mut raw = raw_response(&["Transfer-Encoding: chunked"], &[]);
+        raw.extend_from_slice(b"10\r\ncourt");
+        let error = parse_http_response(&raw).expect_err("chunk tronqué");
+        assert_eq!(error.kind(), "llm-http");
+    }
+
+    #[test]
+    fn request_body_contains_gemma_local_limits() {
+        let backend = OpenAiCompatLlmBackend {
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            model: "gemma4-26b-a4b".to_string(),
+            api_key: None,
+            timeout: Duration::from_secs(2),
+        };
+        let body = backend.request_body("prompt de test");
+        assert!(body.contains("\"stream\":false"), "corps : {body}");
+        assert!(body.contains("\"reasoning_effort\":\"none\""), "corps : {body}");
+        assert!(body.contains("\"max_tokens\":256"), "corps : {body}");
+        assert!(body.contains("\"cache_prompt\":false"), "corps : {body}");
+        assert!(body.contains("\"temperature\":0"), "corps : {body}");
+        assert!(body.contains("\"model\":\"gemma4-26b-a4b\""), "corps : {body}");
+    }
+
+    #[test]
+    fn non_200_status_is_reported_with_decoded_body() {
+        let body = b"{\"error\":\"busy\"}";
+        let mut raw = String::from("HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n").into_bytes();
+        push_chunk(&mut raw, body, None);
+        raw.extend_from_slice(b"0\r\n\r\n");
+        let (status, decoded) = parse_http_response(&raw).expect("réponse chunkée");
+        assert_eq!(status, 503);
+        assert_eq!(decoded.as_bytes(), &body[..]);
     }
 }
