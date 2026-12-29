@@ -116,20 +116,35 @@ cargo run --release -p maillon-cli -- serve-dashboard
 
 Options : `--bind` (`127.0.0.1`), `--port` (`8092`, `0` = port éphémère pour
 les tests), `--web-dir` (défaut `maillon-core/web`), `--metrics-dir` (défaut
-`maillon-core/metrics`), `--data-dir` (défaut `maillon-core/var`). L'URL
+`maillon-core/metrics`), `--data-dir` (défaut `maillon-core/var`),
+`--gemma-report-dir` (défaut `maillon-core/var/gemma-bridge`) et
+`--gemma-report <FILE>` (rapport précis, sinon le plus récent). L'URL
 réelle est affichée sur stdout au démarrage, y compris avec `--port 0`.
 
 Endpoints :
 
 - `GET /` — page P1 Énergie (12 compteurs, 2 passerelles, 48 lots, 24 pas,
   réduction 288 → 48 = 83,3 %, badge conservation, comparatif Site Isolé vs
-  Village BFT, scène animée, boutons « Rejouer Site Isolé / Village BFT ») ;
+  Village BFT, scène animée, boutons « Rejouer Site Isolé / Village BFT »,
+  section **« Run Gemma 4 — dernier scénario »** `#gemma-run` qui affiche le
+  dernier rapport publié sur la V3 (fichier, mode, modèle, statut global,
+  durée, étapes avec décision du planner, argv réel, code retour, durée,
+  checks et erreurs ; rafraîchissement toutes les ~5 s + bouton
+  « Rafraîchir », fallback clair si aucun rapport) ;
 - `GET /web/<fichier>` — fichiers statiques (traversée de chemin refusée) ;
 - `GET /api/metrics` — bundle JSON des deux modes (`energy-both-modes.json`
   s'il existe, sinon recalculé à la volée depuis
   `energy-isolated.json` + `energy-bft.json` via `both_modes_report`) ;
 - `GET /metrics/<fichier>.json` — fichier de métriques brut ;
 - `GET /api/status` — drapeaux « en cours » + dernier run de chaque mode ;
+- `GET /api/gemma/latest` — dernier rapport JSON du pont Gemma 4
+  (`maillon-gemma-bridge` → binaire réel `maillon-cli`) : fichier
+  `rapport*.json` le plus récent du répertoire `--gemma-report-dir` (ou le
+  fichier `--gemma-report`, ou `?file=<nom>.json` pour cibler un rapport du
+  répertoire — traversée de chemin refusée). Réponse
+  `{"available": true, "file": …, "report": …}`, ou
+  `{"available": false, "reason": …}` en HTTP 200 si aucun rapport
+  disponible ou illisible (jamais de 500, aucun secret exposé) ;
 - `POST /api/run/isolated` — exécute réellement le scénario Site Isolé
   (quelques centaines de ms, synchrone) puis met à jour
   `metrics/energy-isolated.json` et `metrics/energy-both-modes.json`

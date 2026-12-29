@@ -64,6 +64,8 @@ fn options(dir: &Path) -> DashboardOptions {
         web_dir: dir.join("web"),
         metrics_dir: dir.join("metrics"),
         data_root: dir.join("var"),
+        gemma_report_dir: dir.join("var/gemma-bridge"),
+        gemma_report: None,
         nodes: 4,
         target_blocks: 48,
         isolated_runner: None,
@@ -485,6 +487,165 @@ fn post_run_bft_runs_the_real_e2e() {
     )
     .expect("JSON both-modes");
     assert_eq!(both["comparison"]["conservation_ok_bft"], true);
+    server.stop();
+}
+
+// ---------------------------------------------------------------------------
+// API Run Gemma 4 (`GET /api/gemma/latest`)
+// ---------------------------------------------------------------------------
+
+/// Rapport du pont `maillon-gemma-bridge` (structure réelle, valeurs du run
+/// `rapport-reel-load.json` versionné sous `var/gemma-bridge/`).
+fn sample_gemma_report() -> String {
+    r#"{
+      "bridge": "maillon-gemma-bridge 0.1.0",
+      "mode": "real-llm",
+      "llm_model": "gemma4-26b-a4b",
+      "scenarios_requested": ["load-ramp"],
+      "status": "ok",
+      "steps": [
+        {
+          "scenario": "load-ramp",
+          "step_index": 0,
+          "decision": {"action": "run", "command": "energy-isolated", "args": [], "note": "init"},
+          "argv": ["maillon", "energy-isolated"],
+          "status": "ok",
+          "exit_code": 0,
+          "duration_ms": 294,
+          "metrics": {"conservation_ok": true, "reduction_permille": 833},
+          "metrics_source": "stdout",
+          "checks": [
+            {"name": "conservation_stricte", "passed": true, "detail": "conservation_ok = true"},
+            {"name": "reduction_onchain_au_moins_80pct", "passed": true, "detail": "833 >= 800"}
+          ],
+          "error": null,
+          "error_kind": null
+        }
+      ],
+      "stop_reasons": [],
+      "errors": [],
+      "duration_ms": 18308,
+      "started_epoch_ms": 1798571165404
+    }"#
+    .to_string()
+}
+
+/// GET /api/gemma/latest : rapport valide → available:true, fichier + rapport.
+#[test]
+fn get_api_gemma_latest_serves_the_newest_report() {
+    let dir = tmpdir("gemma-ok");
+    let gemma_dir = dir.join("var/gemma-bridge");
+    std::fs::create_dir_all(&gemma_dir).expect("dossier gemma");
+    // Un rapport ancien + le rapport récent : le plus récent par mtime gagne.
+    std::fs::write(gemma_dir.join("rapport-ancien.json"), r#"{"status":"dry","steps":[]}"#)
+        .expect("rapport ancien écrit");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(gemma_dir.join("rapport-reel-load.json"), sample_gemma_report())
+        .expect("rapport récent écrit");
+    let server = start(&dir);
+
+    let (status, body) = http(server.port(), "GET", "/api/gemma/latest", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json_field(&body, "available"),
+        Some(serde_json::Value::Bool(true)),
+        "{body}"
+    );
+    assert_eq!(
+        json_field(&body, "file").and_then(|f| f.as_str().map(str::to_string)),
+        Some("rapport-reel-load.json".to_string()),
+        "le rapport le plus récent est servi : {body}"
+    );
+    let rapport = json_field(&body, "report").expect("bloc report");
+    assert_eq!(rapport["status"], "ok");
+    assert_eq!(rapport["mode"], "real-llm");
+    assert_eq!(rapport["llm_model"], "gemma4-26b-a4b");
+    let etapes = rapport["steps"].as_array().expect("steps tableau");
+    assert!(!etapes.is_empty(), "steps présents : {rapport}");
+    assert_eq!(etapes[0]["scenario"], "load-ramp");
+    assert_eq!(etapes[0]["decision"]["action"], "run");
+    assert_eq!(etapes[0]["exit_code"], 0);
+    let checks = etapes[0]["checks"].as_array().expect("checks tableau");
+    assert_eq!(checks[0]["name"], "conservation_stricte");
+    assert_eq!(checks[0]["passed"], true);
+    server.stop();
+}
+
+/// GET /api/gemma/latest : dossier vide ou rapport invalide → available:false
+/// en HTTP 200, jamais de panic ni de 500.
+#[test]
+fn get_api_gemma_latest_reports_unavailable_when_empty_or_invalid() {
+    let dir = tmpdir("gemma-vide");
+    let server = start(&dir);
+    let (status, body) = http(server.port(), "GET", "/api/gemma/latest", None);
+    assert_eq!(status, 200, "dossier vide : HTTP 200 : {body}");
+    assert_eq!(json_field(&body, "available"), Some(serde_json::Value::Bool(false)));
+    assert!(json_field(&body, "reason").is_some(), "raison claire : {body}");
+    server.stop();
+
+    // Rapport invalide (JSON cassé) : available:false, HTTP 200.
+    let dir2 = tmpdir("gemma-invalide");
+    let gemma_dir = dir2.join("var/gemma-bridge");
+    std::fs::create_dir_all(&gemma_dir).expect("dossier gemma");
+    std::fs::write(gemma_dir.join("rapport-casse.json"), "{ pas du json").expect("rapport cassé");
+    let server2 = start(&dir2);
+    let (status2, body2) = http(server2.port(), "GET", "/api/gemma/latest", None);
+    assert_eq!(status2, 200, "rapport invalide : HTTP 200 : {body2}");
+    assert_eq!(json_field(&body2, "available"), Some(serde_json::Value::Bool(false)));
+    assert!(json_field(&body2, "reason").is_some(), "{body2}");
+    server2.stop();
+}
+
+/// GET /api/gemma/latest?file=<nom> : cible un rapport précis du répertoire,
+/// refuse la traversée de chemin.
+#[test]
+fn get_api_gemma_latest_file_query_selects_and_refuses_traversal() {
+    let dir = tmpdir("gemma-file");
+    let gemma_dir = dir.join("var/gemma-bridge");
+    std::fs::create_dir_all(&gemma_dir).expect("dossier gemma");
+    std::fs::write(gemma_dir.join("rapport-dry-run.json"), r#"{"status":"ok","mode":"dry-run","steps":[]}"#)
+        .expect("rapport dry-run écrit");
+    std::fs::write(gemma_dir.join("rapport-reel-load.json"), sample_gemma_report())
+        .expect("rapport réel écrit");
+    let server = start(&dir);
+
+    // Sélection explicite d'un rapport précis.
+    let (status, body) = http(server.port(), "GET", "/api/gemma/latest?file=rapport-dry-run.json", None);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        json_field(&body, "file").and_then(|f| f.as_str().map(str::to_string)),
+        Some("rapport-dry-run.json".to_string()),
+        "{body}"
+    );
+
+    // Traversée de chemin refusée (jamais de lecture hors du répertoire).
+    for query in [
+        "file=../Cargo.toml",
+        "file=%2e%2e%2fCargo.toml",
+        "file=..%2F..%2FCargo.toml",
+        "file=/etc/passwd",
+        "file=a/b.json",
+    ] {
+        let (status3, _) = http(server.port(), "GET", &format!("/api/gemma/latest?{query}"), None);
+        assert!(status3 == 400 || status3 == 404, "traversée refusée {query} : {status3}");
+    }
+    server.stop();
+}
+
+/// La page P1 réelle contient la section `#gemma-run` et le fetch
+/// `/api/gemma/latest` (page versionnée `maillon-core/web/index.html`).
+#[test]
+fn p1_page_includes_gemma_run_section_and_api_fetch() {
+    let dir = tmpdir("gemma-page");
+    // Page web réelle du workspace (web_dir par défaut = maillon-core/web).
+    let mut opts = options(&dir);
+    opts.web_dir = dashboard::default_web_dir();
+    let server = dashboard::start_server(opts).expect("serveur démarré");
+    let (status, body) = http(server.port(), "GET", "/", None);
+    assert_eq!(status, 200);
+    assert!(body.contains("gemma-run"), "section #gemma-run présente : page servie");
+    assert!(body.contains("/api/gemma/latest"), "fetch /api/gemma/latest présent");
+    assert!(body.contains("Run Gemma 4"), "titre de section présent");
     server.stop();
 }
 

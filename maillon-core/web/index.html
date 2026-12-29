@@ -112,6 +112,30 @@
   .relance-etat .erreur { color: var(--fraude); font-weight: 700; }
   .relance-etat .suffisant { color: var(--sain); font-weight: 700; }
   .relance-etat .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  /* Run Gemma 4 (dernier rapport du pont maillon-gemma-bridge) */
+  .btn-gemma { padding: 4px 12px; font-size: 12px; margin-left: 8px; }
+  .gemma-ligne { font-size: 13px; margin: 4px 0; overflow-wrap: anywhere; }
+  .gemma-ligne .cle { color: var(--accue); font-weight: 700; margin-right: 6px; }
+  .gemma-meta { color: var(--attenué); font-size: 12px; font-weight: 400; margin-left: auto; }
+  .gemma-etape {
+    background: var(--carte); border: 1px solid var(--bord); border-radius: 8px;
+    padding: 8px 10px; display: grid; gap: 4px; min-width: 0;
+  }
+  .gemma-etapes { display: grid; gap: 8px; }
+  .gemma-etape-titre {
+    display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline;
+    font-size: 13px; font-weight: 700;
+  }
+  .gemma-argv {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #070b12; border: 1px solid var(--bord); border-radius: 6px;
+    padding: 6px 8px; font-size: 12px; color: var(--accue);
+    margin: 0; overflow-wrap: anywhere; white-space: pre-wrap;
+  }
+  .gemma-checks { min-width: 420px; font-size: 12.5px; }
+  .erreur-check { color: var(--fraude); font-weight: 700; }
+  .gemma-erreurs { margin: 4px 0; padding-left: 18px; font-size: 12.5px; color: var(--fraude); }
+  .gemma-erreurs li { overflow-wrap: anywhere; }
   .scene-wrap { overflow-x: auto; border: 1px solid var(--bord); border-radius: 8px; background: #0c111a; }
   .scene-wrap svg { display: block; width: 100%; min-width: 940px; height: auto; }
   .legende { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 11px; color: var(--attenué); }
@@ -273,6 +297,18 @@
     </p>
   </section>
 
+  <section id="gemma-run">
+    <h2>Run Gemma 4 — dernier scénario</h2>
+    <p class="source">Dernier rapport publié sur la V3 — pont
+      <code>maillon-gemma-bridge</code> → binaire réel <code>maillon-cli</code>
+      (<code>GET /api/gemma/latest</code>). Rafraîchi toutes les 5 s ·
+      dernière lecture : <span id="gemma-lu-a">—</span>
+      <button class="btn-relance btn-gemma" id="btn-gemma-refresh" type="button">Rafraîchir</button></p>
+    <div id="gemma-corps">
+      <p class="gemma-ligne" id="gemma-etat">chargement du dernier rapport Gemma…</p>
+    </div>
+  </section>
+
   <section id="scene-section">
     <h2>Scène — compteurs, passerelles, lots, validateurs BFT</h2>
     <p class="chips">
@@ -373,7 +409,8 @@
   Page autonome (aucune dépendance externe) servie par <code>maillon-cli serve-dashboard</code> sur le port
   <strong>:8092</strong> — serveur P1 Énergie indépendant, aucun lien avec le dashboard P0 <code>:8091</code>.
   Données : <code>/api/metrics</code>, à défaut <code>/metrics/energy-both-modes.json</code>, à défaut valeurs
-  de secours intégrées du run réel.
+  de secours intégrées du run réel. Run Gemma 4 : <code>/api/gemma/latest</code> — dernier rapport
+  publié sur la V3.
 </footer>
 
 <script>
@@ -967,12 +1004,144 @@
     return { donnees: SECOURS, url: null, secours: true };
   }
 
+  // -------------------------------------------------------------------------
+  // Run Gemma 4 — dernier rapport du pont maillon-gemma-bridge
+  // (endpoint GET /api/gemma/latest du serveur P1 Énergie)
+  // -------------------------------------------------------------------------
+
+  // Échappement HTML systématique : les rapports viennent du disque.
+  const echap = (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+  function gemmaBadgeStatut(statut) {
+    const s = String(statut == null ? "" : statut).trim();
+    const ok = s.toLowerCase() === "ok";
+    return '<span class="' + (ok ? "badge-ok" : "badge-ko") + '">'
+      + echap(s || "inconnu") + "</span>";
+  }
+
+  function gemmaLigne(cle, valeurHtml) {
+    return '<p class="gemma-ligne"><span class="cle">' + cle + "</span>" + valeurHtml + "</p>";
+  }
+
+  // Une étape du rapport : décision du planner, argv réel, code retour,
+  // durée, checks (passé/échec + détail), erreur éventuelle.
+  function gemmaEtape(etape, idx) {
+    etape = etape || {};
+    const decision = etape.decision && typeof etape.decision === "object" ? etape.decision : {};
+    const args = Array.isArray(decision.args) ? decision.args.join(" ") : "";
+    const argv = Array.isArray(etape.argv) ? etape.argv.join(" ") : "";
+    const checks = Array.isArray(etape.checks) ? etape.checks : [];
+    const passes = checks.filter((c) => c && c.passed).length;
+    const statut = etape.status != null && etape.status !== ""
+      ? etape.status
+      : (etape.error ? "échec" : (etape.exit_code === 0 ? "ok" : null));
+
+    let html = '<article class="gemma-etape">';
+    html += '<div class="gemma-etape-titre">Étape ' + echap(etape.step_index ?? idx)
+      + " — " + echap(etape.scenario || "—") + " " + gemmaBadgeStatut(statut)
+      + '<span class="gemma-meta">code retour ' + echap(etape.exit_code ?? "—")
+      + " · " + fmtDuree(etape.duration_ms) + " · checks " + passes + "/" + checks.length
+      + "</span></div>";
+
+    if (decision.action || decision.command) {
+      html += gemmaLigne("Décision planner :", '<span class="mono">'
+        + echap(decision.action || "—")
+        + (decision.command ? " " + echap(decision.command) : "")
+        + (args ? " " + echap(args) : "") + "</span>");
+    }
+    if (decision.note) html += gemmaLigne("Note :", echap(decision.note));
+    if (argv) html += '<pre class="gemma-argv mono">' + echap(argv) + "</pre>";
+    if (etape.error) {
+      html += gemmaLigne("Erreur :", '<span class="erreur-check">' + echap(etape.error) + "</span>");
+    }
+    if (checks.length) {
+      html += '<div class="table-wrap"><table class="gemma-checks">'
+        + "<thead><tr><th scope=\"col\">Check</th><th scope=\"col\">Résultat</th>"
+        + '<th scope="col">Détail</th></tr></thead><tbody>'
+        + checks.map((c) => {
+            c = c || {};
+            const passe = !!c.passed;
+            return "<tr><td class=\"mono\">" + echap(c.name || "—") + "</td><td>"
+              + (passe ? '<span class="ok">passé</span>' : '<span class="erreur-check">échec</span>')
+              + "</td><td>" + echap(c.detail || "") + "</td></tr>";
+          }).join("")
+        + "</tbody></table></div>";
+    }
+    html += "</article>";
+    return html;
+  }
+
+  function afficherGemma(donnees) {
+    const corps = $("gemma-corps");
+    if (!corps) return;
+    const luA = $("gemma-lu-a");
+    if (luA) luA.textContent = new Date().toLocaleTimeString("fr-FR");
+
+    if (!donnees || donnees.available !== true
+        || !donnees.report || typeof donnees.report !== "object") {
+      const raison = donnees && donnees.reason ? " — " + donnees.reason : "";
+      corps.innerHTML = '<p class="gemma-ligne">Aucun rapport Gemma pour l\u2019instant'
+        + echap(raison) + "</p>";
+      return;
+    }
+
+    const r = donnees.report;
+    const etapes = Array.isArray(r.steps) ? r.steps : [];
+    const erreurs = (Array.isArray(r.errors) ? r.errors : []).filter(Boolean);
+    const demarre = r.started_epoch_ms
+      ? new Date(Number(r.started_epoch_ms)).toLocaleString("fr-FR")
+      : "—";
+
+    let html = '<p class="chips">'
+      + '<span class="chip"><strong>' + echap(donnees.file || "rapport.json") + "</strong>rapport</span>"
+      + '<span class="chip"><strong>' + echap(r.mode || "—") + "</strong>mode</span>"
+      + '<span class="chip"><strong>' + echap(r.llm_model || "—") + "</strong>modèle</span>"
+      + '<span class="chip"><strong>' + fmtDuree(r.duration_ms) + "</strong>durée totale</span>"
+      + '<span class="chip"><strong>' + fmtEntier(etapes.length) + "</strong>étapes</span>"
+      + "</p>";
+    html += gemmaLigne("Statut global :", gemmaBadgeStatut(r.status)
+      + (erreurs.length
+        ? ' <span class="erreur-check">' + fmtEntier(erreurs.length) + " erreur(s)</span>"
+        : ""));
+    html += gemmaLigne("Démarré :", echap(demarre));
+    if (erreurs.length) {
+      html += '<ul class="gemma-erreurs">'
+        + erreurs.map((e) => "<li>" + echap(typeof e === "string" ? e : JSON.stringify(e)) + "</li>").join("")
+        + "</ul>";
+    }
+    html += '<div class="gemma-etapes">'
+      + etapes.map((etape, i) => gemmaEtape(etape, i)).join("")
+      + "</div>";
+    corps.innerHTML = html;
+  }
+
+  // Charge le dernier rapport Gemma (jamais bloquant : erreur silencieuse →
+  // fallback clair « Aucun rapport Gemma pour l'instant »).
+  async function chargerGemma() {
+    let donnees = null;
+    try {
+      const reponse = await fetch("/api/gemma/latest", { cache: "no-store" });
+      donnees = await reponse.json();
+    } catch (err) {
+      // Endpoint absent ou serveur momentanément injoignable : fallback.
+    }
+    afficherGemma(donnees);
+  }
+
   function demarrer() {
     // Scène immédiate avec les valeurs de secours (réelles), puis re-rendu si JSON lu.
     appliquer(SECOURS, null, true);
     construireScene(SECOURS);
     brancherBoutons();
     refletStatutInitial();
+    // Run Gemma 4 : lecture initiale puis rafraîchissement toutes les ~5 s
+    // (bouton « Rafraîchir » en plus), sans bloquer la page énergie.
+    const gemmaRefresh = $("btn-gemma-refresh");
+    if (gemmaRefresh) gemmaRefresh.addEventListener("click", chargerGemma);
+    chargerGemma();
+    setInterval(chargerGemma, 5000);
     charger().then(({ donnees, url, secours }) => {
       appliquer(donnees, url, secours);
       construireScene(donnees);

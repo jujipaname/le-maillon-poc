@@ -11,7 +11,8 @@
 //!   par epoch (chantier 3, multisig + porte d'admission d'epoch), JSON
 //!   métriques vérifié par le pont `maillon-gemma-bridge` ;
 //! - `maillon serve-dashboard [--bind ADDR] [--port PORT] [--web-dir DIR]
-//!   [--metrics-dir DIR] [--data-dir DIR]` : serveur web P1 Énergie autonome
+//!   [--metrics-dir DIR] [--data-dir DIR] [--gemma-report-dir DIR]
+//!   [--gemma-report FILE]` : serveur web P1 Énergie autonome
 //!   (chantier 2), port 8092 par défaut, indépendant du dashboard P0 8091.
 //!
 //! La sortie JSON est sérialisée par serde_json ; les métriques restent en
@@ -116,6 +117,14 @@ enum Commands {
         /// Racine des runs (défaut : `maillon-core/var`).
         #[arg(long)]
         data_dir: Option<PathBuf>,
+        /// Répertoire des rapports du pont Gemma 4 (défaut :
+        /// `maillon-core/var/gemma-bridge`).
+        #[arg(long)]
+        gemma_report_dir: Option<PathBuf>,
+        /// Rapport Gemma précis (défaut : le plus récent `rapport*.json` du
+        /// répertoire `--gemma-report-dir`).
+        #[arg(long)]
+        gemma_report: Option<PathBuf>,
     },
 }
 
@@ -207,6 +216,8 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             web_dir,
             metrics_dir,
             data_dir,
+            gemma_report_dir,
+            gemma_report,
         } => {
             let options = DashboardOptions {
                 bind,
@@ -214,6 +225,9 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
                 web_dir: web_dir.unwrap_or_else(dashboard::default_web_dir),
                 metrics_dir: metrics_dir.unwrap_or_else(dashboard::default_metrics_dir),
                 data_root: data_dir.unwrap_or_else(dashboard::default_data_root),
+                gemma_report_dir: gemma_report_dir
+                    .unwrap_or_else(dashboard::default_gemma_report_dir),
+                gemma_report,
                 nodes: 4,
                 target_blocks: 48,
                 isolated_runner: None,
@@ -221,6 +235,7 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             };
             let web_dir_affiche = options.web_dir.display().to_string();
             let metrics_dir_affiche = options.metrics_dir.display().to_string();
+            let gemma_dir_affiche = options.gemma_report_dir.display().to_string();
             let handle = dashboard::start_server(options)
                 .map_err(|e| format!("démarrage du serveur P1 Énergie : {e}"))?;
             println!(
@@ -229,7 +244,16 @@ fn run(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             );
             println!("Page : {}/", handle.url());
             println!("Métriques : {}/api/metrics (répertoire : {metrics_dir_affiche})", handle.url());
-            println!("Relance : POST {}/api/run/isolated · POST {}/api/run/bft · GET {}/api/status", handle.url(), handle.url(), handle.url());
+            println!(
+                "Relance : POST {}/api/run/isolated · POST {}/api/run/bft · GET {}/api/status",
+                handle.url(),
+                handle.url(),
+                handle.url()
+            );
+            println!(
+                "Run Gemma 4 : {}/api/gemma/latest (répertoire : {gemma_dir_affiche})",
+                handle.url()
+            );
             println!("Répertoire web : {web_dir_affiche}");
             println!("Ctrl-C pour arrêter.");
             dashboard::wait(handle);

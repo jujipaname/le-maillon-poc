@@ -14,6 +14,10 @@
 //!     lancé dans un thread de fond ; la réponse est immédiate (`started`)
 //!     et la page interroge `GET /api/status` jusqu'à la fin ;
 //!   - `GET /api/status` : drapeaux « en cours » + dernier run de chaque mode.
+//!   - `GET /api/gemma/latest` : dernier rapport JSON du pont Gemma 4
+//!     (`maillon-gemma-bridge`) lu dans `var/gemma-bridge` (option
+//!     `--gemma-report-dir`, `--gemma-report` pour un fichier précis) ; absent
+//!     ou invalide → `{"available": false, "reason": …}` en HTTP 200.
 //! - écriture **atomique** des métriques (tmp + rename) : en cas d'échec du
 //!   run, aucun fichier de métriques n'est touché ;
 //! - un seul run à la fois (Site Isolé ou Village BFT) : requêtes concurrentes
@@ -62,6 +66,11 @@ pub struct DashboardOptions {
     pub metrics_dir: PathBuf,
     /// Répertoire racine des runs (`maillon-core/var`).
     pub data_root: PathBuf,
+    /// Répertoire des rapports du pont Gemma 4 (`maillon-core/var/gemma-bridge`).
+    pub gemma_report_dir: PathBuf,
+    /// Rapport Gemma précis (`--gemma-report` ; `None` = le plus récent
+    /// `rapport*.json` du répertoire).
+    pub gemma_report: Option<PathBuf>,
     /// Nombre de validateurs du run BFT (4).
     pub nodes: usize,
     /// Objectif de blocs finalisés du run BFT (48).
@@ -93,6 +102,12 @@ pub fn default_metrics_dir() -> PathBuf {
 /// Racine des runs par défaut : `maillon-core/var`.
 pub fn default_data_root() -> PathBuf {
     workspace_root().join("var")
+}
+
+/// Répertoire des rapports du pont Gemma 4 par défaut :
+/// `maillon-core/var/gemma-bridge`.
+pub fn default_gemma_report_dir() -> PathBuf {
+    workspace_root().join("var").join("gemma-bridge")
 }
 
 // ---------------------------------------------------------------------------
@@ -438,6 +453,198 @@ fn servire_fichier_metrics(etat: &ServeurEtat, request: tiny_http::Request, nom:
     }
 }
 
+// ---------------------------------------------------------------------------
+// Run Gemma 4 — dernier rapport du pont `maillon-gemma-bridge`
+// ---------------------------------------------------------------------------
+
+/// Décode une composante de requête URL (percent-encoding, `+` → espace).
+fn url_decode(valeur: &str) -> String {
+    let octets = valeur.as_bytes();
+    let hex = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut sorti = Vec::with_capacity(octets.len());
+    let mut i = 0;
+    while i < octets.len() {
+        match octets[i] {
+            b'%' if i + 2 < octets.len() => {
+                if let (Some(h), Some(l)) = (hex(octets[i + 1]), hex(octets[i + 2])) {
+                    sorti.push(h * 16 + l);
+                    i += 3;
+                } else {
+                    sorti.push(octets[i]);
+                    i += 1;
+                }
+            }
+            b'+' => {
+                sorti.push(b' ');
+                i += 1;
+            }
+            b => {
+                sorti.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&sorti).into_owned()
+}
+
+/// Valeur d'un paramètre de query (`?file=...`), ou `None`.
+fn parametre_query(query: &str, cle: &str) -> Option<String> {
+    query.split('&').find_map(|paire| {
+        let (k, v) = paire.split_once('=')?;
+        (k == cle).then(|| url_decode(v))
+    })
+}
+
+/// Lit et valide un rapport Gemma : JSON objet. Toute anomalie renvoie
+/// `(200, raison)` — disponible:false, jamais de panic ni de 500.
+fn lire_rapport_gemma(
+    chemin: &Path,
+    nom_affiche: &str,
+) -> Result<serde_json::Value, (u16, String)> {
+    match std::fs::read_to_string(chemin) {
+        Ok(contenu) => match serde_json::from_str::<serde_json::Value>(&contenu) {
+            Ok(rapport) if rapport.is_object() => Ok(rapport),
+            Ok(_) => Err((
+                200,
+                format!("le rapport Gemma {nom_affiche} n'est pas un objet JSON"),
+            )),
+            Err(e) => Err((
+                200,
+                format!("rapport Gemma {nom_affiche} illisible (JSON invalide : {e})"),
+            )),
+        },
+        Err(e) => Err((
+            200,
+            format!("rapport Gemma {nom_affiche} non lisible : {e}"),
+        )),
+    }
+}
+
+/// Rapport Gemma le plus récent du répertoire : les fichiers `rapport*.json`
+/// sont préférés (dont `rapport-reel-load.json`), triés par mtime ; à défaut
+/// tout `*.json` du répertoire.
+fn dernier_rapport_gemma(dir: &Path) -> Option<PathBuf> {
+    let mut candidats: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entree in std::fs::read_dir(dir).ok()? {
+        let entree = entree.ok()?;
+        let chemin = entree.path();
+        if !chemin.is_file() {
+            continue;
+        }
+        let nom = chemin.file_name()?.to_str()?;
+        if !nom.to_ascii_lowercase().ends_with(".json") {
+            continue;
+        }
+        let mtime = entree
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        candidats.push((mtime, chemin));
+    }
+    let rapports: Vec<&(SystemTime, PathBuf)> = candidats
+        .iter()
+        .filter(|(_, p)| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_ascii_lowercase().starts_with("rapport"))
+                .unwrap_or(false)
+        })
+        .collect();
+    let pool: Vec<&(SystemTime, PathBuf)> = if rapports.is_empty() {
+        candidats.iter().collect()
+    } else {
+        rapports
+    };
+    pool.iter()
+        .max_by_key(|(mtime, _)| *mtime)
+        .map(|(_, p)| p.clone())
+}
+
+/// Résout le rapport Gemma à servir : `?file=<nom>` (un seul segment `.json`
+/// du répertoire, traversée refusée), sinon `--gemma-report`, sinon le plus
+/// récent du répertoire configuré. `Ok((fichier, rapport))` ou
+/// `Err((statut, raison))`.
+fn rapport_gemma(
+    etat: &ServeurEtat,
+    query: Option<&str>,
+) -> Result<(String, serde_json::Value), (u16, String)> {
+    // Rapport explicitement demandé via `?file=` : un seul segment, `.json`,
+    // jamais de traversée hors du répertoire des rapports.
+    if let Some(query) = query {
+        if let Some(nom) = parametre_query(query, "file") {
+            let sur = chemin_sure(&nom).ok_or((
+                400u16,
+                "nom de rapport refusé (traversée de chemin)".to_string(),
+            ))?;
+            if sur.components().count() != 1
+                || sur.extension().and_then(|e| e.to_str()) != Some("json")
+            {
+                return Err((
+                    400,
+                    "nom de rapport refusé : un seul fichier .json du répertoire est accepté"
+                        .to_string(),
+                ));
+            }
+            let nom_affiche = sur.to_string_lossy().into_owned();
+            let chemin = etat.options.gemma_report_dir.join(&sur);
+            let rapport = lire_rapport_gemma(&chemin, &nom_affiche)?;
+            return Ok((nom_affiche, rapport));
+        }
+    }
+    // Rapport fixé par `--gemma-report <FILE>`.
+    if let Some(fixe) = &etat.options.gemma_report {
+        let nom = fixe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("rapport Gemma")
+            .to_string();
+        let rapport = lire_rapport_gemma(fixe, &nom)?;
+        return Ok((nom, rapport));
+    }
+    // Sinon : dernier rapport du répertoire.
+    let dernier = dernier_rapport_gemma(&etat.options.gemma_report_dir).ok_or_else(|| {
+        (
+            200u16,
+            format!(
+                "aucun rapport Gemma dans le répertoire {} (lancez le pont : \
+                 cargo run --release -p maillon-gemma-bridge -- … --report var/gemma-bridge/rapport.json)",
+                etat.options.gemma_report_dir.display()
+            ),
+        )
+    })?;
+    let nom = dernier
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("rapport.json")
+        .to_string();
+    let rapport = lire_rapport_gemma(&dernier, &nom)?;
+    Ok((nom, rapport))
+}
+
+/// `GET /api/gemma/latest` : dernier rapport du pont Gemma 4 → `maillon-cli`.
+/// Réponse claire `{"available": true, "file": …, "report": …}` ou
+/// `{"available": false, "reason": …}` en HTTP 200 (jamais de 500, jamais de
+/// secret : seul le contenu du rapport publié est renvoyé).
+fn servire_api_gemma(etat: &ServeurEtat, request: tiny_http::Request, query: Option<&str>) {
+    match rapport_gemma(etat, query) {
+        Ok((fichier, rapport)) => repondre_json(
+            request,
+            200,
+            &json!({"available": true, "file": fichier, "report": rapport}),
+        ),
+        Err((statut, raison)) => {
+            repondre_json(request, statut, &json!({"available": false, "reason": raison}))
+        }
+    }
+}
+
 fn servire_api_status(etat: &ServeurEtat, request: tiny_http::Request) {
     let statut = match etat.runs.lock() {
         Ok(runs) => json!({
@@ -507,7 +714,11 @@ fn servire_run_bft(etat: &Arc<ServeurEtat>, request: tiny_http::Request) {
 
 fn traiter(etat: &Arc<ServeurEtat>, mut request: tiny_http::Request) {
     let method = request.method().clone();
-    let chemin = request.url().split('?').next().unwrap_or("/").to_string();
+    let url = request.url();
+    let (chemin, query) = match url.split_once('?') {
+        Some((c, q)) => (c.to_string(), Some(q.to_string())),
+        None => (url.to_string(), None),
+    };
     // Corps consommé (POST sans contenu attendu) pour ne pas laisser la
     // connexion dans un état incohérent.
     if method == Method::Post {
@@ -518,6 +729,9 @@ fn traiter(etat: &Arc<ServeurEtat>, mut request: tiny_http::Request) {
         (Method::Get | Method::Head, "/") => servire_statique(etat, request, "/index.html"),
         (Method::Get | Method::Head, "/api/metrics") => servire_api_metrics(etat, request),
         (Method::Get | Method::Head, "/api/status") => servire_api_status(etat, request),
+        (Method::Get | Method::Head, "/api/gemma/latest") => {
+            servire_api_gemma(etat, request, query.as_deref())
+        }
         (Method::Get | Method::Head, c) if c.starts_with("/metrics/") => {
             servire_fichier_metrics(etat, request, &c["/metrics/".len()..])
         }
