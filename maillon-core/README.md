@@ -190,6 +190,14 @@ CLI imprime des lignes de progression avant le JSON pour `energy-bft`), les
 checks et les erreurs avec leur `error_kind`. Le code de sortie de la CLI
 est 1 dès qu'une étape échoue.
 
+Garde-fous de la boucle planner (un scénario se termine au plus tôt, jamais
+en boucle) : **arrêt immédiat après un succès** — dès qu'une étape a réussi
+tous ses checks, le scénario se termine sans réinterroger le planner (Gemma
+rejouait `run` malgré le succès et retombait sur le même `data-dir` déjà
+initialisé : l'arrêt est journalisé dans `stop_reasons` sans masquer le
+succès) ; premier échec arrête aussi le scénario (jamais masqué) ; et
+`MAX_STEPS_PER_SCENARIO = 8` reste le filet anti-boucle ultime.
+
 Sous-commande ajoutée à `maillon` (chantier 3) : `validator-rotation` —
 rotation multisig ML-DSA-65 **réelle** `V7 → V8` (7 validateurs, seuil
 `floor(2·7/3)+1 = 5 signatures`) via le noyau `maillon-state`, bloc de

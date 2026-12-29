@@ -141,8 +141,9 @@ impl Bridge {
     }
 
     /// Exécute un scénario : boucle planner → validation → exécution →
-    /// `finish` (ou premier échec journalisé). Garde-fou anti-boucle
-    /// ([`MAX_STEPS_PER_SCENARIO`]).
+    /// arrêt immédiat après un succès (tous les checks passés), `finish`
+    /// ou premier échec journalisé. Garde-fous anti-boucle : arrêt sur
+    /// succès + [`MAX_STEPS_PER_SCENARIO`].
     fn run_one(&mut self, scenario: &str, report: &mut BridgeReport) {
         let Bridge {
             planner,
@@ -235,6 +236,20 @@ impl Bridge {
             // Une décision validée mais qui échoue à l'exécution arrête le
             // scénario (l'erreur est déjà journalisée, jamais masquée).
             if state.last_checks_passed == Some(false) {
+                return;
+            }
+            // Garde-fou d'arrêt sur succès : dès qu'une étape a réussi
+            // **tous** ses checks, terminer le scénario immédiatement sans
+            // redemander une action au LLM. Observé en réel : Gemma rejoue
+            // `run` malgré le succès, la 2e commande retombe sur le même
+            // `data-dir` déjà initialisé et transforme un succès en échec.
+            // L'arrêt est journalisé (décision claire) sans masquer le
+            // succès ; le comportement en échec est inchangé.
+            if state.last_checks_passed == Some(true) {
+                report.push_stop_reason(format!(
+                    "[{scenario}] arrêt sur succès : l'étape {step} a passé \
+                     tous ses checks, le planner n'est plus consulté"
+                ));
                 return;
             }
         }

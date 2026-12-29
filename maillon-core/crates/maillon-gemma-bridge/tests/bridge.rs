@@ -13,9 +13,11 @@
 //! Aucun appel réseau dans les tests par défaut ; le serveur Gemma 4 réel
 //! n'est utilisé que par le test `#[ignore]` marqué explicitement.
 
+use std::cell::Cell;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use maillon_gemma_bridge::bridge::write_report;
@@ -524,6 +526,107 @@ fn openai_planner_valid_decision_drives_the_real_binary() {
     let report = bridge.run_scenarios(&["load-ramp"]);
     assert_eq!(report.status, "ok", "rapport : {}", report.to_json());
     assert_eq!(report.steps[0].status, "ok");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ----------------------------------------- garde-fou arrêt sur succès ------
+
+/// Planner de test reproduisant le bug réel observé avec Gemma 4 : il
+/// renvoie `run` **indéfiniment**, même après un succès (comptage des
+/// sollicitations pour prouver que le pont ne le réinterroge pas).
+struct AlwaysRunPlanner {
+    calls: Rc<Cell<usize>>,
+}
+
+impl Planner for AlwaysRunPlanner {
+    fn next_action(
+        &mut self,
+        _state: &ScenarioState,
+    ) -> Result<Action, maillon_gemma_bridge::BridgeError> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(Action::run(
+            "energy-isolated",
+            &[],
+            "on rejoue malgré le succès",
+        ))
+    }
+}
+
+#[test]
+fn planner_that_always_runs_stops_after_one_successful_step() {
+    let dir = tmpdir("always-run");
+    // Le bouchon journalise chaque exécution (une ligne par commande) :
+    // exactement une seule commande doit tourner, donc pas de rejeu sur
+    // le même data-dir.
+    let log = dir.join("executions.log");
+    let json = metrics_fixture("load-ramp");
+    let stub_path = stub(
+        &dir,
+        "maillon-always-run",
+        &format!(
+            "echo \"$@\" >> {}\ncat <<'MAILLON_FIXTURE'\n{json}\nMAILLON_FIXTURE\n",
+            log.display()
+        ),
+    );
+    let calls = Rc::new(Cell::new(0usize));
+    let mut options = options_for(&dir, stub_path);
+    options.work_dir = dir.join("work");
+    let mut bridge = Bridge::with_planner(
+        options,
+        Box::new(AlwaysRunPlanner {
+            calls: Rc::clone(&calls),
+        }),
+        "real-llm",
+        Some("gemma-4-27b".to_string()),
+    )
+    .expect("pont");
+    let report = bridge.run_scenarios(&["load-ramp"]);
+    assert_eq!(report.status, "ok", "succès jamais masqué : {}", report.to_json());
+    assert_eq!(report.steps.len(), 1, "une seule étape exécutée");
+    assert_eq!(report.steps[0].status, "ok");
+    assert_eq!(calls.get(), 1, "le planner n'est plus consulté après un succès");
+    let logged = std::fs::read_to_string(&log).expect("journal d'exécution");
+    assert_eq!(
+        logged.lines().count(),
+        1,
+        "pas de 2e commande (pas de data-dir rejoué) : {logged}"
+    );
+    assert!(
+        report.stop_reasons.len() == 1 && report.stop_reasons[0].contains("arrêt sur succès"),
+        "arrêt journalisé comme décision claire : {:?}",
+        report.stop_reasons
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn planner_finishing_at_first_turn_runs_no_command() {
+    let dir = tmpdir("finish-first");
+    // Sentinelle : le bouchon écrit un fichier s'il est exécuté.
+    let sentinel = dir.join("sentinel");
+    let stub_path = stub(
+        &dir,
+        "maillon-sentinel",
+        &format!("touch {}", sentinel.display()),
+    );
+    // `RoguePlanner` sans décision scriptée renvoie `finish` au premier
+    // tour : aucun processus ne doit être lancé.
+    let mut options = options_for(&dir, stub_path);
+    options.work_dir = dir.join("work");
+    let mut bridge = Bridge::with_planner(
+        options,
+        Box::new(RoguePlanner {
+            decisions: Vec::new(),
+        }),
+        "real-llm",
+        None,
+    )
+    .expect("pont");
+    let report = bridge.run_scenarios(&["load-ramp"]);
+    assert_eq!(report.status, "ok");
+    assert!(report.steps.is_empty(), "aucune étape exécutée");
+    assert!(!sentinel.exists(), "le bouchon n'a jamais tourné");
+    assert!(report.stop_reasons.is_empty(), "aucun arrêt sur succès attendu");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

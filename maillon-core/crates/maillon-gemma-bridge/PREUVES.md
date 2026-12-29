@@ -103,6 +103,16 @@ test bft_node_failover_with_real_binary_is_ok ... ok (50.87 s)
   set du **moteur Malachite** en pleine hauteur reste la limite documentée
   du chantier 1 (cf. `maillon-bft/src/epoch.rs`) — le pont ne prétend pas
   au contraire.
+- **Garde-fou d'arrêt sur succès** : dès qu'une étape a réussi tous ses
+  checks, le scénario se termine immédiatement sans réinterroger le
+  planner (observé en réel : Gemma rejouait `run` malgré le succès,
+  transformant un succès en échec sur le même `data-dir` déjà initialisé).
+  L'arrêt est journalisé dans `stop_reasons` sans masquer le succès. Testé
+  de façon déterministe :
+  `planner_that_always_runs_stops_after_one_successful_step` (un planner
+  qui renvoie `run` indéfiniment n'exécute qu'une seule étape) et
+  `planner_finishing_at_first_turn_runs_no_command` (un planner qui
+  renvoie `finish` au premier tour n'exécute rien).
 - **Timeout et processus fils** : le timeout tue le processus fils (les
   nœuds BFT écrivent dans des fichiers de logs, aucun descendant ne garde
   les tubes) ; après le kill, les sorties partielles sont récupérées avec

@@ -70,6 +70,9 @@ pub struct BridgeReport {
     pub status: String,
     /// Étapes journalisées.
     pub steps: Vec<StepRecord>,
+    /// Décisions de garde-fou non fatales (ex. arrêt immédiat après une
+    /// étape réussie) — journalisées sans changer le statut global.
+    pub stop_reasons: Vec<String>,
     /// Erreurs agrégées (messages).
     pub errors: Vec<String>,
     /// Durée totale (ms).
@@ -177,6 +180,7 @@ impl BridgeReport {
             scenarios_requested,
             status: "ok".to_string(),
             steps: Vec::new(),
+            stop_reasons: Vec::new(),
             errors: Vec::new(),
             duration_ms: 0,
             started_epoch_ms,
@@ -201,6 +205,13 @@ impl BridgeReport {
     pub fn push_error(&mut self, error: &BridgeError) {
         self.status = "failed".to_string();
         self.errors.push(error.to_string());
+    }
+
+    /// Journalise une décision de garde-fou (non fatale) : l'arrêt est
+    /// visible dans le rapport sans changer le statut global — jamais
+    /// masqué, jamais pessimiste.
+    pub fn push_stop_reason(&mut self, reason: String) {
+        self.stop_reasons.push(reason);
     }
 
     /// Sert le statut global.
