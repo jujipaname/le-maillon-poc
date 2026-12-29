@@ -1,4 +1,5 @@
-//! Harnais BFT local (le runtime Malachite complet n'est PAS exécuté).
+//! Harnais BFT local (benchmark isolé du schéma ; le runtime Malachite réel
+//! est exécuté à part, voir `runtime/tests/network_p1.rs`).
 //!
 //! Ce harnais simule une chaîne de consensus :
 //! - chaque bloc est proposé par un validateur qui **signe son en-tête** avec ML-DSA-65 ;

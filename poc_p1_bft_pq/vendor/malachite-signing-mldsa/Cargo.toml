@@ -1,0 +1,40 @@
+# Crate de signature ML-DSA-65 (FIPS 204) pour le contexte Malachite.
+#
+# Calqué sur `informalsystems-malachitebft-signing-ed25519` 0.5.0 (même API
+# publique : schéma `SigningScheme`, types Signature/PublicKey/PrivateKey,
+# features `rand` et `serde`), mais implémenté avec ML-DSA-65 :
+#   - signature encodée : 3309 octets (au lieu de 64 pour Ed25519) ;
+#   - clé publique     : 1952 octets (au lieu de 32) ;
+#   - graine privée    : 32 octets (comme Ed25519).
+#
+# Ce crate est un artefact du PoC P1 (publish = false). La partie crypto est
+# déléguée à la crate `ml-dsa` 0.1.x (RustCrypto, FIPS 204 final).
+[package]
+name = "malachite-signing-mldsa"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "ML-DSA-65 (FIPS 204) signing scheme for the Malachite BFT consensus engine (PoC P1)"
+
+[features]
+default = ["rand", "serde"]
+# Génération de clés via un RNG (`PrivateKey::generate`)
+rand = ["dep:rand"]
+# Sérialisation hexadécimale (genesis.json, priv_validator_key.json)
+serde = ["dep:serde", "dep:hex"]
+
+[dependencies]
+malachitebft-core-types = { workspace = true }
+ml-dsa = { workspace = true }
+rand = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive", "std"] }
+hex = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

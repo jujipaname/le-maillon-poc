@@ -6,8 +6,8 @@
   "runtime": "harnais local 4/7 validateurs (runtime Malachite complet NON exécuté)",
   "blocks_expected": 20,
   "runs": [
-    {"name":"4_validateurs","validators":4,"honest_validators":4,"quorum":3,"blocks_attempted":20,"blocks_finalized":20,"sign_mean_us":517.31,"sign_p95_us":1339.87,"sign_n":180,"verify_mean_us":108.11,"verify_p95_us":116.64,"verify_n":720,"finality_mean_us":8555.09,"finality_p95_us":11228.65,"finality_n":20,"signature_len":3309,"public_key_len":1952,"private_seed_len":32,"vote_wire_size":3375,"signed_header_size":3412,"prevotes_signed":80,"precommits_signed":80,"header_signatures":20,"signatures_verified":720}
-,    {"name":"7_validateurs","validators":7,"honest_validators":7,"quorum":5,"blocks_attempted":20,"blocks_finalized":20,"sign_mean_us":502.17,"sign_p95_us":1191.77,"sign_n":300,"verify_mean_us":107.93,"verify_p95_us":116.58,"verify_n":2100,"finality_mean_us":18876.94,"finality_p95_us":21238.80,"finality_n":20,"signature_len":3309,"public_key_len":1952,"private_seed_len":32,"vote_wire_size":3375,"signed_header_size":3412,"prevotes_signed":140,"precommits_signed":140,"header_signatures":20,"signatures_verified":2100}
+    {"name":"4_validateurs","validators":4,"honest_validators":4,"quorum":3,"blocks_attempted":20,"blocks_finalized":20,"sign_mean_us":595.36,"sign_p95_us":1536.07,"sign_n":180,"verify_mean_us":109.86,"verify_p95_us":118.61,"verify_n":720,"finality_mean_us":9320.35,"finality_p95_us":12255.34,"finality_n":20,"signature_len":3309,"public_key_len":1952,"private_seed_len":32,"vote_wire_size":3375,"signed_header_size":3412,"prevotes_signed":80,"precommits_signed":80,"header_signatures":20,"signatures_verified":720}
+,    {"name":"7_validateurs","validators":7,"honest_validators":7,"quorum":5,"blocks_attempted":20,"blocks_finalized":20,"sign_mean_us":573.87,"sign_p95_us":1359.13,"sign_n":300,"verify_mean_us":107.72,"verify_p95_us":116.53,"verify_n":2100,"finality_mean_us":19929.42,"finality_p95_us":22690.39,"finality_n":20,"signature_len":3309,"public_key_len":1952,"private_seed_len":32,"vote_wire_size":3375,"signed_header_size":3412,"prevotes_signed":140,"precommits_signed":140,"header_signatures":20,"signatures_verified":2100}
   ],
   "negative_tests": [
     {"name":"vote_forge_rejete","pass":true},
@@ -15,6 +15,6 @@
     {"name":"signature_mauvaise_longueur_rejete","pass":true},
     {"name":"en_tete_modifie_rejete","pass":true}
   ],
-  "resources": {"vm_rss_kb":3392,"vm_hwm_kb":3564,"cpu_user_s":0.550,"cpu_system_s":0.000},
+  "resources": {"vm_rss_kb":3380,"vm_hwm_kb":3596,"cpu_user_s":0.590,"cpu_system_s":0.000},
   "verdict": "GO"
 }

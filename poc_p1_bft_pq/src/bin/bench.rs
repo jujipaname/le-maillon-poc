@@ -148,7 +148,7 @@ fn main() {
     }
 
     println!("=== Mini-PoC P1 : ML-DSA-65 (FIPS 204) sur trait SigningScheme Malachite (harnais local) ===");
-    println!("NOTE : le runtime Malachite complet n'est pas exécuté ; seul le schéma de signature est branché sur le trait réel.");
+    println!("NOTE : ce binaire mesure le harnais local (coût CPU du schéma). Le runtime Malachite réel (moteur + réseau) est mesuré par `cargo test --release --workspace` (test réseau, voir metrics_runtime.json).");
 
     let cpu_start = resources::cpu_seconds();
     let t_total = Instant::now();

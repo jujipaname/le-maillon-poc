@@ -1,20 +1,134 @@
+# Workspace P1 : crate racine (schéma + harnais local) + runtime Malachite réel
+# (examples/channel adapté) + crates vendorisés adaptés à ML-DSA-65.
+#
+# Les crates vendorisées proviennent de la source officielle Malachite v0.5.0
+# (tag `v0.5.0`) et sont adaptées IN SITU (aucune modification hors
+# `poc_p1_bft_pq/vendor/` et `poc_p1_bft_pq/runtime/`) :
+#   - vendor/malachite-signing-mldsa : NOUVEAU crate de signature ML-DSA-65
+#     (FIPS 204) calqué sur l'API de `informalsystems-malachitebft-signing-ed25519` ;
+#   - vendor/malachite-test        : TestContext/SigningProvider passés de Ed25519 à ML-DSA-65 ;
+#   - vendor/malachite-test-cli    : CLI testnet/start (inchangé, remanifesté) ;
+#   - runtime/                     : app "channel" Malachite exécutant le vrai
+#     moteur de consensus + couche réseau libp2p.
+[workspace]
+resolver = "2"
+members = [
+    "runtime",
+    "vendor/malachite-signing-mldsa",
+    "vendor/malachite-test",
+    "vendor/malachite-test-cli",
+]
+
+# Sous-crates copiées avec le framework de test upstream (app/cli/framework/
+# mempool/mbt) : hors workspace (périmètre P1 = runtime réseau + test), mais
+# laissées en place, NON supprimées.
+exclude = [
+    "vendor/malachite-test/app",
+    "vendor/malachite-test/cli",
+    "vendor/malachite-test/framework",
+    "vendor/malachite-test/mempool",
+    "vendor/malachite-test/mbt",
+]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+repository = "https://github.com/informalsystems/malachite"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+
+[workspace.lints.clippy]
+disallowed_types = "deny"
+
+[workspace.dependencies]
+# --- Crates Malachite 0.5.0 (crates.io, préfixe informalsystems-) ---
+malachitebft-engine         = { version = "0.5.0", package = "informalsystems-malachitebft-engine" }
+malachitebft-app            = { version = "0.5.0", package = "informalsystems-malachitebft-app" }
+malachitebft-app-channel    = { version = "0.5.0", package = "informalsystems-malachitebft-app-channel" }
+malachitebft-codec          = { version = "0.5.0", package = "informalsystems-malachitebft-codec" }
+malachitebft-config         = { version = "0.5.0", package = "informalsystems-malachitebft-config" }
+malachitebft-core-consensus = { version = "0.5.0", package = "informalsystems-malachitebft-core-consensus" }
+malachitebft-core-types     = { version = "0.5.0", package = "informalsystems-malachitebft-core-types" }
+malachitebft-metrics        = { version = "0.5.0", package = "informalsystems-malachitebft-metrics" }
+malachitebft-peer           = { version = "0.5.0", package = "informalsystems-malachitebft-peer", default-features = false, features = ["serde"] }
+malachitebft-proto          = { version = "0.5.0", package = "informalsystems-malachitebft-proto" }
+malachitebft-sync           = { version = "0.5.0", package = "informalsystems-malachitebft-sync" }
+
+# --- Crates vendorisées adaptées (path) ---
+malachitebft-test           = { path = "vendor/malachite-test", package = "informalsystems-malachitebft-test" }
+malachitebft-test-cli       = { path = "vendor/malachite-test-cli", package = "informalsystems-malachitebft-test-cli" }
+malachitebft-signing-mldsa  = { path = "vendor/malachite-signing-mldsa", package = "malachite-signing-mldsa" }
+
+# --- Dépendances tierces (versions alignées sur le workspace upstream v0.5.0) ---
+async-trait        = "0.1.88"
+axum               = "0.7"
+base64             = "0.22.0"
+bytes              = { version = "1", default-features = false }
+bytesize           = "1.3"
+clap               = "4.5"
+color-eyre         = "0.6"
+config             = { version = "0.14", features = ["toml"], default-features = false }
+derive-where       = "1.5.0"
+directories        = "5.0.1"
+eyre               = "0.6"
+hex                = { version = "0.4.3", features = ["serde"] }
+itertools          = "0.14"
+prost              = "0.13"
+prost-build        = "0.13"
+prost-types        = "0.13"
+protox             = "0.8.0"
+rand               = { version = "0.8.5", features = ["std_rng", "small_rng"] }
+redb               = "2.6.1"
+serde              = { version = "1.0", default-features = false }
+serde_json         = "1.0"
+sha3               = "0.10"
+thiserror          = { version = "2.0", default-features = false }
+tokio              = "1.46.1"
+toml               = "0.8.21"
+tracing            = "0.1.41"
+tracing-appender   = "0.2.3"
+tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
+
+# ML-DSA (FIPS 204) RustCrypto, paramètre ML-DSA-65
+ml-dsa = "0.1.3"
+
+[profile.dev]
+opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+overflow-checks = true
+strip = "debuginfo"
+
+# ---------------------------------------------------------------------------
+# Crate racine : schéma ML-DSA-65 (ré-export de `malachitebft-signing-mldsa`)
+# + harnais local + binaire de benchmark.
+# ---------------------------------------------------------------------------
 [package]
 name = "poc-p1-bft-pq"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.87"
-description = "Mini-PoC P1 : ML-DSA-65 (FIPS 204) branche sur le trait SigningScheme de Malachite + harnais BFT local"
+description = "Mini-PoC P1 : ML-DSA-65 (FIPS 204) branché sur le moteur BFT Malachite 0.5.0 (trait SigningScheme + runtime réseau réel)"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-# Point d'extension Malachite reel : trait `SigningScheme` (v0.5.0, stable crates.io)
-malachitebft-core-types = { package = "informalsystems-malachitebft-core-types", version = "0.5.0" }
-# ML-DSA (FIPS 204) RustCrypto, parametre ML-DSA-65
-ml-dsa = "0.1.3"
-# Hachage des en-tetes de bloc (autorise par le brief si necessaire)
+# Point d'extension Malachite réel : trait `SigningScheme` (v0.5.0, stable crates.io)
+malachitebft-core-types = { workspace = true }
+# Crate de signature ML-DSA-65 adaptée à l'API Malachite (vendorisée, ci-dessus)
+malachitebft-signing-mldsa = { workspace = true }
+# Hachage des en-têtes de bloc (harnais local, autorisé par le brief)
 blake3 = "1"
 
 [[bin]]
 name = "bench"
 path = "src/bin/bench.rs"
+
+[lints]
+workspace = true
