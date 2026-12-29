@@ -5,10 +5,11 @@
 //!   identifiants [`TrancheId`]/[`TxId`] et tranches datées [`Tranche`] ;
 //! - transactions signées ML-DSA-65 [`CurrencyTx`] (domaines dédiés
 //!   [`TX_DOMAIN`]/[`TX_ID_DOMAIN`]), identifiant canonique [`tx_id_of`] ;
-//! - erreurs [`CurrencyError`] ;
-//! - (Tâches suivantes) grand livre déterministe [`CurrencyLedger`] :
-//!   tranches datées FIFO, carence, frais en points de base, application
-//!   atomique (staging) et racine propre.
+//! - helpers purs prouvés par Kani : [`mul_bps`], [`carence_gate`],
+//!   [`unlock_time`] ;
+//! - grand livre déterministe [`CurrencyLedger`] : tranches datées FIFO,
+//!   carence, frais en points de base, application atomique (staging) et
+//!   racine propre [`LEDGER_ROOT_DOMAIN`].
 //!
 //! Règles : aucun flottant, arithmétique vérifiée (`checked_*`), aucun
 //! accès réseau, `#![forbid(unsafe_code)]`, encodage canonique postcard +
@@ -17,16 +18,23 @@
 #![forbid(unsafe_code)]
 #![deny(trivial_casts, trivial_numeric_casts)]
 
+mod helpers;
+mod ledger;
 mod types;
 mod tx;
 
+pub use helpers::{carence_gate, mul_bps, unlock_time, BPS_DENOMINATOR, CarenceDecision};
+pub use ledger::{
+    CurrencyContent, CurrencyLedger, LedgerAccount, LedgerEffect, DEFAULT_FEE_BPS,
+    LEDGER_ROOT_DOMAIN,
+};
 pub use types::{Role, Tranche, TrancheId, TxId, Units, UNITS_PER_MDS};
 pub use tx::{tx_id_of, CurrencyTx, CurrencyTxKind, TxBody, TX_DOMAIN, TX_ID_DOMAIN};
 
 use thiserror::Error;
 
 /// Erreurs du socle monnaie locale.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CurrencyError {
     /// Compte absent du grand livre (émetteur ou destinataire).
     #[error("compte inconnu : {0}")]
