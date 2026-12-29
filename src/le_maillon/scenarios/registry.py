@@ -1,7 +1,6 @@
 """Enregistrement des noms publics de scénarios, sans alias implicite."""
 
 from __future__ import annotations
-
 from le_maillon.network.simulator import NetworkSimulator, ScenarioRunner
 from le_maillon.scenarios.attacks import (
     AttackCorruptNodeScenario,
@@ -11,6 +10,7 @@ from le_maillon.scenarios.attacks import (
 from le_maillon.scenarios.first_payment import FirstPaymentScenario
 from le_maillon.scenarios.load_test import LoadTestScenario
 from le_maillon.scenarios.partition import NetworkPartitionScenario
+from le_maillon.scenarios.supply_chain_loop import SupplyChainLoopScenario
 
 PUBLIC_SCENARIO_NAMES = (
     "first_payment",
@@ -20,6 +20,7 @@ PUBLIC_SCENARIO_NAMES = (
     "load_ramp",
     "byzantine_attack",
     "network_partition",
+    "supply_chain_loop",
 )
 
 
@@ -42,6 +43,11 @@ async def register_scenarios(simulator: NetworkSimulator) -> ScenarioRunner:
     await simulator.register_scenario(byzantine.name, byzantine.run)
     partition = NetworkPartitionScenario()
     await simulator.register_scenario(partition.name, partition.run)
+
+    supply_chain = SupplyChainLoopScenario()
+    await simulator.register_scenario(
+        supply_chain.name, supply_chain.run
+    )
     return runner
 
 
