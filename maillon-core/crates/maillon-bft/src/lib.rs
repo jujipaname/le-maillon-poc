@@ -33,6 +33,7 @@
 
 pub mod apply;
 pub mod e2e;
+pub mod epoch;
 pub mod parts;
 pub mod scenario;
 pub mod status;
