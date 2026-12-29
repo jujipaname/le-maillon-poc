@@ -53,6 +53,110 @@ impl Default for State {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Helpers purs (arithmétique vérifiée + décisions de déduplication).
+//
+// Extrait du code de production pour être prouvé par Kani sur des entrées
+// symboliques `u64`/`bool` (rapides et peu gourmands) : aucun `BTreeMap`,
+// aucun `String` ni type de hachage symbolique n'apparaît dans leurs entrées.
+// Chaque méthode de [`State`] les utilise réellement.
+// ---------------------------------------------------------------------------
+
+/// Décision de la porte `(meter, seq)` d'un relevé d'énergie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateDecision {
+    /// `(meter, seq)` déjà vu avec le même digest : réémission idempotente,
+    /// ignorer sans aucune mutation.
+    Ignored,
+    /// `(meter, seq)` déjà vu avec un digest différent : rejet.
+    Conflicting,
+    /// Séquence non strictement croissante par compteur : rejet.
+    SequenceNotIncreasing,
+    /// Relevé à appliquer.
+    Apply,
+}
+
+/// Porte de déduplication/séquence d'un relevé — décisions exactes de
+/// `State::record_reading`, extraites pour être prouvées symboliquement :
+///
+/// 1. `(meter, seq)` déjà vu : digest identique => [`GateDecision::Ignored`],
+///    digest différent => [`GateDecision::Conflicting`] ;
+/// 2. jamais vu : `seq <= last` => [`GateDecision::SequenceNotIncreasing`],
+///    sinon [`GateDecision::Apply`].
+pub fn dedup_gate(seen: bool, same_digest: bool, seq: u64, last: u64) -> GateDecision {
+    if seen {
+        if same_digest {
+            GateDecision::Ignored
+        } else {
+            GateDecision::Conflicting
+        }
+    } else if seq <= last {
+        GateDecision::SequenceNotIncreasing
+    } else {
+        GateDecision::Apply
+    }
+}
+
+/// Crédit vérifié : `Some` (avec le nouveau solde exact) ssi
+/// `current + wh <= u64::MAX`, sinon débordement.
+pub fn checked_credit(current: u64, wh: u64) -> Result<u64, StateError> {
+    current.checked_add(wh).ok_or(StateError::Overflow)
+}
+
+/// Débit vérifié : `Some` (avec le nouveau solde exact) ssi `wh <= current`
+/// (jamais de solde négatif), sinon [`Insufficient`]. L'erreur est pure
+/// (pas d'identifiant de compte) : l'appelant (`State::debit`) construit
+/// l'erreur complète avec le compte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Insufficient {
+    /// Solde disponible.
+    pub available: u64,
+    /// Montant demandé.
+    pub requested: u64,
+}
+
+/// Débit vérifié : `Some` (avec le nouveau solde exact) ssi `wh <= current`,
+/// sinon [`Insufficient`] — jamais de solde négatif.
+pub fn checked_debit(current: u64, wh: u64) -> Result<u64, Insufficient> {
+    current
+        .checked_sub(wh)
+        .ok_or(Insufficient {
+            available: current,
+            requested: wh,
+        })
+}
+
+/// Arithmétique de conservation d'un relevé, telle qu'appliquée par
+/// `State::record_reading` :
+///
+/// 1. le stock absorbe l'injection puis la sortie
+///    `new_stored = stored + wh_in - wh_out` (rejet `ConservationBroken` si
+///    `wh_out` dépasserait le stock disponible) ;
+/// 2. les totaux avancent `new_in = wh_in_total + wh_in`,
+///    `new_out = wh_out_total + wh_out` (rejet `Overflow` si une opération
+///    vérifiée déborde).
+///
+/// Retour : `(new_in, new_out, new_stored)`. Fonction pure : aucun état
+/// n'est lu ni muté, `State::record_reading` n'écrit que si elle renvoie
+/// `Ok`.
+pub fn record_reading_arithmetic(
+    stored: u64,
+    wh_in_total: u64,
+    wh_out_total: u64,
+    wh_in: u64,
+    wh_out: u64,
+) -> Result<(u64, u64, u64), StateError> {
+    // Ordre des vérifications = ordre de production exact (tests + Kani).
+    let stored = stored.checked_add(wh_in).ok_or(StateError::Overflow)?;
+    let stored = stored.checked_sub(wh_out).ok_or(StateError::ConservationBroken {
+        wh_in_total: wh_in_total.checked_add(wh_in).ok_or(StateError::Overflow)?,
+        wh_out_total: wh_out_total.checked_add(wh_out).ok_or(StateError::Overflow)?,
+    })?;
+    let wh_in_total = wh_in_total.checked_add(wh_in).ok_or(StateError::Overflow)?;
+    let wh_out_total = wh_out_total.checked_add(wh_out).ok_or(StateError::Overflow)?;
+    Ok((wh_in_total, wh_out_total, stored))
+}
+
 impl State {
     /// État initial (hauteur 0, hash parent nul, contenu vide).
     pub fn genesis() -> State {
@@ -127,7 +231,7 @@ impl State {
     /// Crédite `wh` Wh sur `account` (débordement rejeté).
     pub fn credit(&mut self, account: &AccountId, wh: Wh) -> Result<(), StateError> {
         let current = self.balance(account).0;
-        let next = current.checked_add(wh.0).ok_or(StateError::Overflow)?;
+        let next = checked_credit(current, wh.0)?;
         self.content.accounts.insert(account.clone(), Wh(next));
         Ok(())
     }
@@ -136,11 +240,12 @@ impl State {
     /// (jamais de solde négatif) et ne mute pas l'état.
     pub fn debit(&mut self, account: &AccountId, wh: Wh) -> Result<(), StateError> {
         let current = self.balance(account).0;
-        let next = current.checked_sub(wh.0).ok_or_else(|| StateError::InsufficientBalance {
-            account: account.0.clone(),
-            available: current,
-            requested: wh.0,
-        })?;
+        let next = checked_debit(current, wh.0)
+            .map_err(|Insufficient { available, requested }| StateError::InsufficientBalance {
+                account: account.0.clone(),
+                available,
+                requested,
+            })?;
         self.content.accounts.insert(account.clone(), Wh(next));
         Ok(())
     }
@@ -162,52 +267,38 @@ impl State {
         wh_out: u64,
     ) -> Result<crate::types::RecordOutcome, StateError> {
         let key = (meter.clone(), seq);
-        if let Some(&previous) = self.content.seen.get(&key) {
-            if previous == digest {
-                return Ok(crate::types::RecordOutcome::Ignored);
-            }
-            return Err(StateError::ConflictingDuplicate {
-                meter: meter.0.clone(),
-                seq,
-            });
-        }
-
         let last = self.content.seqs.get(meter).copied().unwrap_or(0);
-        if seq <= last {
-            return Err(StateError::SequenceNotIncreasing {
-                meter: meter.0.clone(),
-                last,
-                got: seq,
-            });
+        let decision = match self.content.seen.get(&key) {
+            Some(&previous) => dedup_gate(true, previous == digest, seq, last),
+            None => dedup_gate(false, false, seq, last),
+        };
+        match decision {
+            GateDecision::Ignored => return Ok(crate::types::RecordOutcome::Ignored),
+            GateDecision::Conflicting => {
+                return Err(StateError::ConflictingDuplicate {
+                    meter: meter.0.clone(),
+                    seq,
+                })
+            }
+            GateDecision::SequenceNotIncreasing => {
+                return Err(StateError::SequenceNotIncreasing {
+                    meter: meter.0.clone(),
+                    last,
+                    got: seq,
+                })
+            }
+            GateDecision::Apply => {}
         }
 
-        // Conservation : le stock absorbe d'abord l'injection, puis la sortie.
-        let stored = self
-            .content
-            .stored_wh
-            .checked_add(wh_in)
-            .ok_or(StateError::Overflow)?;
-        let stored = stored
-            .checked_sub(wh_out)
-            .ok_or(StateError::ConservationBroken {
-                wh_in_total: self.content.wh_in_total.checked_add(wh_in).ok_or(StateError::Overflow)?,
-                wh_out_total: self
-                    .content
-                    .wh_out_total
-                    .checked_add(wh_out)
-                    .ok_or(StateError::Overflow)?,
-            })?;
-
-        let wh_in_total = self
-            .content
-            .wh_in_total
-            .checked_add(wh_in)
-            .ok_or(StateError::Overflow)?;
-        let wh_out_total = self
-            .content
-            .wh_out_total
-            .checked_add(wh_out)
-            .ok_or(StateError::Overflow)?;
+        // Conservation + totaux via le helper pur (aucune écriture tant que
+        // `Err`) : le stock absorbe l'injection, puis la sortie.
+        let (wh_in_total, wh_out_total, stored) = record_reading_arithmetic(
+            self.content.stored_wh,
+            self.content.wh_in_total,
+            self.content.wh_out_total,
+            wh_in,
+            wh_out,
+        )?;
 
         // Crédit Wh du compteur producteur (Actifs à règles) : le compte du
         // compteur accumule ce qu'il injecte.

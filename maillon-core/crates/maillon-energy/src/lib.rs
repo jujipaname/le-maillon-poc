@@ -28,10 +28,13 @@ mod batch;
 mod gateway;
 mod reading;
 
+#[cfg(kani)]
+mod proofs;
+
 pub use applier::{ApplyStats, EnergyApplier};
 pub use batch::{
-    energy_leaf, verify_batch_inclusion, EnergyBatch, SealedBatch, BATCH_DOMAIN,
-    ENERGY_LEAF_DOMAIN,
+    checked_totals_step, energy_leaf, verify_batch_inclusion, EnergyBatch, SealedBatch,
+    BATCH_DOMAIN, ENERGY_LEAF_DOMAIN,
 };
 pub use gateway::Gateway;
 pub use reading::{
@@ -85,6 +88,11 @@ pub enum EnergyError {
     /// Conservation rompue (transmise par le noyau d'état).
     #[error("conservation rompue")]
     ConservationBroken,
+
+    /// Dépassement d'entier (u64) détecté lors d'une agrégation de totaux
+    /// (`recompute_totals`, `check_structure`, scellement d'un lot).
+    #[error("dépassement d'entier non signé (u64)")]
+    Overflow,
 
     /// Erreur d'encodage canonique.
     #[error("encodage canonique invalide : {0}")]
