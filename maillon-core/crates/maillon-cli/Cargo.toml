@@ -1,5 +1,6 @@
-# maillon-cli : commandes de reproduction P1 (`energy-isolated`, `verify-state`)
-# avec sortie JSON synthétique des métriques. Tout sauf le BFT (vague B).
+# maillon-cli : commandes de reproduction P1 (`energy-isolated`,
+# `energy-bft` (vague B), `energy-compare`, `verify-state`) avec sortie JSON
+# synthétique des métriques.
 [package]
 name = "maillon-cli"
 version.workspace = true
@@ -7,7 +8,7 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
-description = "CLI P1 : energy-isolated (métriques JSON), verify-state"
+description = "CLI P1 : energy-isolated, energy-bft (métriques JSON), energy-compare, verify-state"
 
 [[bin]]
 name = "maillon"
@@ -18,6 +19,7 @@ maillon-crypto.workspace = true
 maillon-state.workspace = true
 maillon-energy.workspace = true
 maillon-isolated.workspace = true
+maillon-bft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
