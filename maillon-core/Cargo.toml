@@ -11,6 +11,9 @@
 #                       Malachite 0.5.0 réel (crates.io + crates vendorisés
 #                       du PoC `poc_p1_bft_pq/vendor/`, utilisés en l'état)
 #   maillon-cli      -> tout (vague B inclus)
+#   maillon-gemma-bridge -> ISOLÉ : aucune dépendance projet (clap/serde/
+#                       serde_json/thiserror uniquement) ; il pilote le
+#                       binaire `maillon` par sous-processus (chantier 3)
 # Aucun flottant dans crypto/state/energy (u64/i64, checked_*), encodage
 # canonique binaire (postcard) + BLAKE3.
 [workspace]
@@ -22,6 +25,8 @@ members = [
     "crates/maillon-isolated",
     "crates/maillon-bft",
     "crates/maillon-cli",
+    "crates/maillon-gemma-bridge",
+    "crates/maillon-currency",
 ]
 
 [workspace.package]
@@ -44,6 +49,9 @@ hex = { version = "0.4.3", features = ["serde"] }
 # Couches hautes
 serde_json = "1.0"
 clap = { version = "4.5", features = ["derive"] }
+# --- Chantier 2 : serveur P1 Énergie autonome (`serve-dashboard`) -----------
+# Dépendance serveur minimale (sans `log`, sans TLS) : page web + API JSON.
+tiny_http = { version = "0.12", default-features = false }
 # --- Vague B : runtime Malachite 0.5.0 réel (crates.io) ----------------------
 # Aligné sur le workspace du PoC `poc_p1_bft_pq/Cargo.toml` (mêmes versions).
 async-trait        = "0.1.88"
@@ -74,6 +82,7 @@ maillon-state = { path = "crates/maillon-state" }
 maillon-energy = { path = "crates/maillon-energy" }
 maillon-isolated = { path = "crates/maillon-isolated" }
 maillon-bft = { path = "crates/maillon-bft" }
+maillon-currency = { path = "crates/maillon-currency" }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

@@ -21,6 +21,7 @@
 #![deny(trivial_casts, trivial_numeric_casts)]
 
 mod block;
+mod governance;
 mod journal;
 mod state;
 mod types;
@@ -29,6 +30,11 @@ mod types;
 mod proofs;
 
 pub use block::{Block, BLOCK_HEADER_DOMAIN, BLOCK_HASH_DOMAIN};
+pub use governance::{
+    quorum_threshold_for, rotation_content_bytes, rotation_gate, RotationApplier,
+    RotationContent, RotationDecision, RotationRecord, RotationTx, Validator, ValidatorId,
+    ROTATION_DOMAIN,
+};
 pub use journal::{
     open_and_verify, write_snapshot, Journal, JournalRecord, Payload, PayloadApplier,
     JOURNAL_DIR_NAME, SNAPSHOT_FILE_NAME,
@@ -143,9 +149,56 @@ pub enum StateError {
     #[error("payload applicatif invalide : {0}")]
     InvalidPayload(String),
 
-    /// Signataire absent du jeu de clés de confiance.
+    /// Signataire absent du jeu de clés de confiance (ou validateur actif :
+    /// un bloc signé par un validateur retiré est rejeté après la rotation).
     #[error("signataire inconnu : {0}")]
     UnknownSigner(String),
+
+    // --- Gouvernance (Chantier 1) : rotation multisig par epoch -----------
+
+    /// Validateurs de genesis : identifiant dupliqué.
+    #[error("validateurs de genesis : identifiant dupliqué {0}")]
+    DuplicateValidatorId(String),
+
+    /// Epoch cible de la rotation != epoch courante + 1 (rejeu inclus).
+    #[error("rotation : epoch cible invalide (attendu {expected}, obtenu {got})")]
+    RotationTargetEpoch {
+        /// Epoch attendue (courante + 1).
+        expected: u64,
+        /// Epoch annoncée par la transaction.
+        got: u64,
+    },
+
+    /// Retrait d'un validateur non actif.
+    #[error("rotation : retrait du validateur inconnu {0}")]
+    RotationUnknownRemoval(String),
+
+    /// Ajout d'un validateur déjà actif.
+    #[error("rotation : le validateur {0} est déjà actif")]
+    RotationDuplicateAddition(String),
+
+    /// Transaction de rotation sans retrait ni ajout.
+    #[error("rotation : aucun effet (retrait et ajout absents)")]
+    RotationNoChange,
+
+    /// Signataire de la rotation absent de l'ensemble actif.
+    #[error("rotation : signataire inconnu {0}")]
+    RotationUnknownSigner(String),
+
+    /// Signature multisig ML-DSA-65 invalide.
+    #[error("rotation : signature invalide du validateur {0}")]
+    RotationBadSignature(String),
+
+    /// Seuil multisig `floor(2n/3)+1` non atteint.
+    #[error(
+        "rotation : seuil multisig insuffisant ({got} signatures valides, {required} requis)"
+    )]
+    RotationInsufficientSignatures {
+        /// Signatures valides reçues.
+        got: u64,
+        /// Seuil requis (`floor(2n/3)+1` sur l'ensemble actif).
+        required: u64,
+    },
 
     /// Journal corrompu (hash, chaînage, longueur ou canonique).
     #[error("journal corrompu : {0}")]

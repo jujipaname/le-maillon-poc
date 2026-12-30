@@ -30,8 +30,8 @@
 #[cfg(kani)]
 mod kani_proofs {
     use crate::{
-        checked_credit, checked_debit, dedup_gate, record_reading_arithmetic, GateDecision,
-        Insufficient, StateError,
+        checked_credit, checked_debit, dedup_gate, quorum_threshold_for, record_reading_arithmetic,
+        rotation_gate, GateDecision, Insufficient, RotationDecision, StateError,
     };
 
     /// `checked_credit` : jamais de panic ; `Ok` ssi `current + wh` tient
@@ -177,5 +177,92 @@ mod kani_proofs {
                 kani::assert(!seen && seq > last, "Apply ssi jamais vu et seq > last");
             }
         }
+    }
+
+    /// `rotation_gate` (Chantier 1) : table de décision exacte de la porte
+    /// de rotation multisig pour toutes les entrées symboliques
+    /// (`u64`/`bool` uniquement — aucun `BTreeMap`, `String` ni hachage) :
+    ///
+    /// - `Apply` ssi l'epoch cible est « courante + 1 », la transaction
+    ///   modifie l'ensemble, le retrait est connu, l'ajout est libre, et les
+    ///   signatures valides atteignent le seuil `floor(2n/3)+1` ;
+    /// - sinon la décision d'échec correspond exactement au premier contrôle
+    ///   violé, dans l'ordre de production
+    ///   (epoch -> sans-effet -> retrait -> ajout -> seuil) ;
+    /// - jamais de panic (comparaisons uniquement).
+    #[kani::proof]
+    fn rotation_gate_exact_decision_table_never_panics() {
+        let target_is_next: bool = kani::any();
+        let changes_something: bool = kani::any();
+        let removal_known: bool = kani::any();
+        let addition_free: bool = kani::any();
+        let valid_signatures: u64 = kani::any();
+        let threshold: u64 = kani::any();
+
+        match rotation_gate(
+            target_is_next,
+            changes_something,
+            removal_known,
+            addition_free,
+            valid_signatures,
+            threshold,
+        ) {
+            RotationDecision::Apply => {
+                kani::assert(
+                    target_is_next
+                        && changes_something
+                        && removal_known
+                        && addition_free
+                        && valid_signatures >= threshold,
+                    "Apply ssi tous les garde-fous passent",
+                );
+            }
+            RotationDecision::BadTargetEpoch => {
+                kani::assert(!target_is_next, "BadTargetEpoch ssi epoch cible incorrecte");
+            }
+            RotationDecision::NoChange => {
+                kani::assert(
+                    target_is_next && !changes_something,
+                    "NoChange ssi ni retrait ni ajout",
+                );
+            }
+            RotationDecision::UnknownRemoval => {
+                kani::assert(
+                    target_is_next && changes_something && !removal_known,
+                    "UnknownRemoval ssi retrait non actif",
+                );
+            }
+            RotationDecision::DuplicateAddition => {
+                kani::assert(
+                    target_is_next && changes_something && removal_known && !addition_free,
+                    "DuplicateAddition ssi ajout déjà actif",
+                );
+            }
+            RotationDecision::InsufficientSignatures => {
+                kani::assert(
+                    target_is_next
+                        && changes_something
+                        && removal_known
+                        && addition_free
+                        && valid_signatures < threshold,
+                    "InsufficientSignatures ssi seuil non atteint",
+                );
+            }
+        }
+    }
+
+    /// `quorum_threshold_for` : jamais de panic, jamais de seuil nul
+    /// (`floor(2n/3)+1 >= 1` pour tout `usize`), et monotone en le nombre de
+    /// validateurs actifs — le seuil suit l'ensemble, aucun paramètre caché.
+    #[kani::proof]
+    fn quorum_threshold_never_zero_or_panics() {
+        let validators: usize = kani::any();
+        let threshold = quorum_threshold_for(validators);
+        kani::assert(threshold >= 1, "le seuil multisig n'est jamais nul");
+        let n = u64::try_from(validators).unwrap_or(u64::MAX);
+        kani::assert(
+            threshold == n.checked_mul(2).map(|x| x / 3 + 1).unwrap_or(u64::MAX),
+            "seuil exact floor(2n/3)+1 (débordement u64 exclus)",
+        );
     }
 }

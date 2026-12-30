@@ -1,0 +1,43 @@
+=== HEAD 6fe55c40d66afbf562366d88f2e6927e64441989 ===
+........................................................................ [  4%]
+........................................................................ [  9%]
+........................................................................ [ 14%]
+........................................................................ [ 18%]
+........................................................................ [ 23%]
+...s.s.s.s.s.s.s...s.................................................... [ 28%]
+........................................................................ [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 42%]
+........................................................................ [ 47%]
+........................................................................ [ 52%]
+........................................................................ [ 56%]
+........................................................................ [ 61%]
+........................................................................ [ 66%]
+........................................................................ [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 80%]
+........................................................................ [ 85%]
+........................................................................ [ 90%]
+........................................................................ [ 94%]
+........................................................................ [ 99%]
+....                                                                     [100%]
+=============================== warnings summary ===============================
+src/le_maillon/ai_tester/testbed.py:106
+  /home/jujicarro/projets/le-maillon-poc/src/le_maillon/ai_tester/testbed.py:106: PytestCollectionWarning: cannot collect test class 'TestbedConfig' because it has a __init__ constructor (from: tests/ai_tester/test_memory.py)
+    @dataclass(frozen=True)
+
+src/le_maillon/ai_tester/testbed.py:106
+  /home/jujicarro/projets/le-maillon-poc/src/le_maillon/ai_tester/testbed.py:106: PytestCollectionWarning: cannot collect test class 'TestbedConfig' because it has a __init__ constructor (from: tests/ai_tester/test_testbed.py)
+    @dataclass(frozen=True)
+
+tests/ai_tester/test_memory.py: 5 warnings
+tests/ai_tester/test_runner.py: 12 warnings
+tests/ai_tester/test_testbed.py: 16 warnings
+tests/ai_tester/test_zz_debug.py: 1 warning
+tests/scenarios/test_attacks_generalization.py: 6 warnings
+  /home/jujicarro/projets/le-maillon-poc/src/le_maillon/crypto/mldsa.py:180: UserWarning: Simulated ML-DSA-65 backend is forgeable and provides no post-quantum security; for visual PoC metrics only.
+    return SimulatedMLDSA65Backend()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1508 passed, 8 skipped, 42 warnings in 96.58s (0:01:36)
+PASS — suite P0 vérifiée

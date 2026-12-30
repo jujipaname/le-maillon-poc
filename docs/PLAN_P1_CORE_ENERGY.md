@@ -55,3 +55,39 @@ Règle de dépendance : `maillon-crypto` ne dépend de rien du projet ; `maillon
 6. Mesures JSON + documentation d'exploitation + revue de conformité (pas de flottants, P0 intact).
 
 Hors périmètre : économie complète P1, gouvernance, slashing, interface mobile, migration P0.
+
+## 7. Clôture P1 (2026-12-29, branche `feat/p1-phase2`)
+
+Ce plan (phase 1) est livré et clôturé sur `feat/p1-phase2`, avec en plus
+les chantiers de phase 2 (gouvernance epoch + rotation multisig, dashboard
+web P1 Énergie `:8092`, pont Gemma 4 → `maillon-cli`) et la clôture ci-dessous.
+
+**Socle monnaie locale (`maillon-currency`, mode test sans euros réels).**
+Crate autonome : portefeuille (rôles `Association`/`Citizen`/`Merchant`),
+transactions signées ML-DSA-65 à domaine dédié, grand livre déterministe
+`CurrencyLedger` (racine BLAKE3 propre), tranches datées FIFO avec découpe
+partielle, carence (paiement local autorisé avant déblocage, reconversion
+seulement après), frais de reconversion en points de base (300 bps),
+conservation stricte et application atomique. Scénario `currency_ong`
+(8 comptes, 5 émissions de 20 MDS avec carence 30 jours, 5 paiements
+locaux, 1 reconversion refusée puis 1 acceptée à 3 % — vecteur P0 :
+fee 375 000, net 12 125 000) piloté par `maillon currency-demo`, métriques
+JSON déterministes versionnées dans `maillon-core/metrics/currency-ong.json`.
+Vérification : proptest sur le grand livre (conservation, atomicité) +
+**3 harnais Kani** sur les helpers purs (`carence_gate`,
+`unlock_time`, `net_amount` — `mul_bps` hors Kani : la multiplication
+64×64 symbolique sature CBMC, couvert par tests unitaires + proptest).
+
+**Livrables terrain.** `docs/P1_MATERIAUX_TERRAIN.md` (spécification
+matérielle : compteur impulsion/TIC/Modbus, boîtier ESP32-S3 et stockage de
+la clé ML-DSA-65 — secure elements classiques ATECC608B écartés,
+incompatibles ML-DSA-65 —, antennes Wi-Fi mesh 2,4 GHz, BOM indicatif) et
+2 fiches d'entretien `docs/terrain/fiche-micro-reseau-energie.md` et
+`docs/terrain/fiche-monnaie-locale-ong.md` (mode test explicite : aucun
+euro réel, cadrage juridique requis avant toute mise en circulation).
+
+**Chantiers phase 2 restants (limites assumées).** Branchement de la
+monnaie au noyau BFT/`PayloadApplier` (P1 : socle autonome Site Isolé/ONG),
+économie complète P0 (quotas mensuels, traçabilité), entretiens terrain
+réels (10–15 acteurs) et cadrage juridique — ces derniers sont listés
+comme prérequis dans les fiches et dépendent de Flo.

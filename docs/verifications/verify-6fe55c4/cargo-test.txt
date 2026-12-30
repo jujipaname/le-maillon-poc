@@ -1,0 +1,909 @@
+=== HEAD 6fe55c40d66afbf562366d88f2e6927e64441989 ===
+Wed Dec 30 00:00:20 UTC 2026
+   Compiling proc-macro2 v1.0.113
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling serde_core v1.0.230
+   Compiling serde v1.0.230
+   Compiling thiserror v2.0.27
+   Compiling typenum v1.20.1
+   Compiling memchr v2.8.4
+   Compiling pin-project-lite v0.2.19
+   Compiling version_check v0.9.5
+   Compiling rand_core v0.10.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling syn v3.0.12
+   Compiling syn v2.0.119
+   Compiling portable-atomic v1.15.0
+   Compiling getrandom v0.4.4
+   Compiling autocfg v1.5.2
+   Compiling shlex v2.0.1
+   Compiling cc v1.16.0
+   Compiling getrandom v0.2.17
+   Compiling subtle v2.6.1
+   Compiling log v0.4.35
+   Compiling smallvec v1.16.7
+   Compiling critical-section v1.2.0
+   Compiling once_cell v1.21.4
+   Compiling num-traits v0.2.19
+   Compiling generic-array v0.14.7
+   Compiling cpufeatures v0.3.2
+   Compiling futures-core v0.3.34
+   Compiling semver v1.0.28
+   Compiling const-oid v0.9.6
+   Compiling rustc_version v0.4.1
+   Compiling futures-io v0.3.34
+   Compiling slab v0.4.12
+   Compiling futures-sink v0.3.34
+   Compiling zerocopy v0.8.66
+   Compiling tracing-core v0.1.37
+   Compiling futures-channel v0.3.34
+   Compiling rand_core v0.6.4
+   Compiling futures-task v0.3.34
+   Compiling anyhow v1.0.105
+   Compiling either v1.19.0
+   Compiling fnv v1.0.7
+   Compiling rustversion v1.0.23
+   Compiling stable_deref_trait v1.2.1
+   Compiling itoa v1.0.19
+   Compiling unsigned-varint v0.8.0
+   Compiling base64ct v1.8.3
+   Compiling cmov v0.5.4
+   Compiling synstructure v0.14.0
+   Compiling pem-rfc7468 v0.7.0
+   Compiling writeable v0.6.4
+   Compiling heck v0.5.0
+   Compiling utf_types v1.0.0
+   Compiling litemap v0.8.3
+   Compiling parking_lot_core v0.9.12
+   Compiling utf8_iter v1.1.0
+   Compiling ctutils v0.4.9
+   Compiling scopeguard v1.2.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling bs58 v0.5.1
+   Compiling regex-syntax v0.8.12
+   Compiling hybrid-array v0.4.16
+   Compiling lock_api v0.4.14
+   Compiling zeroize_derive v1.5.0
+   Compiling serde_derive v1.0.230
+   Compiling thiserror-impl v2.0.27
+   Compiling zeroize v1.9.2
+   Compiling displaydoc v0.2.7
+   Compiling futures-macro v0.3.34
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling zerofrom-derive v0.1.8
+   Compiling tracing-attributes v0.1.32
+   Compiling futures-util v0.3.34
+   Compiling zerofrom v0.1.8
+   Compiling digest v0.10.7
+   Compiling yoke-derive v0.8.4
+   Compiling tracing v0.1.45
+   Compiling zerovec-derive v0.11.7
+   Compiling ppv-lite86 v0.2.21
+   Compiling der v0.7.10
+   Compiling yoke v0.8.4
+   Compiling zerotrie v0.2.5
+   Compiling zerovec v0.11.9
+   Compiling bytes v1.12.2
+   Compiling hex v0.4.3
+   Compiling multihash v0.19.5
+   Compiling errno v0.3.15
+   Compiling socket2 v0.6.7
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.4.0
+   Compiling icu_locale_core v2.4.0
+   Compiling spki v0.7.3
+   Compiling bitflags v2.13.3
+   Compiling pkcs8 v0.10.2
+   Compiling signal-hook-registry v1.4.9
+   Compiling tokio-macros v2.7.2
+   Compiling ff v0.13.1
+   Compiling mio v1.2.6
+   Compiling cpufeatures v0.2.17
+   Compiling base16ct v0.2.0
+   Compiling percent-encoding v2.3.2
+   Compiling icu_provider v2.4.0
+   Compiling form_urlencoded v1.2.3
+   Compiling sec1 v0.7.3
+   Compiling group v0.13.0
+   Compiling tokio v1.55.1
+   Compiling signature v2.2.0
+   Compiling icu_normalizer v2.4.0
+   Compiling icu_properties v2.4.0
+   Compiling hmac v0.12.1
+   Compiling crypto-bigint v0.5.5
+   Compiling crypto-common v0.2.2
+   Compiling curve25519-dalek v4.1.4
+   Compiling const-oid v0.10.3
+   Compiling data-encoding v2.12.0
+   Compiling idna_adapter v1.2.2
+   Compiling elliptic-curve v0.13.8
+   Compiling digest v0.11.3
+   Compiling futures-executor v0.3.34
+   Compiling rand_chacha v0.3.1
+   Compiling parking_lot v0.12.5
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling static_assertions v1.1.0
+   Compiling rand v0.8.8
+   Compiling futures v0.3.34
+   Compiling idna v1.1.0
+   Compiling der v0.8.3
+   Compiling rfc6979 v0.4.0
+   Compiling sha2 v0.10.9
+   Compiling itertools v0.15.0
+   Compiling keccak v0.2.4
+   Compiling byteorder v1.5.1
+   Compiling sponge-cursor v0.1.0
+   Compiling spki v0.8.1
+   Compiling shake v0.1.0
+   Compiling pkcs8 v0.11.0
+   Compiling ecdsa v0.16.9
+   Compiling data-encoding-macro-internal v0.1.20
+   Compiling url v2.5.9
+   Compiling prost-derive v0.14.6
+   Compiling primeorder v0.13.6
+   Compiling signature v3.0.0
+   Compiling ed25519 v2.2.3
+   Compiling module-lattice v0.2.7
+   Compiling pin-project-internal v1.2.0
+   Compiling match-lookup v0.1.3
+   Compiling constant_time_eq v0.6.2
+   Compiling chacha20 v0.10.2
+   Compiling const-str v0.4.3
+   Compiling rand v0.10.5
+   Compiling base256emoji v1.0.2
+   Compiling pin-project v1.2.0
+   Compiling ml-dsa v0.1.3
+   Compiling p256 v0.13.2
+   Compiling ed25519-dalek v2.2.0
+   Compiling prost v0.14.6
+   Compiling data-encoding-macro v0.1.22
+   Compiling hkdf v0.12.4
+   Compiling blake3 v1.8.9
+   Compiling base-x v0.2.11
+   Compiling base45 v3.2.0
+   Compiling multibase v0.9.3
+   Compiling libp2p-identity v0.2.14
+   Compiling cobs v0.3.0
+   Compiling arrayvec v0.7.9
+   Compiling arrayref v0.3.9
+   Compiling postcard v1.2.0
+   Compiling rustix v1.1.7
+   Compiling quick-protobuf v0.8.1
+   Compiling multiaddr v0.18.2
+   Compiling web-time v1.1.0
+   Compiling futures-timer v3.0.4
+   Compiling unsigned-varint v0.7.2
+   Compiling multistream-select v0.13.0
+   Compiling rw-stream-sink v0.4.0
+   Compiling ring v0.17.14
+   Compiling crossbeam-utils v0.8.23
+   Compiling maillon-crypto v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-crypto)
+   Compiling libp2p-core v0.43.2
+   Compiling cfg_aliases v0.2.2
+   Compiling num-conv v0.2.2
+   Compiling foldhash v0.1.5
+   Compiling thiserror v1.0.69
+   Compiling untrusted v0.9.0
+   Compiling time-core v0.1.9
+   Compiling hashbrown v0.15.5
+   Compiling time-macros v0.2.32
+   Compiling thiserror-impl v1.0.69
+   Compiling aho-corasick v1.1.5
+   Compiling maillon-state v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-state)
+   Compiling powerfmt v0.2.1
+   Compiling getrandom v0.3.4
+   Compiling deranged v0.5.9
+   Compiling minimal-lexical v0.2.1
+   Compiling zmij v1.0.23
+   Compiling nom v7.1.3
+   Compiling regex-automata v0.4.19
+   Compiling time v0.3.55
+   Compiling hashlink v0.10.0
+   Compiling libp2p-swarm-derive v0.35.1
+   Compiling paste v1.0.15
+   Compiling serde_json v1.0.157
+   Compiling lazy_static v1.5.1
+   Compiling libp2p-swarm v0.47.1
+   Compiling rustls-pki-types v1.16.0
+   Compiling ahash v0.8.17
+   Compiling equivalent v1.0.3
+   Compiling rand_core v0.9.5
+   Compiling async-trait v0.1.95
+   Compiling synstructure v0.13.2
+   Compiling rustls v0.23.49
+   Compiling asn1-rs-derive v0.6.0
+   Compiling netlink-packet-core v0.8.2
+   Compiling rand_chacha v0.9.0
+   Compiling rusticata-macros v4.1.0
+   Compiling nix v0.30.1
+   Compiling asynchronous-codec v0.7.0
+   Compiling informalsystems-malachitebft-peer v0.5.0
+   Compiling derive-where v1.7.0
+   Compiling asn1-rs-impl v0.2.0
+   Compiling tinyvec v1.13.3
+   Compiling libm v0.2.16
+   Compiling prometheus-client v0.23.1
+   Compiling base64 v0.22.1
+   Compiling ipnet v2.12.3
+   Compiling asn1-rs v0.7.2
+   Compiling hashbrown v0.14.5
+   Compiling rustls-webpki v0.103.17
+   Compiling informalsystems-malachitebft-core-types v0.5.0
+   Compiling rand v0.9.5
+   Compiling netlink-sys v0.8.8
+   Compiling prometheus-client-derive-encode v0.4.2
+   Compiling num-integer v0.1.47
+   Compiling crossbeam-epoch v0.9.21
+   Compiling parking v2.2.1
+   Compiling crunchy v0.2.4
+   Compiling dtoa v1.0.11
+   Compiling oid-registry v0.8.1
+   Compiling num-bigint v0.4.8
+   Compiling event-listener v5.4.2
+   Compiling netlink-proto v0.12.2
+   Compiling quick-protobuf-codec v0.3.1
+   Compiling netlink-packet-route v0.28.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling quinn-udp v0.5.16
+   Compiling futures-bounded v0.2.4
+   Compiling siphasher v1.0.6
+   Compiling foldhash v0.2.0
+   Compiling der-parser v10.0.0
+   Compiling fastbloom v0.17.0
+   Compiling event-listener-strategy v0.5.4
+   Compiling pem v3.0.6
+   Compiling yasna v0.5.2
+   Compiling concurrent-queue v2.5.0
+   Compiling quinn v0.11.12
+   Compiling enum-as-inner v0.6.1
+   Compiling itertools v0.14.0
+   Compiling snow v0.9.7
+   Compiling uuid v1.30.0
+   Compiling rand_pcg v0.10.3
+   Compiling rustc-hash v2.1.5
+   Compiling tagptr v0.2.0
+   Compiling lru-slab v0.1.3
+   Compiling nohash-hasher v0.2.0
+   Compiling moka v0.12.16
+   Compiling hickory-proto v0.25.2
+   Compiling quinn-proto v0.11.19
+   Compiling prost-derive v0.13.5
+   Compiling rcgen v0.13.2
+   Compiling rtnetlink v0.20.0
+   Compiling async-channel v2.5.0
+   Compiling futures-rustls v0.26.0
+   Compiling uint v0.10.2
+   Compiling x509-parser v0.17.0
+   Compiling hashlink v0.9.1
+   Compiling regex v1.13.2
+   Compiling hex_fmt v0.3.0
+   Compiling resolv-conf v0.7.6
+   Compiling hickory-resolver v0.25.2
+   Compiling libp2p-gossipsub v0.49.5
+   Compiling libp2p-tls v0.6.2
+   Compiling libp2p-kad v0.48.0
+   Compiling yamux v0.12.1
+   Compiling yamux v0.13.10
+   Compiling libp2p-identify v0.47.0
+   Compiling informalsystems-malachitebft-core-state-machine v0.5.0
+   Compiling libp2p-ping v0.47.0
+   Compiling x25519-dalek v2.0.1
+   Compiling cbor4ii v0.3.3
+   Compiling socket2 v0.5.10
+   Compiling strsim v0.11.1
+   Compiling utf8parse v0.2.2
+   Compiling ident_case v1.0.1
+   Compiling darling_core v0.20.11
+   Compiling anstyle-parse v1.0.1
+   Compiling libp2p-request-response v0.29.0
+   Compiling libp2p-metrics v0.17.0
+   Compiling libp2p-noise v0.46.1
+   Compiling libp2p-yamux v0.47.0
+   Compiling if-watch v3.2.2
+   Compiling libp2p-dns v0.44.0
+   Compiling libp2p-quic v0.13.1
+   Compiling libp2p-tcp v0.44.1
+   Compiling libp2p-allow-block-list v0.6.0
+   Compiling libp2p-connection-limits v0.6.0
+   Compiling logos-codegen v0.15.1
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.6
+   Compiling colorchoice v1.0.6
+   Compiling hashbrown v0.17.2
+   Compiling anstyle v1.0.15
+   Compiling libp2p v0.56.0
+   Compiling anstream v1.0.1
+   Compiling darling_macro v0.20.11
+   Compiling informalsystems-malachitebft-metrics v0.5.0
+   Compiling indexmap v2.15.0
+   Compiling serde_spanned v0.6.9
+   Compiling toml_datetime v0.6.11
+   Compiling eyre v0.6.14
+   Compiling winnow v0.7.15
+   Compiling clap_lex v1.1.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling beef v0.5.2
+   Compiling toml_write v0.1.2
+   Compiling genawaiter-macro v0.99.1
+   Compiling genawaiter v0.99.1
+   Compiling clap_builder v4.6.10
+   Compiling darling v0.20.11
+   Compiling dashmap v6.2.1
+   Compiling prost v0.13.5
+   Compiling clap_derive v4.6.9
+   Compiling fastrand v2.5.0
+   Compiling indenter v0.3.4
+   Compiling crc32fast v1.5.6
+   Compiling toml_edit v0.22.27
+   Compiling logos-derive v0.15.1
+   Compiling tempfile v3.27.0
+   Compiling prost-types v0.13.5
+   Compiling bon-macros v2.3.0
+   Compiling informalsystems-malachitebft-core-votekeeper v0.5.0
+   Compiling maillon-energy v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-energy)
+   Compiling http v1.6.0
+   Compiling clap v4.6.10
+   Compiling miette-derive v7.6.0
+   Compiling strum_macros v0.26.4
+   Compiling toml v0.8.23
+   Compiling humantime v2.4.0
+   Compiling unicode-width v0.1.14
+   Compiling pathdiff v0.2.3
+   Compiling config v0.14.1
+   Compiling bon v2.3.0
+   Compiling miette v7.6.0
+   Compiling strum v0.26.3
+   Compiling humantime-serde v1.1.1
+   Compiling http-body v1.1.0
+   Compiling informalsystems-malachitebft-core-driver v0.5.0
+   Compiling logos v0.15.1
+   Compiling informalsystems-malachitebft-sync v0.5.0
+   Compiling informalsystems-malachitebft-discovery v0.5.0
+   Compiling libp2p-scatter v0.3.0
+   Compiling matchers v0.2.0
+   Compiling sharded-slab v0.1.7
+   Compiling bytesize v1.3.3
+   Compiling tracing-serde v0.2.1
+   Compiling async-recursion v1.2.0
+   Compiling tracing-log v0.2.0
+   Compiling advisory-lock v0.3.0
+   Compiling thread_local v1.1.10
+   Compiling nu-ansi-term v0.50.3
+   Compiling prettyplease v0.2.37
+   Compiling httparse v1.10.1
+   Compiling seahash v4.1.0
+   Compiling tracing-subscriber v0.3.24
+   Compiling informalsystems-malachitebft-network v0.5.0
+   Compiling informalsystems-malachitebft-core-consensus v0.5.0
+   Compiling informalsystems-malachitebft-wal v0.5.0
+   Compiling informalsystems-malachitebft-config v0.5.0
+   Compiling ractor v0.14.7
+   Compiling informalsystems-malachitebft-codec v0.5.0
+   Compiling tower-service v0.3.3
+   Compiling httpdate v1.0.4
+   Compiling fixedbitset v0.5.9
+   Compiling petgraph v0.7.1
+   Compiling protox-parse v0.8.0
+   Compiling prost-reflect v0.15.3
+   Compiling multimap v0.10.1
+   Compiling atomic-waker v1.1.2
+   Compiling color-spantrace v0.3.0
+   Compiling gimli v0.34.1
+   Compiling adler2 v2.0.1
+   Compiling sync_wrapper v1.0.3
+   Compiling tower-layer v0.3.3
+   Compiling miniz_oxide v0.9.1
+   Compiling prost-build v0.13.5
+   Compiling hyper v1.13.1
+   Compiling tracing-error v0.2.1
+   Compiling informalsystems-malachitebft-engine v0.5.0
+   Compiling http-body-util v0.1.5
+   Compiling protox v0.8.0
+   Compiling object v0.40.0
+   Compiling addr2line v0.27.1
+   Compiling owo-colors v4.4.2
+   Compiling mime v0.3.18
+   Compiling option-ext v0.2.0
+   Compiling rustc-demangle v0.1.28
+   Compiling informalsystems-malachitebft-app v0.5.0
+   Compiling ryu v1.0.23
+   Compiling serde_urlencoded v0.7.1
+   Compiling informalsystems-malachitebft-test v0.5.0 (/home/jujicarro/projets/le-maillon-poc/poc_p1_bft_pq/vendor/malachite-test)
+   Compiling dirs-sys v0.4.1
+   Compiling axum-core v0.4.5
+   Compiling hyper-util v0.1.23
+   Compiling tower v0.5.3
+   Compiling maillon-isolated v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-isolated)
+   Compiling serde_path_to_error v0.1.20
+   Compiling redb v2.6.4
+   Compiling keccak v0.1.6
+   Compiling symlink v0.1.0
+   Compiling matchit v0.7.3
+   Compiling tracing-appender v0.2.6
+   Compiling sha3 v0.10.9
+   Compiling axum v0.7.9
+   Compiling informalsystems-malachitebft-proto v0.5.0
+   Compiling directories v5.0.1
+   Compiling malachite-signing-mldsa v0.5.0 (/home/jujicarro/projets/le-maillon-poc/poc_p1_bft_pq/vendor/malachite-signing-mldsa)
+   Compiling backtrace v0.3.77
+   Compiling informalsystems-malachitebft-app-channel v0.5.0
+   Compiling color-eyre v0.6.5
+   Compiling wait-timeout v0.2.1
+   Compiling informalsystems-malachitebft-test-cli v0.5.0 (/home/jujicarro/projets/le-maillon-poc/poc_p1_bft_pq/vendor/malachite-test-cli)
+   Compiling bit-vec v0.10.2
+   Compiling quick-error v1.2.3
+   Compiling rusty-fork v0.3.1
+   Compiling bit-set v0.11.1
+   Compiling rand_xorshift v0.5.0
+   Compiling unarray v0.1.4
+   Compiling core_detect v1.0.0
+   Compiling proptest v1.12.0
+   Compiling maillon-currency v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-currency)
+   Compiling chunked_transfer v1.6.0
+   Compiling ascii v1.1.0
+   Compiling tiny_http v0.12.2
+   Compiling maillon-gemma-bridge v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-gemma-bridge)
+   Compiling maillon-bft v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-bft)
+   Compiling maillon-cli v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-cli)
+    Finished `release` profile [optimized] target(s) in 2m 58s
+     Running unittests src/lib.rs (target/release/build/maillon-bft/dea6483a77d5d3d6/out/maillon_bft-dea6483a77d5d3d6)
+
+running 1 test
+test config::tests::parse_default_config_file ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/node.rs (target/release/build/maillon-bft/de9824354dad0e7d/out/maillon_bft_node-de9824354dad0e7d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/apply.rs (target/release/build/maillon-bft/56dba1e3d412e731/out/apply-56dba1e3d412e731)
+
+running 8 tests
+test garbage_payload_is_rejected_without_state_change ... ok
+test tampered_totals_are_rejected_without_state_change ... ok
+test tampered_gateway_signature_is_rejected_without_state_change ... ok
+test valid_batch_applies_and_reemission_is_idempotent ... ok
+test unknown_gateway_signature_is_rejected_without_state_change ... ok
+test zero_step_batch_is_rejected_without_state_change ... ok
+test applier_from_scenario_accepts_scenario_lots ... ok
+test full_scenario_reemission_is_idempotent ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+     Running tests/e2e_network.rs (target/release/build/maillon-bft/ba161cc4f54659d7/out/e2e_network-ba161cc4f54659d7)
+
+running 1 test
+test village_bft_full_scenario_four_real_nodes ... ignored, E2E réseau réel : 4 processus localhost, plusieurs minutes (exécuté via `cargo test -- --ignored` et la CLI `maillon energy-bft`)
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/epoch_rotation.rs (target/release/build/maillon-bft/bbcee010b5871924/out/epoch_rotation-bbcee010b5871924)
+
+running 5 tests
+test rotation_block_with_tampered_multisig_is_rejected ... ok
+test registry_from_kernel_rejects_v_old_and_admits_v_new ... ok
+test quorum_is_recomputed_on_active_epoch_set ... ok
+test vote_signature_real_provider_then_epoch_admission ... ok
+test chain_continuity_five_blocks_before_and_after_rotation ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/parts.rs (target/release/build/maillon-bft/cefb1eecba208fc6/out/parts-cefb1eecba208fc6)
+
+running 4 tests
+test value_digest_is_deterministic ... ok
+test tampered_part_is_rejected ... ok
+test forged_fin_signature_is_rejected ... ok
+test payload_roundtrip_through_proposal_parts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+
+     Running tests/scenario.rs (target/release/build/maillon-bft/daa4209cecc0c0f0/out/scenario-daa4209cecc0c0f0)
+
+running 6 tests
+test avg_batch_bytes_matches_isolated_metrics ... ok
+test height_mapping_and_cycle ... ok
+test scenario_produces_48_lots ... ok
+test scenario_is_deterministic ... ok
+test lots_have_mldsa_signatures_and_verifiable_merkle_roots ... ok
+test applying_all_lots_matches_isolated_totals ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+     Running unittests src/lib.rs (target/release/build/maillon-cli/18b503b721142e42/out/maillon_cli-18b503b721142e42)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/build/maillon-cli/83beaeb3ea3bef87/out/maillon-83beaeb3ea3bef87)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/release/build/maillon-cli/eb9ed0d7dc256ed6/out/cli-eb9ed0d7dc256ed6)
+
+running 3 tests
+test verify_state_on_fresh_directory ... ok
+test energy_isolated_outputs_validated_json_metrics ... ok
+test verify_state_outputs_json_report ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/currency_cli.rs (target/release/build/maillon-cli/1b69f33960486781/out/currency_cli-1b69f33960486781)
+
+running 2 tests
+test currency_demo_prints_valid_metrics_json ... ok
+test currency_demo_is_deterministic ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/dashboard.rs (target/release/build/maillon-cli/4c3e842ac9982a86/out/dashboard-4c3e842ac9982a86)
+
+running 21 tests
+test cli_prints_real_url_and_serves_the_page ... ok
+test binds_ephemeral_port_with_port_zero ... ok
+test concurrent_runs_are_refused ... ok
+test get_api_gemma_latest_file_query_selects_and_refuses_traversal ... ok
+test get_api_gemma_latest_serves_the_newest_report ... ok
+test get_api_metrics_computes_bundle_from_isolated_and_bft_files ... ok
+test get_api_metrics_returns_clear_error_when_nothing_available ... ok
+test get_api_gemma_latest_reports_unavailable_when_empty_or_invalid ... ok
+test get_api_metrics_serves_the_three_blocks ... ok
+test post_run_bft_runs_the_real_e2e ... ignored, lourd : 4 nœuds Malachite réels, ~1 min (exécuté réellement à part)
+test get_metrics_file_serves_named_json ... ok
+test get_root_serves_the_p1_energy_page ... ok
+test get_on_run_endpoints_is_method_not_allowed ... ok
+test p1_page_includes_gemma_run_section_and_api_fetch ... ok
+test post_run_bft_failure_publishes_error_and_keeps_files ... ok
+test post_run_bft_starts_async_reports_busy_then_completes ... ok
+test post_run_isolated_failure_returns_error_and_leaves_files_untouched ... ok
+test rejects_path_traversal_on_static_and_metrics_files ... ok
+test serves_static_files_under_web_prefix ... ok
+test unknown_route_returns_404_json ... ok
+test post_run_isolated_runs_for_real_and_updates_metrics ... ok
+
+test result: ok. 20 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.04s
+
+     Running tests/rotation_cli.rs (target/release/build/maillon-cli/d47dba590831fc46/out/rotation_cli-d47dba590831fc46)
+
+running 3 tests
+test validator_rotation_writes_the_same_json_to_out ... ok
+test validator_rotation_outputs_the_expected_metrics ... ok
+test validator_rotation_is_deterministic_across_runs ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (target/release/build/maillon-crypto/d841a4edd416310c/out/maillon_crypto-d841a4edd416310c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/merkle.rs (target/release/build/maillon-crypto/6192baa678436b44/out/merkle-6192baa678436b44)
+
+running 14 tests
+test hash32_is_blake3_and_deterministic ... ok
+test merkle_empty_tree_has_deterministic_root_and_no_proof ... ok
+test hash_domain_separates_domains ... ok
+test merkle_falsified_sibling_rejected ... ok
+test merkle_out_of_range_index_rejected ... ok
+test merkle_power_of_two_all_indices_verify ... ok
+test merkle_proof_is_not_valid_for_wrong_leaf ... ok
+test merkle_root_is_deterministic_and_order_sensitive ... ok
+test merkle_single_leaf_root_and_proof ... ok
+test merkle_wrong_index_rejected ... ok
+test merkle_wrong_root_rejected ... ok
+test merkle_wrong_sibling_count_rejected ... ok
+test merkle_inconsistent_leaf_count_rejected ... ok
+test merkle_non_power_of_two_all_indices_verify ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/mldsa.rs (target/release/build/maillon-crypto/32e3f81ca594f5a2/out/mldsa-32e3f81ca594f5a2)
+
+running 10 tests
+test all_zero_signature_decodes_but_fails_verification ... ok
+test fips204_sizes_mldsa65 ... ok
+test public_key_decode_rejects_bad_length ... ok
+test mutated_signature_rejected ... ok
+test wrong_seed_length_rejected ... ok
+test load_from_seed_matches_original_keypair ... ok
+test deterministic_same_seed_same_signature ... ok
+test sign_verify_roundtrip_with_domain ... ok
+test wrong_message_rejected ... ok
+test wrong_domain_fails_verification ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/maillon-currency/f94f1308ba9dd195/out/maillon_currency-f94f1308ba9dd195)
+
+running 7 tests
+test helpers::tests::carence_gate_covers_the_exact_decision_table ... ok
+test helpers::tests::mul_bps_overflow_is_rejected ... ok
+test helpers::tests::mul_bps_is_exact_or_floors ... ok
+test helpers::tests::mul_bps_rejects_bps_above_denominator ... ok
+test helpers::tests::net_amount_is_exact_or_rejected ... ok
+test helpers::tests::unlock_time_adds_or_rejects ... ok
+test scenario::tests::scenario_is_deterministic_and_conserves ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/ledger.rs (target/release/build/maillon-currency/237241873882adbd/out/ledger-237241873882adbd)
+
+running 12 tests
+test duplicate_account_rejected ... ok
+test mint_creates_dated_tranche ... ok
+test mint_requires_association_role ... ok
+test nonce_replay_is_rejected ... ok
+test fifo_selection_and_partial_split ... ok
+test reconvert_before_unlock_is_locked ... ok
+test transfer_before_unlock_is_accepted_and_keeps_metadata ... ok
+test transfer_self_is_rejected ... ok
+test unknown_accounts_rejected ... ok
+test invalid_txs_are_atomic ... ok
+test reconvert_after_unlock_applies_fee ... ok
+test conservation_and_root_determinism ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/proptests_currency.rs (target/release/build/maillon-currency/e6257ec53a37bc12/out/proptests_currency-e6257ec53a37bc12)
+
+running 1 test
+test ledger_conserves_is_atomic_and_never_panics ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+
+     Running tests/tx.rs (target/release/build/maillon-currency/a480a97c60a19266/out/tx-a480a97c60a19266)
+
+running 4 tests
+test tx_id_is_deterministic_and_binds_body ... ok
+test canonical_roundtrip_of_signed_tx ... ok
+test sign_and_verify_roundtrip_uses_mldsa65 ... ok
+test tampered_body_or_wrong_key_is_rejected ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/maillon-energy/578f2707be536901/out/maillon_energy-578f2707be536901)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/energy.rs (target/release/build/maillon-energy/8aff20a4c87d4a0f/out/energy-8aff20a4c87d4a0f)
+
+running 12 tests
+test gateway_rejects_invalid_signature_and_non_increasing_seq ... ok
+test applier_applies_batch_and_conserves ... ok
+test batch_sorted_deltas_and_deterministic_root ... ok
+test duplicate_batch_reemission_is_idempotent ... ok
+test applier_rejects_invalid_batch ... ok
+test reading_encoding_is_canonical_and_deterministic ... ok
+test falsified_inclusion_proofs_rejected ... ok
+test reading_signature_roundtrip_and_tamper ... ok
+test old_sequence_rejected_by_state ... ok
+test inclusion_proofs_valid_for_every_reading_of_batch ... ok
+test one_batch_per_gateway_per_step ... ok
+test onchain_reduction_at_least_80_percent ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/proptests_energy.rs (target/release/build/maillon-energy/0ef8d84e00b98560/out/proptests_energy-0ef8d84e00b98560)
+
+running 4 tests
+test duplicate_delta_in_one_batch_is_applied_once ... ok
+test batch_totals_checked_and_consistent ... ok
+test batch_application_conserves_idempotent_and_atomic ... ok
+test sequential_batches_conserves_and_replay_is_idempotent ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/release/build/maillon-gemma-bridge/b9bb7f6fec0bafed/out/maillon_gemma_bridge-b9bb7f6fec0bafed)
+
+running 16 tests
+test mock::tests::mock_planner_bft_target_blocks_is_scripted ... ok
+test mock::tests::mock_planner_is_deterministic_for_every_scenario ... ok
+test mock::tests::mock_planner_rejects_unknown_scenario_without_panic ... ok
+test openai::tests::base_url_is_parsed_or_refused ... ok
+test openai::tests::chunked_is_detected_case_insensitively ... ok
+test openai::tests::direct_content_length_body_still_works ... ok
+test openai::tests::fenced_json_decision_is_parsed ... ok
+test openai::tests::garbage_response_is_a_clean_error ... ok
+test openai::tests::multiple_chunks_final_zero_and_trailers_are_decoded ... ok
+test openai::tests::non_200_status_is_reported_with_decoded_body ... ok
+test openai::tests::request_body_contains_gemma_local_limits ... ok
+test openai::tests::simple_chunked_body_is_decoded ... ok
+test openai::tests::truncated_chunk_is_a_clean_error ... ok
+test openai::tests::unknown_action_is_rejected ... ok
+test report::tests::step_status_never_hides_a_failure ... ok
+test report::tests::truncation_is_char_boundary_safe_and_flagged ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/build/maillon-gemma-bridge/2ff12d29cb36d01a/out/maillon_gemma_bridge-2ff12d29cb36d01a)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bridge.rs (target/release/build/maillon-gemma-bridge/ab6f2f7a60b4829d/out/bridge-ab6f2f7a60b4829d)
+
+running 22 tests
+test bft_node_failover_with_real_binary_is_ok ... ignored, lourd : E2E BFT réel 4 nœuds (~1 min), cf. PREUVES.md
+test incoherent_action_is_rejected_and_never_executed ... ok
+test invalid_metrics_json_is_recorded ... ok
+test failing_checks_make_the_step_failed ... ok
+test missing_binary_yields_clean_error_and_failed_report ... ok
+test dry_run_validator_rotation_with_real_binary_is_ok ... ok
+test metrics_can_come_from_the_out_file_when_stdout_has_progress_lines ... ok
+test openai_planner_garbage_is_a_clean_error_in_the_report ... ok
+test non_zero_exit_is_recorded_never_masked ... ok
+test planner_finishing_at_first_turn_runs_no_command ... ok
+test openai_planner_valid_decision_drives_the_real_binary ... ok
+test real_gemma_planner_decides_when_server_present ... ignored, réseau : serveur Gemma 4 local requis (127.0.0.1:8080)
+test report_file_is_valid_json_with_the_expected_shape ... ok
+test planner_that_always_runs_stops_after_one_successful_step ... ok
+test report_write_failure_is_clean ... ok
+test unexpected_extra_args_are_rejected ... ok
+test unknown_action_is_recorded ... ok
+test dry_run_load_ramp_with_real_binary_is_ok ... ok
+test dry_run_gateway_outage_resync_with_real_binary_is_ok ... ok
+test timeout_is_recorded_and_process_killed ... ok
+test dry_run_all_fast_scenarios_is_ok ... ok
+test mock_planner_commands_are_stable_across_runs ... ok
+
+test result: ok. 20 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+     Running unittests src/lib.rs (target/release/build/maillon-isolated/558a8f0d8c13c4b5/out/maillon_isolated-558a8f0d8c13c4b5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/isolated.rs (target/release/build/maillon-isolated/0aa400df1be03a39/out/isolated-0aa400df1be03a39)
+
+running 7 tests
+test falsified_proof_rejected ... ok
+test report_types_are_serializable ... ok
+test outage_is_recovered_by_resync ... ok
+test cold_restart_verifies_registry ... ok
+test e2e_energy_microgrid_isolated ... ok
+test metrics_json_contains_required_fields ... ok
+test e2e_scenario_is_deterministic ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running unittests src/lib.rs (target/release/build/maillon-state/47402d17851c204f/out/maillon_state-47402d17851c204f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dedup_regression.rs (target/release/build/maillon-state/733a480c413f7b07/out/dedup_regression-733a480c413f7b07)
+
+running 1 test
+test record_reading_dedup_decisions_on_concrete_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/governance.rs (target/release/build/maillon-state/c4baa0ec177d372c/out/governance-c4baa0ec177d372c)
+
+running 15 tests
+test genesis_with_validators_commits_epoch_and_set_in_state_root ... ok
+test insufficient_multisig_threshold_is_rejected_atomically ... ok
+test replayed_rotation_tx_is_rejected_and_leaves_state_unchanged ... ok
+test removed_validator_may_sign_its_own_removal ... ok
+test invalid_signature_is_rejected_atomically ... ok
+test no_change_rotation_is_rejected_atomically ... ok
+test rotation_preserves_balances_and_energy_totals ... ok
+test rotation_tx_is_canonical_roundtrippable ... ok
+test rotation_updates_epoch_set_and_state_root_deterministically ... ok
+test rotation_block_and_validator_membership_gate_blocks ... ok
+test rotation_with_seven_validators_v7_out_v8_in_epoch_0_to_1 ... ok
+test unknown_removal_and_duplicate_addition_are_rejected_atomically ... ok
+test unknown_signer_is_rejected_atomically ... ok
+test validator_set_at_epoch_reconstructs_history ... ok
+test wrong_target_epoch_is_rejected_atomically ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/proptests_governance.rs (target/release/build/maillon-state/9673304016a1fe54/out/proptests_governance-9673304016a1fe54)
+
+running 1 test
+test rotation_is_atomic_and_exact ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/proptests_state.rs (target/release/build/maillon-state/80e493e6326c77a6/out/proptests_state-80e493e6326c77a6)
+
+running 3 tests
+test dedup_gate_matches_real_state_decision ... ok
+test credit_debit_never_panics_exact_and_atomic ... ok
+test record_reading_conserves_idempotent_and_rejections_are_atomic ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/state.rs (target/release/build/maillon-state/0ca2b9d75398b81c/out/state-0ca2b9d75398b81c)
+
+running 20 tests
+test conflicting_duplicate_rejected ... ok
+test credit_and_debit_update_balances_with_checked_math ... ok
+test duplicate_same_digest_idempotent_no_mutation ... ok
+test genesis_fresh_directory ... ok
+test block_hash_covers_full_block_and_domains ... ok
+test block_seal_and_verify_roundtrip ... ok
+test integer_types_are_wrappers ... ok
+test block_rejects_bad_chaining ... ok
+test meter_seq_must_strictly_increase ... ok
+test block_rejects_mutated_payload_and_signature ... ok
+test negative_balance_rejected ... ok
+test record_reading_applies_and_conserves ... ok
+test record_reading_conservation_broken_rejected ... ok
+test serialization_canonical_roundtrip ... ok
+test state_root_is_deterministic_and_order_sensitive ... ok
+test journal_rejects_unknown_signer_and_forged_record ... ok
+test snapshot_roundtrip_and_mismatch_rejected ... ok
+test journal_corrupted_rejected ... ok
+test journal_truncated_chain_rejected ... ok
+test journal_append_and_cold_restart_replay ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests maillon_bft
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_cli
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_crypto
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_currency
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_energy
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_gemma_bridge
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_isolated
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests maillon_state
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

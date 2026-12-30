@@ -1,0 +1,18 @@
+    Finished `release` profile [optimized] target(s) in 0.08s
+     Running tests/bridge.rs (target/release/build/maillon-gemma-bridge/30e0c5375b22a921/out/bridge-30e0c5375b22a921)
+
+running 1 test
+
+thread 'real_gemma_planner_decides_when_server_present' (714325) panicked at crates/maillon-gemma-bridge/tests/bridge.rs:738:5:
+serveur Gemma 4/OpenAI-compatible requis sur 127.0.0.1:8080 pour ce test réel
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test real_gemma_planner_decides_when_server_present ... FAILED
+
+failures:
+
+failures:
+    real_gemma_planner_decides_when_server_present
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.50s
+
+error: test failed, to rerun pass `-p maillon-gemma-bridge --test bridge`

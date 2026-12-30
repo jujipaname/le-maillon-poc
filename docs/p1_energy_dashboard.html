@@ -205,7 +205,7 @@
       <article class="carte">
         <h3>state_root identique</h3>
         <p class="valeur mono" id="val-state-root"
-           title="32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688">32948106…a688</p>
+           title="4042da40f55ec82427ae471b61947c8ec2c27ce59622ead5a20e1c02dc394f75">4042da40…4f75</p>
         <p class="detail" id="val-state-root-note">identique Site Isolé = Village BFT — même état final des deux modes</p>
       </article>
 
@@ -213,16 +213,16 @@
         <h3>Durée du run</h3>
         <p class="valeur"><span id="val-duree-isolee">279 ms</span>
            <span class="vs">Site Isolé</span></p>
-        <p class="valeur"><span id="val-duree-bft">57,5 s</span>
+        <p class="valeur"><span id="val-duree-bft">56,9 s</span>
            <span class="vs">Village BFT (4 nœuds)</span></p>
         <p class="detail" id="val-duree-note">consensus BFT réel (Malachite) vs validation locale</p>
       </article>
 
       <article class="carte">
         <h3>Finalité BFT</h3>
-        <p class="valeur"><span id="val-finalite-mean">228,5 ms</span>
+        <p class="valeur"><span id="val-finalite-mean">218,2 ms</span>
            <span class="vs">moyenne</span></p>
-        <p class="detail">p95 : <span id="val-finalite-p95">285 ms</span> · décision quorum <span id="val-finalite-quorum">3/4</span></p>
+        <p class="detail">p95 : <span id="val-finalite-p95">313 ms</span> · décision quorum <span id="val-finalite-quorum">3/4</span></p>
       </article>
 
       <article class="carte">
@@ -267,13 +267,13 @@
         <tbody>
           <tr><td class="metrica">Durée du run</td>
               <td class="mono" id="cmp-duree-i">279 ms</td>
-              <td class="mono" id="cmp-duree-b">57,5 s</td></tr>
+              <td class="mono" id="cmp-duree-b">56,9 s</td></tr>
           <tr><td class="metrica">Lots on-chain (288 avant agrégation)</td>
               <td class="mono" id="cmp-lots-i">48</td>
               <td class="mono" id="cmp-lots-b">48</td></tr>
           <tr><td class="metrica">Blocs / hauteur</td>
               <td class="mono" id="cmp-hauteur-i">48 blocs · hauteur 48</td>
-              <td class="mono" id="cmp-hauteur-b">hauteur 81</td></tr>
+              <td class="mono" id="cmp-hauteur-b">hauteur 82</td></tr>
           <tr><td class="metrica">Taille moyenne d'un lot</td>
               <td class="mono" id="cmp-batch-i">6 815 o</td>
               <td class="mono" id="cmp-batch-b">6 815 o</td></tr>
@@ -282,18 +282,18 @@
               <td class="mono" id="cmp-bloc-b">6 823 o</td></tr>
           <tr><td class="metrica">Finalité</td>
               <td id="cmp-finalite-i">immédiate (nœud unique)</td>
-              <td id="cmp-finalite-b">moyenne 228,5 ms · p95 285 ms</td></tr>
+              <td id="cmp-finalite-b">moyenne 218,2 ms · p95 313 ms</td></tr>
           <tr><td class="metrica">Doublons ignorés (déduplication idempotente)</td>
               <td class="mono" id="cmp-doublons-i">6</td>
-              <td class="mono" id="cmp-doublons-b">198</td></tr>
+              <td class="mono" id="cmp-doublons-b">204</td></tr>
           <tr><td class="metrica">Preuves Merkle vérifiées</td>
               <td class="mono" id="cmp-merkle-i">4</td>
-              <td class="mono" id="cmp-merkle-b">56</td></tr>
+              <td class="mono" id="cmp-merkle-b">58</td></tr>
           <tr><td class="metrica">state_root</td>
               <td class="mono" id="cmp-root-i"
-                  title="32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688">32948106…a688</td>
+                  title="4042da40f55ec82427ae471b61947c8ec2c27ce59622ead5a20e1c02dc394f75">4042da40…4f75</td>
               <td class="mono" id="cmp-root-b"
-                  title="32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688">32948106…a688</td></tr>
+                  title="4042da40f55ec82427ae471b61947c8ec2c27ce59622ead5a20e1c02dc394f75">4042da40…4f75</td></tr>
           <tr><td class="metrica">Conservation de l'énergie</td>
               <td id="cmp-conservation-i"><span class="ok">OK</span> (152 640 = 105 120 + 47 520)</td>
               <td id="cmp-conservation-b"><span class="ok">OK</span> (152 640 = 105 120 + 47 520)</td></tr>
@@ -317,7 +317,7 @@
     <h2>Preuves &amp; garanties</h2>
     <ul>
       <li id="note-merkle">Preuves d'inclusion <span class="code">Merkle BLAKE3</span> vérifiées —
-        4 côté Site Isolé, 56 côté Village BFT, contre la racine de Merkle engagée on-chain.</li>
+        4 côté Site Isolé, 58 côté Village BFT, contre la racine de Merkle engagée on-chain.</li>
       <li id="note-mldsa">Signatures post-quantum <span class="code">ML-DSA-65</span> — vote forgé rejeté :
         clé usurpée, signature altérée, longueur invalide ; vote légitime OK en aller-retour
         (signature 3 309 o, vote filaire 3 355 o).</li>
@@ -352,16 +352,16 @@
       avg_block_bytes_bft: 6823,
       avg_block_bytes_isolated: 10391,
       conservation_ok_bft: true,
-      duration_ms_bft: 57523,
+      duration_ms_bft: 56904,
       duration_ms_isolated: 279,
-      finality_mean_ms_bft: 228.53846153846155,
-      finality_p95_ms_bft: 285.0,
+      finality_mean_ms_bft: 218.15,
+      finality_p95_ms_bft: 313.0,
       onchain_tx_after_bft: 48,
       onchain_tx_after_isolated: 48,
       onchain_tx_before: 288,
       reduction_permille: 833,
       same_scenario_shape: true,
-      state_root_bft: "32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688",
+      state_root_bft: "4042da40f55ec82427ae471b61947c8ec2c27ce59622ead5a20e1c02dc394f75",
       stored_wh: 47520,
       totals_match: true,
       wh_in_total: 152640,
@@ -394,21 +394,21 @@
       avg_batch_bytes: 6815,
       avg_block_bytes: 6823,
       conservation_ok: true,
-      duplicates_ignored: 198,
-      duration_ms: 57523,
-      finality_mean_ms: 228.53846153846155,
-      finality_p95_ms: 285.0,
+      duplicates_ignored: 204,
+      duration_ms: 56904,
+      finality_mean_ms: 218.15,
+      finality_p95_ms: 313.0,
       gateways: 2,
-      height: 81,
+      height: 82,
       lots_scenario: 48,
-      merkle_proofs_verified: 56,
+      merkle_proofs_verified: 58,
       meters: 12,
       nodes: 4,
       onchain_tx_after: 48,
       onchain_tx_before: 288,
       quorum: 3,
       reduction_permille: 833,
-      state_root: "32948106cdbdc5b6e0bb98380ecd2c6062ae042e44eb1f38a5255d335271a688",
+      state_root: "4042da40f55ec82427ae471b61947c8ec2c27ce59622ead5a20e1c02dc394f75",
       steps: 24,
       stored_wh: 47520,
       wh_in_total: 152640,
