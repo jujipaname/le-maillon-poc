@@ -1,0 +1,9 @@
+   Compiling maillon-gemma-bridge v0.1.0 (/home/jujicarro/projets/le-maillon-poc/maillon-core/crates/maillon-gemma-bridge)
+    Finished `release` profile [optimized] target(s) in 2.74s
+     Running tests/bridge.rs (target/release/build/maillon-gemma-bridge/30e0c5375b22a921/out/bridge-30e0c5375b22a921)
+
+running 1 test
+test bft_node_failover_with_real_binary_is_ok ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 50.71s
+

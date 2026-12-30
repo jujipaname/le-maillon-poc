@@ -1,0 +1,19 @@
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running tests/e2e_network.rs (target/release/build/maillon-bft/ba161cc4f54659d7/out/e2e_network-ba161cc4f54659d7)
+
+running 1 test
+[energy-bft] binaire nœud : /home/jujicarro/projets/le-maillon-poc/maillon-core/target/release/maillon-bft-node ; 4 validateurs, quorum 3/4, objectif 48 blocs, ports 27100+6770
+[energy-bft] 4 nœuds démarrés (métriques 29100+6770)
+[energy-bft] phase A : 20 blocs (lots) finalisés par chacun des 4 nœuds
+[energy-bft] phase B : validateur 3 coupé (3/4 en vie, quorum 3)
+[energy-bft] phase B : finalisation continue avec quorum atteint (3/4)
+[energy-bft] phase C : validateur 2 coupé (2 en vie < quorum), snapshot (blocs, hauteur) = [(25, 26), (25, 26)]
+[energy-bft] phase C : finalisation stoppée (sous quorum), processus vivants, aucune sûreté violée
+[energy-bft] phase D : validateurs 3 et 2 relancés (reprise ValueSync)
+[energy-bft] phase D : 48 blocs finalisés par chacun des 4 nœuds, reprise OK
+[energy-bft] convergence : les 4 nœuds partagent state_root 4042da40f55ec82427ae471b61947c8ec2c27ce59622ead5a20e1c02dc394f75, totaux Wh identiques (in 152640, out 105120, stockés 47520), hauteur min 82
+[energy-bft] phase E : preuves de rejet (vote forgé, payload/signature invalide) enregistrées
+test village_bft_full_scenario_four_real_nodes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 56.58s
+

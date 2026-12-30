@@ -1,0 +1,30 @@
+...F....                                                                 [100%]
+=================================== FAILURES ===================================
+________________ test_page_affiche_les_metriques_reelles_du_run ________________
+
+    def test_page_affiche_les_metriques_reelles_du_run():
+        donnees = json.loads(METRIQUES.read_text("utf-8"))
+        c = donnees["comparison"]
+        texte = _texte_normalise(PAGE)
+    
+        # Réduction 288 → 48 lots = 83,3 % (permille → pour cent, virgule FR).
+        pourcent = f"{c['reduction_permille'] / 10:.1f}".replace(".", ",")
+        assert f"{pourcent} %" in texte
+        assert f"{c['onchain_tx_before']} → {c['onchain_tx_after_isolated']} lots" in texte
+    
+        # Conservation stricte.
+        assert str(c["wh_in_total"]) in texte
+        assert str(c["wh_out_total"]) in texte
+        assert str(c["stored_wh"]) in texte
+    
+        # Durées et finalité.
+        assert f"{c['duration_ms_isolated']} ms" in texte
+>       assert f"{c['duration_ms_bft'] / 1000:.1f}".replace(".", ",") + " s" in texte
+E       assert ('56,9' + ' s') in '<!DOCTYPE html> <html lang="fr"> <head> <meta charset="utf-8"> <meta name="viewport" content="width=device-width, ini...g") { document.addEventListener("DOMContentLoaded", demarrer); } else { demarrer(); } })(); </script> </body> </html> '
+E        +  where '56,9' = <built-in method replace of str object at 0x75b4c74b98c0>('.', ',')
+E        +    where <built-in method replace of str object at 0x75b4c74b98c0> = '56.9'.replace
+
+tests/ai_tester/test_p1_energy_dashboard.py:117: AssertionError
+=========================== short test summary info ============================
+FAILED tests/ai_tester/test_p1_energy_dashboard.py::test_page_affiche_les_metriques_reelles_du_run
+1 failed, 7 passed in 0.03s
